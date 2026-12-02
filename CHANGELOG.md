@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `require('@wawe-inc/cel')` works where Node can require an ES module (20.19, 22.12 and later): the package exports its entry as `default`, not only `import`.
+
 ## [2.0.0] - 2026-12-02
 
 First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
