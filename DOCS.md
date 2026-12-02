@@ -87,7 +87,7 @@ evaluate(bytecode, { x: 42n })  // → true
 
 An `Environment` holds the declarations expressions are checked and evaluated against: variables, object types, constants, custom functions and methods, the part of the standard library expressions may call, and the limits of parsing and evaluation.
 
-Every expression compiled in an environment is **type-checked**. The standalone `compile()`, `program()` and `run()` are not: they leave types to evaluation.
+Every expression compiled in an environment is **type-checked**. The standalone `compile()`, `program()` and `run()` are not: they leave types to evaluation, and refuse only a call with a number of arguments none of its overloads takes.
 
 ### Creating an Environment
 
@@ -328,7 +328,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -338,11 +338,11 @@ new Environment({
 })
 ```
 
-The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `filter`, `map`, `cel.bind`). Operators are always there, and so are custom functions.
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `filter`, `map`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
-**Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head from inside the body that head exits over (only `JUMP` may go back), so every pass is charged for what it runs. ITER_NEXT takes only an iterator the program made. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
+**Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head from inside the body that head exits over (only `JUMP` may go back), so every pass is charged for what it runs. ITER_NEXT takes only an iterator the program made, APPEND only a list the program is building, and a built-in only as many arguments as one of its overloads. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
 
 ---
 
@@ -394,11 +394,11 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `int(x)` | Convert to int (from uint, double, a string of decimal digits, timestamp → Unix seconds); out of range is an error |
+| `int(x)` | Convert to int (from uint, double, a string of decimal digits, timestamp → Unix seconds rounded down); out of range is an error |
 | `uint(x)` | Convert to uint (from int, double, a string of decimal digits); out of range is an error |
-| `double(x)` | Convert to double |
-| `string(x)` | Convert to string (timestamp → ISO 8601, duration → Go format) |
-| `bool(x)` | Convert to bool (from string `"true"`/`"false"`) |
+| `double(x)` | Convert to double (from int, uint, or a string as Go's `ParseFloat` reads it: `"1e3"`, `"1_000"`, `"-Inf"`, `"NaN"`; no spaces, no hex) |
+| `string(x)` | Convert to string: a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a timestamp as RFC 3339 in UTC without trailing zeros (`"2024-01-01T00:00:00.25Z"`), a duration in seconds (`"5400s"`, `"1.25s"`) |
+| `bool(x)` | Convert to bool (from `"true"`, `"TRUE"`, `"True"`, `"t"`, `"1"` and the same for false) |
 | `bytes(x)` | Convert to bytes (from string → UTF-8 encoded) |
 | `type(x)` | Returns the type of `x`, which equals a type name: `type(1) == int` |
 | `dyn(x)` | Dynamic type wrapper — passes value through unchanged |
@@ -407,7 +407,7 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `timestamp(s)` | Parse an ISO 8601 string to a timestamp (64 characters at most) |
+| `timestamp(s)` | Parse an RFC 3339 string: `"2024-01-01T09:30:00Z"`, a fraction of up to nine digits, `Z` or `±HH:MM`; a day, hour or offset out of range is an error |
 | `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`; 64 characters at most) |
 | `size(x)` | Returns length of string (code points), bytes, list, or map |
 
@@ -423,8 +423,14 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 | `.orValue(default)` | Returns the value if present, otherwise `default` |
 | `.or(other)` | Returns the optional if it has a value, otherwise `other` |
 | `[?x, …]` | A list element of an optional: its value where it has one, nothing where it is none |
+| `{?k: x, …}` | A map entry of an optional: there where it has a value, left out where it is none |
+| `x.?f` / `x[?k]` | The field or entry if present, else `optional.none()` |
+| `o.optMap(v, expr)` | `expr` of the value as `v`, wrapped, if `o` has one; else none |
+| `o.optFlatMap(v, expr)` | The same with an `expr` that is itself optional, not wrapped again |
 
 `hasValue`, `value`, `orValue` and `or` take an optional; `null` is none. `[optional.of(1)]` is a list holding an optional; only an element marked `?` is unwrapped.
+
+Selecting from an optional is optional selection: `account.?positions[0].qty` is none if there are no positions, and so is `m.?a.b` if `a` has no `b`. Selecting a field of an optional that holds no map or object is an error, as is `value()` of none. `has(o.f)` of an optional is `false` for none.
 
 ---
 
@@ -437,19 +443,37 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 | `s.endsWith(suffix)` | Returns `true` if `s` ends with `suffix` |
 | `s.matches(regex)` | Returns `true` if `s` matches the regex |
 | `s.size()` | Returns string length in Unicode code points |
-| `s.toLowerCase()` / `s.lowerAscii()` | Returns lowercase string |
-| `s.toUpperCase()` / `s.upperAscii()` | Returns uppercase string |
-| `s.trim()` | Returns string with leading/trailing whitespace removed |
-| `s.split(sep)` | Splits `s` by `sep`, returns a list. `split(sep, limit)` limits result count |
+| `s.toLowerCase()` / `s.lowerAscii()` | Returns the string with ASCII `A`–`Z` lowered; other letters stay |
+| `s.toUpperCase()` / `s.upperAscii()` | Returns the string with ASCII `a`–`z` raised; other letters stay |
+| `s.trim()` | Returns the string without the Unicode white space at either end (as Go's `TrimSpace`: `\u0085` and `\u00a0` are space, `\ufeff` is not) |
+| `s.split(sep)` / `s.split(sep, n)` | Splits `s` at `sep`; with `n`, into `n` parts at most, the last holding the rest (`0` gives `[]`, a negative `n` all of them). An empty `sep` splits into code points |
 | `s.substring(start)` / `s.substring(start, end)` | Returns substring by code-point indices |
-| `s.indexOf(sub)` / `s.indexOf(sub, offset)` | Returns first code-point index of `sub`, or `-1` |
-| `s.lastIndexOf(sub)` | Returns last code-point index of `sub`, or `-1` |
-| `s.charAt(i)` | Returns the character at code-point index `i` |
-| `s.replace(old, new)` / `s.replace(old, new, limit)` | Replaces occurrences. `limit`: `-1` = all (default), `0` = none, `n` = first n |
+| `s.indexOf(sub)` / `s.indexOf(sub, offset)` | Returns the first code-point index of `sub` at or after `offset`, or `-1`; an offset outside 0 to the size is an error |
+| `s.lastIndexOf(sub)` / `s.lastIndexOf(sub, offset)` | Returns the last code-point index of `sub` starting at or before `offset`, or `-1` |
+| `s.charAt(i)` | Returns the character at code-point index `i`, `""` at the size |
+| `s.reverse()` | Returns the code points in reverse order |
+| `s.replace(old, new)` / `s.replace(old, new, limit)` | Replaces occurrences. `limit`: `-1` = all (default), `0` = none, `n` = first n. An empty `old` matches before each code point and at the end |
 | `list.join()` / `list.join(sep)` | Joins a list of strings into a string. Without separator, uses empty string |
-| `s.format(list)` | String formatting with `%s` (a string, number, bool or null), `%d` (a number), `%%` (literal `%`) |
+| `s.format(list)` | Substitutes the list's values for clauses in turn, as below |
 
-All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 code units).
+All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 code units), and strings order by code point.
+
+`format` takes the clauses of cel-spec's strings extension:
+
+| Clause | Takes | Writes |
+|--------|-------|--------|
+| `%s` | any value but an object or an optional | a string as it is; a double in decimal digits; a list as `[a, b]` and a map as `{k: v}`, keys sorted; a timestamp and a duration as `string()` writes them |
+| `%d` | int, uint, double | decimal digits |
+| `%f` / `%.Nf` | int, uint, double | fixed point, `N` digits after the point (6 by default, 100 at most), ties to even |
+| `%e` / `%.Ne` | int, uint, double | scientific, `1.052033e+03` |
+| `%b` | int, uint, bool | binary |
+| `%o` | int, uint | octal |
+| `%x` / `%X` | int, uint, string, bytes | hexadecimal, a string or bytes byte by byte |
+| `%%` | | `%` |
+
+`NaN` and `±Infinity` are written `NaN`, `Infinity` and `-Infinity`. A nested value is charged as it is written.
+
+A field whose name is no identifier is quoted in backticks: ``headers.`content-type` ``, ``has(files.`report.csv`)``.
 
 ---
 
@@ -464,6 +488,7 @@ All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 c
 | `list.map(x, pred, expr)` | The same, for the elements satisfying `pred` only |
 | `list.exists_one(x, pred)` | Returns `true` if exactly one element satisfies `pred` |
 | `has(obj.field)` | Returns `true` if the field exists (no error on missing) |
+| `opt.optMap(x, expr)` / `opt.optFlatMap(x, expr)` | See [Optional Types](#optional-types) |
 | `cel.bind(x, val, body)` | Binds `x` to `val` and evaluates `body` |
 
 A macro over a map iterates its keys. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
@@ -491,26 +516,27 @@ run('ts.getHours("America/New_York")', { ts: { __celTimestamp: true, ms: Date.no
 | `ts.getSeconds(tz?)` | Seconds (0–59) |
 | `ts.getMilliseconds(tz?)` | Milliseconds (0–999) |
 
-**Supported timezone formats:** IANA names (`"America/New_York"`), fixed UTC offsets (`"+05:30"`, `"-02:30"`), and bare offsets (`"02:00"` normalised to `"+02:00"`).
+**Supported timezone formats:** IANA names (`"America/New_York"`), fixed UTC offsets of two-digit hours and minutes (`"+05:30"`, `"-02:30"`), and bare offsets (`"02:00"` normalised to `"+02:00"`). Anything else, such as `"+0530"` or `"Local"`, is an error.
 
-**Type conversions:** `int(timestamp)` → Unix seconds, `string(timestamp)` → ISO 8601.
+**Type conversions:** `int(timestamp)` → Unix seconds, `string(timestamp)` → RFC 3339 in UTC.
 
 ---
 
 ## Duration Methods
 
-Duration accessors return **total** values per cel-spec (not modular). For example, `duration("3730s").getMinutes()` returns `62`, not `2`.
+Duration accessors return **total** values per cel-spec (not modular): `duration("3730s").getMinutes()` returns `62`, not `2`. `getMilliseconds()` is the exception, as cel-spec's tests have it: the milliseconds within the second.
 
 | Method | Description |
 |--------|-------------|
 | `d.getHours()` | Total hours |
 | `d.getMinutes()` | Total minutes |
 | `d.getSeconds()` | Total seconds |
-| `d.getMilliseconds()` | Total milliseconds |
+| `d.getMilliseconds()` | Milliseconds within the second, with the duration's sign: `duration("1.5s")` gives `500` |
+| `-d` | The duration negated |
 
 Duration accessors do not accept timezone arguments.
 
-**Type conversion:** `string(duration)` → Go format (e.g. `"1h2m10s"`).
+**Type conversion:** `string(duration)` → seconds (`"3730s"`, `"1.25s"`).
 
 ---
 
@@ -522,8 +548,8 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 
 | Function | Description |
 |----------|-------------|
-| `math.greatest(a, b, ...)` | Returns the greatest number. Accepts 1–N numbers or a single list of them |
-| `math.least(a, b, ...)` | Returns the least number. Accepts 1–N numbers or a single list of them |
+| `math.greatest(a, b, ...)` | Returns the greatest number. Accepts 1–N numbers or a single list of them; a NaN among them is an error |
+| `math.least(a, b, ...)` | Returns the least number. Accepts 1–N numbers or a single list of them; a NaN among them is an error |
 | `math.max(a, b)` | Returns the maximum of two values |
 | `math.min(a, b)` | Returns the minimum of two values |
 
@@ -568,7 +594,7 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 
 | Function | Description |
 |----------|-------------|
-| `strings.quote(s)` | Returns the string with special characters escaped and wrapped in quotes |
+| `strings.quote(s)` | Returns the string in double quotes, `\a \b \f \n \r \t \v \\ \"` escaped and other control characters as `\xHH`, so it prints as it reads |
 
 ---
 

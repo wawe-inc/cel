@@ -48,6 +48,7 @@ const METHOD_BUILTINS = {
   join:       BUILTIN.STRING_JOIN,
   charAt:     BUILTIN.STRING_CHAR_AT,
   lastIndexOf: BUILTIN.STRING_LAST_INDEX_OF,
+  reverse:    BUILTIN.STRING_REVERSE,
   format:     BUILTIN.STRING_FORMAT,
   // Timestamp / duration methods
   getFullYear:    BUILTIN.GET_FULL_YEAR,
@@ -188,7 +189,12 @@ function collectVarNames(node, boundNames, out) {
       }
       break
     case 'HasMacro':
+    case 'AccumDone':
       collectVarNames(node.expr, boundNames, out)
+      break
+    case 'Append':
+      collectVarNames(node.list, boundNames, out)
+      collectVarNames(node.elem, boundNames, out)
       break
     // Literals have no vars
     default: break
@@ -467,7 +473,7 @@ export function compile(ast, options = {}) {
 
       case 'OptElement': {
         compileNode(node.expr)
-        // marks the optional as an element to unwrap, which BUILD_LIST drops where it is none
+        // marks the optional as an element to unwrap, which BUILD_LIST and BUILD_MAP drop where it is none
         emit(OP.OPT_ELEMENT)
         break
       }
@@ -517,6 +523,23 @@ export function compile(ast, options = {}) {
 
       case 'Comprehension': {
         compileComprehension(node)
+        break
+      }
+
+      // the list filter and map build: made fresh by the VM, appended to in place, then read as a list
+      case 'AccumList': {
+        emit(OP.ACCUM_LIST)
+        break
+      }
+      case 'Append': {
+        compileNode(node.list)
+        compileNode(node.elem)
+        emit(OP.APPEND)
+        break
+      }
+      case 'AccumDone': {
+        compileNode(node.expr)
+        emit(OP.ACCUM_DONE)
         break
       }
 
@@ -697,14 +720,10 @@ export function compile(ast, options = {}) {
       }
     }
 
-    // String equality
+    // String equality; ordering is by code point, which the VM has
     if (lk === TAG_STRING && rk === TAG_STRING) {
       if (op === '==') return { tag: TAG_BOOL, value: lv.value === rv.value }
       if (op === '!=') return { tag: TAG_BOOL, value: lv.value !== rv.value }
-      if (op === '<')  return { tag: TAG_BOOL, value: lv.value < rv.value }
-      if (op === '<=') return { tag: TAG_BOOL, value: lv.value <= rv.value }
-      if (op === '>')  return { tag: TAG_BOOL, value: lv.value > rv.value }
-      if (op === '>=') return { tag: TAG_BOOL, value: lv.value >= rv.value }
       return null
     }
 

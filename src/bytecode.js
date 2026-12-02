@@ -35,6 +35,7 @@ export const OP = {
   ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
   LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
   ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
+  ACCUM_LIST: 58, APPEND: 59, ACCUM_DONE: 60,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
@@ -44,15 +45,16 @@ const MAX_OP = Math.max(...Object.values(OP));
 const POPS = new Int8Array(MAX_OP + 1);
 const PUSHES = new Int8Array(MAX_OP + 1);
 for (const [ops, pops, pushes] of [
-  [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE], 0, 1],
+  [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE, OP.ACCUM_LIST], 0, 1],
   [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE, OP.RETURN], 1, 0],
   [[OP.JUMP], 0, 0],
   [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT,
-    OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT], 1, 1],
+    OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT,
+    OP.ACCUM_DONE], 1, 1],
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
     OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
-    OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT], 2, 1],
+    OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT, OP.APPEND], 2, 1],
   [[OP.ITER_NEXT], 1, 1],
 ]) {
   for (const op of ops) { POPS[op] = pops; PUSHES[op] = pushes; }
@@ -137,8 +139,31 @@ export const BUILTIN = {
   MATH_BIT_AND: 59, MATH_BIT_OR: 60, MATH_BIT_XOR: 61, MATH_BIT_NOT: 62,
   MATH_BIT_SHIFT_LEFT: 63, MATH_BIT_SHIFT_RIGHT: 64,
   STRING_FORMAT: 65,
-  OPT_VALUE: 66, OPT_OR: 67,
+  OPT_VALUE: 66, OPT_OR: 67, STRING_REVERSE: 68,
 };
+
+// The arguments each built-in takes, its receiver counted, at least and at most: no CALL reads below its own
+const BUILTIN_ARITY = new Map([
+  [BUILTIN.STRING_CONTAINS, [2, 2]], [BUILTIN.STRING_STARTS_WITH, [2, 2]], [BUILTIN.STRING_ENDS_WITH, [2, 2]],
+  [BUILTIN.STRING_SUBSTRING, [2, 3]], [BUILTIN.STRING_INDEX_OF, [2, 3]], [BUILTIN.STRING_SPLIT, [2, 3]],
+  [BUILTIN.STRING_LOWER_ASCII, [1, 1]], [BUILTIN.STRING_UPPER_ASCII, [1, 1]], [BUILTIN.STRING_TRIM, [1, 1]],
+  [BUILTIN.STRING_MATCHES, [2, 2]], [BUILTIN.STRING_REPLACE, [3, 4]], [BUILTIN.STRING_JOIN, [1, 2]],
+  [BUILTIN.TO_INT, [1, 1]], [BUILTIN.TO_UINT, [1, 1]], [BUILTIN.TO_DOUBLE, [1, 1]], [BUILTIN.TO_STRING, [1, 1]],
+  [BUILTIN.TO_BOOL, [1, 1]], [BUILTIN.TO_BYTES, [1, 1]], [BUILTIN.TYPE_OF, [1, 1]],
+  [BUILTIN.TIMESTAMP, [1, 1]], [BUILTIN.DURATION, [1, 1]],
+  [BUILTIN.GET_FULL_YEAR, [1, 2]], [BUILTIN.GET_MONTH, [1, 2]], [BUILTIN.GET_DAY, [1, 2]],
+  [BUILTIN.GET_HOURS, [1, 2]], [BUILTIN.GET_MINUTES, [1, 2]], [BUILTIN.GET_SECONDS, [1, 2]],
+  [BUILTIN.GET_DATE, [1, 2]], [BUILTIN.GET_DAY_OF_WEEK, [1, 2]], [BUILTIN.GET_DAY_OF_YEAR, [1, 2]],
+  [BUILTIN.GET_MILLISECONDS, [1, 2]],
+  [BUILTIN.MATH_MAX, [1, 2]], [BUILTIN.MATH_MIN, [1, 2]], [BUILTIN.MATH_ABS, [1, 1]], [BUILTIN.DYN, [1, 1]],
+  [BUILTIN.MATH_GREATEST, [1, 255]], [BUILTIN.MATH_LEAST, [1, 255]],
+  [BUILTIN.STRING_CHAR_AT, [2, 2]], [BUILTIN.STRING_LAST_INDEX_OF, [2, 3]], [BUILTIN.STRINGS_QUOTE, [1, 1]],
+  [BUILTIN.MATH_CEIL, [1, 1]], [BUILTIN.MATH_FLOOR, [1, 1]], [BUILTIN.MATH_ROUND, [1, 1]], [BUILTIN.MATH_TRUNC, [1, 1]],
+  [BUILTIN.MATH_SIGN, [1, 1]], [BUILTIN.MATH_IS_NAN, [1, 1]], [BUILTIN.MATH_IS_INF, [1, 1]], [BUILTIN.MATH_IS_FINITE, [1, 1]],
+  [BUILTIN.MATH_BIT_AND, [2, 2]], [BUILTIN.MATH_BIT_OR, [2, 2]], [BUILTIN.MATH_BIT_XOR, [2, 2]], [BUILTIN.MATH_BIT_NOT, [1, 1]],
+  [BUILTIN.MATH_BIT_SHIFT_LEFT, [2, 2]], [BUILTIN.MATH_BIT_SHIFT_RIGHT, [2, 2]],
+  [BUILTIN.STRING_FORMAT, [2, 2]], [BUILTIN.OPT_VALUE, [1, 1]], [BUILTIN.OPT_OR, [2, 2]], [BUILTIN.STRING_REVERSE, [1, 1]],
+]);
 
 // ---------------------------------------------------------------------------
 // Const tag values
@@ -545,9 +570,16 @@ function decodeChecked(bytes) {
       case OP.LOAD_LOCAL: case OP.STORE_LOCAL:
         if (operand + 1 > localCount) localCount = operand + 1;
         break;
-      case OP.CALL:
-        if ((operand >>> 16) === BUILTIN.TO_UINT) hasUintConsts = true;
+      case OP.CALL: {
+        const id = operand >>> 16;
+        const argc = operand & 0xFFFF;
+        const arity = BUILTIN_ARITY.get(id);
+        if (id < 128 && (arity === undefined || argc < arity[0] || argc > arity[1])) {
+          throw new BytecodeError(`Built-in ${id} cannot take ${argc} arguments at instruction ${i}`);
+        }
+        if (id === BUILTIN.TO_UINT) hasUintConsts = true;
         break;
+      }
       case OP.ADD_UINT: case OP.SUB_UINT: case OP.MUL_UINT: case OP.DIV_UINT: case OP.MOD_UINT: case OP.AS_UINT:
         hasUintConsts = true;
         break;

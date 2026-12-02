@@ -17,6 +17,10 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - Type identifiers are values: `type(x) == int`.
 - `map(x, pred, f)`, the three-argument map macro.
 - `optional.value()` and `optional.or()`.
+- The rest of cel-spec's optionals: `optMap` and `optFlatMap`, `{?key: value}` map entries, and selection or indexing of an optional, which chains as `.?` and `[?]` do: `account.?positions[0].qty`.
+- `format` takes every clause of cel-spec's strings extension: `%f` and `%e` with a precision, `%b`, `%o`, `%x`, `%X`, and `%s` of lists, maps, bytes, timestamps and durations.
+- `s.reverse()`, `s.lastIndexOf(sub, offset)` and the negation of a duration.
+- Field names in backticks, for a key no identifier can name: ``headers.`content-type` ``.
 - A plain object of the activation is a map to `[]`, `in`, `size()`, iteration and `==`, not only to field selection.
 - `decode()` checks every operand against what it refers to.
 - Tests run under Node as well as Bun (`bun run test:node`), and CI runs both.
@@ -29,10 +33,17 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - **Breaking:** bytecode format version 2; version 1 bytecode does not decode and must be compiled again.
 - **Breaking:** only own properties of an object of the activation are read; `toString`, `constructor` or a list's `length` are no fields.
 - **Breaking:** Node 20 or later; CI runs the tests on Node 20, 22, 24 and 26 and on Bun.
-- `has()` of a field of what is no map or object is an error instead of `false`.
 - The compile caches keep the last 1024 expressions instead of every one.
 - An expression nested deeper than the call stack throws `ParseError` instead of `RangeError`.
 - `ParseError` and `CheckError` take an optional position.
+- **Breaking:** `==` and `!=` share one precedence level with `<`, `<=`, `>`, `>=` and `in`, as in cel-spec: `true == 1 < 2` is `(true == 1) < 2`.
+- **Breaking:** conversions read and write as cel-go does: `double()` takes Go's float syntax (`"1_000"`, `"-Inf"`, `"NaN"`, no spaces); `timestamp()` takes RFC 3339 only, refusing a day, hour or offset out of range; `string()` writes a double as Go's `%g` (`"1.234567e+06"`) and a timestamp without trailing zeros in its fraction.
+- **Breaking:** string functions follow cel-spec: `lowerAscii` and `upperAscii` change ASCII letters only, `trim` removes Unicode white space as Go's `TrimSpace`, `split(sep, n)` is Go's `SplitN`, an empty `split` separator gives code points, `replace` with an empty pattern matches between code points, and an `indexOf` offset outside the string is an error.
+- **Breaking:** `d.getMilliseconds()` of a duration is the milliseconds within its second, as cel-spec's tests have it; `strings.quote` writes control characters as `\xHH`.
+- **Breaking:** a time zone is an IANA name or `±HH:MM`; `"+0530"`, which JavaScript reads, is refused.
+- **Breaking:** a map literal's key must be an int, uint, bool or string at evaluation too.
+- A call with a number of arguments none of the function's overloads takes is a `CheckError` in unchecked expressions too, and bytecode whose call gives a built-in such a count does not decode.
+- `x.?f(…)` is a syntax error; CEL has no optional call. `1.size()` and `2.?b` select from an int, as a `.` begins a fraction only before a digit.
 
 ### Fixed
 
@@ -46,7 +57,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `x?.f` and `x[?k]` of an error gave `optional.none()` instead of the error.
 - A variable named after a prototype member (`constructor`, `toString`, `__proto__`) read the activation's prototype in permissive mode; the activation is read by its own properties only.
 - Comparing or searching structures that share their parts (`cel.bind(a, [x, x], …)` repeated) took time exponential in what was charged; every element compared is charged now. So is every key of a plain object.
-- `format`, `join` and `math.max`/`math.min` stringified nested lists through JavaScript, unboundedly; they take only what CEL defines them for.
+- `format`, `join` and `math.max`/`math.min` stringified nested lists through JavaScript, unboundedly; `join` and `math.max`/`math.min` take only what CEL defines them for, and `format` writes nested values as cel-spec does, charged as it writes them.
 - `join`, `replace` and `format` built their result before it was charged; they charge it first.
 - `replace` with a limit was quadratic, and with an empty pattern and a large limit never ended.
 - `math.bitShiftLeft` and `**` worked out integers of any size before refusing them, and `2 ** -1` threw a `RangeError`.
@@ -81,10 +92,15 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - A call of 256 arguments or more wrapped its one-byte count, and other operands past their widths wrapped alike; they are compile errors.
 - uint division and modulo took a negative int behind `dyn`.
 - A named time zone was charged as little as a scalar call, though each takes microseconds.
-- `"abc"[?1]` was none, and `x.?f` of a scalar was none rather than an error.
+- `"abc"[?1]` was none.
 - Years before 100 were read as 19xx by the day-of-week and day-of-year functions.
 - A bytes literal took memory per source character as it was lexed.
-- 62 more cel-spec conformance tests pass, previously skipped.
+- Strings compared by UTF-16 unit: `"\U0001F600" < "\uFFFF"` was true. They compare by code point.
+- In an unchecked expression, a built-in called with too few arguments took a value of the expression around it as its own: `"xyz" + string("abc".contains())` gave `"xyzfalse"`.
+- `filter` and `map` copied their result each pass, quadratic in time and in cost: a `map` over 2,000 elements exceeded a cost limit of 1,000,000. They append in place.
+- `int(timestamp)` before 1970 rounded toward zero; `(-9223372036854775807 - 1) % -1` was no overflow; `math.greatest` and `math.least` ordered NaN; `hasValue()` of no optional was `false`; `optional.ofNonZeroValue` kept a zero duration, the epoch and an empty object; `getMilliseconds(tz)` took any zone.
+- `has()` of a field of a scalar is `false` and `x.?f` of a scalar none, as in cel-go.
+- The ported cel-spec tests pass 1,188 of 1,238, where cel-vm passed 911 of 1,060; the strings extension's are ported whole.
 
 ## [1.0.0] - 2026-04-09
 

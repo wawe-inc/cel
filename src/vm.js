@@ -47,6 +47,10 @@ function isError(v)  { return v !== null && typeof v === 'object' && v.__celErro
 
 function celError(msg) { return { __celError: true, message: msg, _instrIndex: -1 } }
 
+const QUOTE_ESCAPES = {
+  '\\': '\\\\', '"': '\\"', '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
+}
+
 // Any other object of the activation is a struct: a map keyed by its own properties. Inherited ones are not
 // there, so nothing of a prototype can be read.
 function isStruct(v) {
@@ -93,6 +97,12 @@ const MISSING = Symbol('missing')
 // element is unwrapped (or dropped, for none), and an optional the list merely holds stays one.
 class OptElem {
   constructor(value) { this.value = value }
+}
+
+// The list filter and map build, appended to in place: only ACCUM_LIST makes one, so no list of the activation
+// is ever appended to
+class Accum {
+  constructor() { this.items = [] }
 }
 
 // The iterator of a comprehension; ITER_NEXT takes only one of these, so no value of the activation is advanced
@@ -303,7 +313,9 @@ function celMod(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) {
     if (b === 0n) return celError('modulo by zero')
-    return a % b  // mod result is always within int64 range if inputs are
+    // the one quotient past int64, which cel-go reports for % as for /
+    if (a === INT64_MIN && b === -1n) return celError('integer overflow')
+    return a % b
   }
   return celError(`no such overload: ${celTypeName(a)} % ${celTypeName(b)}`)
 }
@@ -339,6 +351,7 @@ function celNeg(a) {
   if (isError(a)) return a
   if (isInt(a)) return checkIntOverflow(-a)
   if (isNum(a)) return -a
+  if (isDuration(a)) return { __celDuration: true, ms: -a.ms }
   return celError(`no such overload: -${celTypeName(a)}`)
 }
 
@@ -396,12 +409,29 @@ function celEq(a, b) {
   return false
 }
 
+// Strings order by code point, as cel-spec has them. UTF-16 puts U+E000 to U+FFFF after the surrogates of
+// U+10000 and up, so a string with neither is ordered natively and only one holding both is walked.
+const PAST_SURROGATES = /[\uD800-\uFFFF]/
+
+function compareStrings(a, b) {
+  if (!PAST_SURROGATES.test(a) || !PAST_SURROGATES.test(b)) return a < b ? -1 : a > b ? 1 : 0
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i); const y = b.charCodeAt(i)
+    if (x !== y) {
+      if (x >= 0xD800 && y >= 0xD800 && (x <= 0xDFFF) !== (y <= 0xDFFF)) return x <= 0xDFFF ? 1 : -1
+      return x - y
+    }
+  }
+  return a.length - b.length
+}
+
 function celLt(a, b) {
   if (isError(a)) return a
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a < b
   if (isNum(a) && isNum(b)) return a < b
-  if (isStr(a) && isStr(b)) return a < b
+  if (isStr(a) && isStr(b)) return compareStrings(a, b) < 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) < (b ? 1 : 0)
   if (isTimestamp(a) && isTimestamp(b)) return a.ms < b.ms
   if (isDuration(a) && isDuration(b)) return a.ms < b.ms
@@ -423,7 +453,7 @@ function celLe(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a <= b
   if (isNum(a) && isNum(b)) return a <= b
-  if (isStr(a) && isStr(b)) return a <= b
+  if (isStr(a) && isStr(b)) return compareStrings(a, b) <= 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) <= (b ? 1 : 0)
   if (isTimestamp(a) && isTimestamp(b)) return a.ms <= b.ms
   if (isDuration(a) && isDuration(b)) return a.ms <= b.ms
@@ -483,6 +513,17 @@ function codePointSubstring(s, start, end) {
   return pts.slice(start, end).join('')
 }
 
+// The UTF-16 offset of a code point offset into s, from 0 to its length; null outside it
+function codePointOffset(s, offset) {
+  if (offset < 0n) return null
+  let i = 0
+  for (let n = 0n; n < offset; n++) {
+    if (i >= s.length) return null
+    i += s.codePointAt(i) > 0xFFFF ? 2 : 1
+  }
+  return i
+}
+
 function utf16OffsetToCodePoint(s, utf16Offset) {
   if (utf16Offset < 0) return -1n
   let cpIdx = 0
@@ -494,18 +535,229 @@ function utf16OffsetToCodePoint(s, utf16Offset) {
   return BigInt(cpIdx)
 }
 
+// A double as Go's strconv.ParseFloat reads it: decimal, with an exponent, underscores between digits, Inf, NaN;
+// null where it reads none, or where a finite text is out of range
+function parseDouble(s) {
+  if (/^[+-]?(inf|infinity)$/i.test(s)) return s[0] === '-' ? -Infinity : Infinity
+  if (/^[+-]?nan$/i.test(s)) return NaN
+  if (!/^[+-]?(\d(_?\d)*(\.(\d(_?\d)*)?)?|\.\d(_?\d)*)([eE][+-]?\d+)?$/.test(s)) return null
+  const n = Number(s.replace(/_/g, ''))
+  return Number.isFinite(n) ? n : null
+}
+
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?([Zz]|([+-])(\d{2}):(\d{2}))$/
+
+// Milliseconds of an RFC 3339 timestamp, whose offset it must name; null where it is none or names no instant
+function parseTimestamp(s) {
+  const m = RFC3339.exec(s)
+  if (m === null) return null
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number)
+  const days = new Date(utcDay(year, month, 0)).getUTCDate()
+  if (month < 1 || month > 12 || day < 1 || day > days || hour > 23 || minute > 59 || second > 59) return null
+  let offset = 0
+  if (m[8] !== 'Z' && m[8] !== 'z') {
+    const oh = Number(m[10]); const om = Number(m[11])
+    if (oh > 23 || om > 59) return null
+    offset = (m[9] === '-' ? -1 : 1) * (oh * 60 + om)
+  }
+  const fraction = m[7] ? Math.floor(Number('0' + m[7]) * 1000) : 0
+  const ms = utcDay(year, month - 1, day) + ((hour * 60 + minute - offset) * 60 + second) * 1000 + fraction
+  return ms < MIN_TS_MS || ms > MAX_TS_MS ? null : ms
+}
+
+// A double as Go's strconv.FormatFloat(f, 'g', -1, 64) writes it, as cel-go's string() does
+function formatDouble(x) {
+  if (Number.isNaN(x)) return 'NaN'
+  if (x === Infinity) return '+Inf'
+  if (x === -Infinity) return '-Inf'
+  if (x === 0) return Object.is(x, -0) ? '-0' : '0'
+  const [mantissa, exp] = x.toExponential().split('e')
+  const e = Number(exp)
+  // with the shortest precision, Go writes an exponent outside 1e-4 to 1e6
+  if (e < -4 || e >= 6) {
+    return `${mantissa}e${e < 0 ? '-' : '+'}${String(Math.abs(e)).padStart(2, '0')}`
+  }
+  return String(x)
+}
+
+// A duration as cel-go writes it: seconds, with the fraction there is
+// A timestamp as Go's RFC3339Nano writes it in UTC: the fraction without its trailing zeros
+function formatTimestamp(ms) {
+  const iso = new Date(ms).toISOString()
+  const fraction = iso.slice(20, 23).replace(/0+$/, '')
+  return iso.slice(0, 19) + (fraction === '' ? '' : '.' + fraction) + 'Z'
+}
+
+// |x| as m * 2^e, exactly
+function decomposeDouble(x) {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, x)
+  const hi = view.getUint32(0)
+  const exponent = (hi >>> 20) & 0x7ff
+  const m = (BigInt(hi & 0xfffff) << 32n) | BigInt(view.getUint32(4))
+  return exponent === 0 ? [m, -1074] : [m | (1n << 52n), exponent - 1075]
+}
+
+// |x| * 10^shift rounded to an integer, ties to even, as Go rounds the exact value of a double
+function scaledRound(x, shift) {
+  const [m, e] = decomposeDouble(x)
+  let num = m; let den = 1n
+  if (e >= 0) num <<= BigInt(e); else den <<= BigInt(-e)
+  if (shift >= 0) num *= 10n ** BigInt(shift); else den *= 10n ** BigInt(-shift)
+  const q = num / den; const r2 = (num % den) * 2n
+  return r2 > den || (r2 === den && (q & 1n) === 1n) ? q + 1n : q
+}
+
+const nonFinite = x => Number.isNaN(x) ? 'NaN' : x > 0 ? 'Infinity' : '-Infinity'
+
+// Go's %.{precision}f
+function formatFixed(x, precision) {
+  if (!Number.isFinite(x)) return nonFinite(x)
+  const digits = scaledRound(x, precision).toString().padStart(precision + 1, '0')
+  const sign = x < 0 || Object.is(x, -0) ? '-' : ''
+  const point = digits.length - precision
+  return sign + digits.slice(0, point) + (precision > 0 ? '.' + digits.slice(point) : '')
+}
+
+// Go's %.{precision}e
+function formatScientific(x, precision) {
+  if (!Number.isFinite(x)) return nonFinite(x)
+  const sign = x < 0 || Object.is(x, -0) ? '-' : ''
+  let exp = 0
+  let digits = '0'.repeat(precision + 1)
+  if (x !== 0) {
+    exp = Math.floor(Math.log10(Math.abs(x)))
+    // the estimate of the exponent may be one off, and rounding up may carry into another digit
+    for (;;) {
+      digits = scaledRound(x, precision - exp).toString()
+      if (digits.length > precision + 1) exp++
+      else if (digits.length < precision + 1) exp--
+      else break
+    }
+  }
+  const mantissa = digits[0] + (precision > 0 ? '.' + digits.slice(1) : '')
+  return `${sign}${mantissa}e${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`
+}
+
+// Go's strconv.FormatFloat(x, 'f', -1, 64): the shortest digits that read back as x, without an exponent
+function formatPlain(x) {
+  if (!Number.isFinite(x)) return nonFinite(x)
+  if (x === 0) return Object.is(x, -0) ? '-0' : '0'
+  const [, sign, int, frac = '', exp = '0'] = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x))
+  const digits = int + frac
+  const point = int.length + Number(exp)
+  let out
+  if (point <= 0) out = '0.' + '0'.repeat(-point) + digits
+  else if (point >= digits.length) out = digits + '0'.repeat(point - digits.length)
+  else out = digits.slice(0, point) + '.' + digits.slice(point)
+  return sign + out.replace(/^0+(?=\d)/, '')
+}
+
+const HEX = '0123456789abcdef'
+
+// Unicode's White_Space, as Go's TrimSpace and so CEL's trim() take it: JS's trim() also takes U+FEFF, and not U+0085
+function isWhiteSpace(c) {
+  return (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0x85 || c === 0xa0 || c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000
+}
+
+// %s of any value but an object or an optional, a list's elements and a map's entries in turn: each value is
+// charged as it is reached, and a string or bytes by its size, so the result is paid for before it is built
+function formatString(v) {
+  charge(1)
+  if (isStr(v)) { charge(v.length); return v }
+  if (isInt(v) || isBool(v)) return String(v)
+  if (isNum(v)) return formatPlain(v)
+  if (v === null) return 'null'
+  if (isBytes(v)) { charge(v.length); return new TextDecoder('utf-8').decode(v) }
+  if (isTimestamp(v)) return formatTimestamp(v.ms)
+  if (isDuration(v)) return formatPlain(v.ms / 1000) + 's'
+  if (isList(v)) {
+    const parts = []
+    for (const e of v) {
+      const s = formatString(e)
+      if (isError(s)) return s
+      parts.push(s)
+    }
+    return '[' + parts.join(', ') + ']'
+  }
+  if (isMap(v)) {
+    const entries = []
+    for (const [k, w] of v) {
+      const ks = formatString(k)
+      if (isError(ks)) return ks
+      const ws = formatString(w)
+      if (isError(ws)) return ws
+      entries.push([ks, ws])
+    }
+    entries.sort((a, b) => compareStrings(a[0], b[0]))
+    return '{' + entries.map(([k, w]) => `${k}: ${w}`).join(', ') + '}'
+  }
+  return celError(`format: %s cannot take ${celTypeName(v)}`)
+}
+
+function formatClause(clause, precision, v) {
+  switch (clause) {
+    case 's': return formatString(v)
+    case 'd':
+      if (isInt(v)) return String(v)
+      if (isNum(v)) return formatPlain(v)
+      break
+    case 'f':
+      if (isInt(v)) return formatFixed(Number(v), precision)
+      if (isNum(v)) return formatFixed(v, precision)
+      break
+    case 'e':
+      if (isInt(v)) return formatScientific(Number(v), precision)
+      if (isNum(v)) return formatScientific(v, precision)
+      break
+    case 'b':
+      if (isBool(v)) return v ? '1' : '0'
+      if (isInt(v)) return v.toString(2)
+      break
+    case 'o':
+      if (isInt(v)) return v.toString(8)
+      break
+    case 'x':
+    case 'X': {
+      let hex = null
+      if (isInt(v)) hex = v.toString(16)
+      else if (isStr(v) || isBytes(v)) {
+        const bytes = isStr(v) ? new TextEncoder().encode(v) : v
+        charge(bytes.length)
+        hex = ''
+        for (const b of bytes) hex += HEX[b >> 4] + HEX[b & 15]
+      }
+      if (hex !== null) return clause === 'X' ? hex.toUpperCase() : hex
+      break
+    }
+    default:
+      return celError(`format: unrecognized formatting clause "${clause}"`)
+  }
+  return celError(`format: %${clause} cannot take ${celTypeName(v)}`)
+}
+
+function formatDuration(ms) {
+  const sign = ms < 0 ? '-' : ''
+  const abs = Math.abs(ms)
+  const whole = Math.trunc(abs / 1000)
+  const frac = Math.round(abs - whole * 1000)
+  return frac === 0 ? `${sign}${whole}s` : `${sign}${whole}.${String(frac).padStart(3, '0').replace(/0+$/, '')}s`
+}
+
 // ---------------------------------------------------------------------------
 // replace()
 // ---------------------------------------------------------------------------
 
-// Up to `limit` matches of `old` in `s`, left to right, each replaced; an empty `old` matches between every two
-// code points. The result's size is charged before it is built.
+// Up to `limit` matches of `old` in `s`, left to right, each replaced; an empty `old` matches at the start, after
+// each code point and so at the end, as Go's strings.Replace has it. The result's size is charged before it is built.
 function celReplace(s, old, rep, limit) {
   const at = []
   if (old === '') {
-    for (let i = 0; i < s.length && at.length < limit; ) {
+    for (let i = 0; at.length < limit; ) {
+      at.push(i)
+      if (i >= s.length) break
       i += s.codePointAt(i) > 0xFFFF ? 2 : 1
-      if (i < s.length) at.push(i)
     }
   } else {
     for (let i = findFirst(s, old); i !== -1 && at.length < limit; i = findFirst(s, old, i + old.length)) at.push(i)
@@ -543,12 +795,10 @@ const DANGEROUS_FIELDS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function celSelect(obj, field) {
   if (isError(obj)) return obj
-  // Optional chaining propagation: none stays none, of(v) selects from v
+  // selecting from an optional is optional selection: none for none or a missing field, an error of a scalar
   if (isOpt(obj)) {
-    if (obj.value === undefined) return obj // none → none
-    const inner = celSelect(obj.value, field)
-    if (isError(inner)) return inner // errors propagate (e.g. select from null)
-    return { __celOptional: true, value: inner }
+    if (obj.value === undefined) return obj
+    return isMap(obj.value) || isStruct(obj.value) ? celOptSelect(obj.value, field) : celSelect(obj.value, field)
   }
   if (DANGEROUS_FIELDS.has(field)) return celError(`forbidden field: ${field}`)
   if (isMap(obj)) {
@@ -565,9 +815,10 @@ function celSelect(obj, field) {
 function celHasField(obj, field) {
   if (isError(obj)) return obj
   if (DANGEROUS_FIELDS.has(field)) return false
+  if (isOpt(obj)) return obj.value !== undefined && celHasField(obj.value, field)
   if (isMap(obj)) return obj.has(field)
   if (isStruct(obj)) return structGet(obj, field) !== MISSING
-  return celError(`has() not supported on ${celTypeName(obj)}`)
+  return false
 }
 
 function listIndex(idx) {
@@ -578,6 +829,11 @@ function listIndex(idx) {
 function celIndex(obj, idx) {
   if (isError(obj)) return obj
   if (isError(idx)) return idx
+  if (isOpt(obj)) {
+    if (obj.value === undefined) return obj
+    const v = obj.value
+    return isMap(v) || isStruct(v) || isList(v) ? celOptIndex(v, idx) : celIndex(v, idx)
+  }
   if (isList(obj)) {
     const i = listIndex(idx)
     if (i === null) return celError(`invalid index type: ${celTypeName(idx)}`)
@@ -605,7 +861,6 @@ function celOptSelect(obj, field) {
   let v = MISSING
   if (isMap(target)) v = target.has(field) ? target.get(field) : MISSING
   else if (isStruct(target)) v = structGet(target, field)
-  else return celError(`cannot select field '${field}' from ${celTypeName(target)}`)
   return v === MISSING ? NONE : { __celOptional: true, value: v }
 }
 
@@ -744,56 +999,44 @@ function callBuiltin(id, argc, stack, sp) {
         const offset = stack[sp]; const sub = stack[sp - 1]; const recv = stack[sp - 2]
         if (!isStr(recv) || !isStr(sub)) return celError('indexOf() requires strings')
         if (!isInt(offset)) return celError('indexOf() requires an int offset')
-        const cpOffset = Number(offset)
-        let utf16Offset = 0
-        let cpCount = 0
-        for (let i = 0; i < recv.length && cpCount < cpOffset; ) {
-          const cp = recv.codePointAt(i)
-          i += cp > 0xFFFF ? 2 : 1
-          utf16Offset = i
-          cpCount++
-        }
-        const utf16Pos = findFirst(recv, sub, utf16Offset)
-        return utf16OffsetToCodePoint(recv, utf16Pos)
+        // an offset outside 0 to the size is an error, as cel-spec's tests have it (cel-go now finds nothing)
+        const from = codePointOffset(recv, offset)
+        if (from === null) return celError(`index out of range: ${offset}`)
+        return utf16OffsetToCodePoint(recv, findFirst(recv, sub, from))
       }
       const sub = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(sub)) return celError('indexOf() requires strings')
       return utf16OffsetToCodePoint(recv, findFirst(recv, sub))
     }
     case BUILTIN.STRING_SPLIT: {
-      if (argc === 3) {
-        const limit = stack[sp]; const sep = stack[sp - 1]; const recv = stack[sp - 2]
-        if (!isStr(recv) || !isStr(sep)) return celError('split() requires strings')
-        if (!isInt(limit)) return celError('split() requires an int limit')
-        const lim = Number(limit)
-        if (lim === 0) return []
-        if (lim === 1) return [recv]
-        if (lim === -1) return splitBy(recv, sep)
-        // CEL: limit means at most lim splits, so result has at most lim+1 elements
-        const parts = splitBy(recv, sep)
-        if (parts.length <= lim + 1) return parts
-        const head = parts.slice(0, lim)
-        const tail = parts.slice(lim).join(sep)
-        return [...head, tail]
-      }
-      const sep = stack[sp]; const recv = stack[sp - 1]
+      const recv = stack[sp - argc + 1]; const sep = stack[sp - argc + 2]
       if (!isStr(recv) || !isStr(sep)) return celError('split() requires strings')
-      return splitBy(recv, sep)
+      const limit = argc === 3 ? stack[sp] : -1n
+      if (!isInt(limit)) return celError('split() requires an int limit')
+      if (limit === 0n) return []
+      const parts = sep === '' ? [...recv] : splitBy(recv, sep)
+      // at most n parts: the last holds the rest, separators and all
+      if (limit < 0n || BigInt(parts.length) <= limit) return parts
+      const n = Number(limit)
+      return [...parts.slice(0, n - 1), parts.slice(n - 1).join(sep)]
     }
     case BUILTIN.STRING_LOWER_ASCII: {
       const recv = stack[sp]
       if (!isStr(recv)) return celError('lowerAscii() requires string')
-      return recv.toLowerCase()
+      return recv.replace(/[A-Z]/g, c => String.fromCharCode(c.charCodeAt(0) + 32))
     }
     case BUILTIN.STRING_UPPER_ASCII: {
       const recv = stack[sp]
       if (!isStr(recv)) return celError('upperAscii() requires string')
-      return recv.toUpperCase()
+      return recv.replace(/[a-z]/g, c => String.fromCharCode(c.charCodeAt(0) - 32))
     }
     case BUILTIN.STRING_TRIM: {
       const recv = stack[sp]
       if (!isStr(recv)) return celError('trim() requires string')
-      return recv.trim()
+      let start = 0; let end = recv.length
+      while (start < end && isWhiteSpace(recv.charCodeAt(start))) start++
+      while (end > start && isWhiteSpace(recv.charCodeAt(end - 1))) end--
+      return recv.slice(start, end)
     }
     case BUILTIN.STRING_REPLACE: {
       const limit = argc === 4 ? stack[sp] : -1n
@@ -828,14 +1071,27 @@ function callBuiltin(id, argc, stack, sp) {
       return codepoints[i]
     }
     case BUILTIN.STRING_LAST_INDEX_OF: {
-      const sub = stack[sp]; const recv = stack[sp - 1]
+      const recv = stack[sp - argc + 1]; const sub = stack[sp - argc + 2]
       if (!isStr(recv) || !isStr(sub)) return celError('lastIndexOf() requires strings')
+      if (argc === 3) {
+        // the last match starting at or before the code point offset
+        const offset = stack[sp]
+        if (!isInt(offset)) return celError('lastIndexOf() requires an int offset')
+        const from = codePointOffset(recv, offset)
+        if (from === null) return celError(`index out of range: ${offset}`)
+        return utf16OffsetToCodePoint(recv, findLast(recv.slice(0, Math.min(recv.length, from + sub.length)), sub))
+      }
       return utf16OffsetToCodePoint(recv, findLast(recv, sub))
+    }
+    case BUILTIN.STRING_REVERSE: {
+      const recv = stack[sp]
+      if (!isStr(recv)) return celError('reverse() requires string')
+      return [...recv].reverse().join('')
     }
     case BUILTIN.STRINGS_QUOTE: {
       const v = stack[sp]
       if (!isStr(v)) return celError('strings.quote() requires string')
-      return '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+      return '"' + v.replace(/[\\"\x00-\x1f\x7f]/g, c => QUOTE_ESCAPES[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`) + '"'
     }
 
     case BUILTIN.STRING_FORMAT: {
@@ -845,30 +1101,25 @@ function callBuiltin(id, argc, stack, sp) {
       let result = ''
       let argIdx = 0
       for (let i = 0; i < recv.length; i++) {
-        if (recv[i] === '%') {
-          i++
-          if (i >= recv.length) return celError('format: unexpected end of format string')
-          const spec = recv[i]
-          if (spec === '%') { result += '%'; continue }
-          if (spec !== 's' && spec !== 'd') return celError(`format: unrecognized formatting clause "${spec}"`)
-          if (argIdx >= args.length) return celError('format: index out of range')
-          const val = args[argIdx++]
-          let piece
-          if (spec === 'd') {
-            if (!isInt(val) && !isNum(val)) return celError(`format: %d requires a number, got ${celTypeName(val)}`)
-            piece = isInt(val) ? val.toString() : String(val)
-          } else if (isStr(val)) {
-            piece = val
-          } else if (isInt(val) || isNum(val) || isBool(val) || val === null) {
-            piece = String(val)
-          } else {
-            return celError(`format: %s requires a string, a number, a bool or null, got ${celTypeName(val)}`)
-          }
-          charge(piece.length)
-          result += piece
-        } else {
-          result += recv[i]
+        if (recv[i] !== '%') { result += recv[i]; continue }
+        if (recv[i + 1] === '%') { result += '%'; i++; continue }
+        if (argIdx >= args.length) return celError(`format: index ${argIdx} out of range`)
+        i++
+        // %.Nf and %.Ne take a precision, of 100 at most as cel-go has it
+        let precision = 6
+        if (recv[i] === '.') {
+          let j = i + 1
+          while (j < recv.length && recv[j] >= '0' && recv[j] <= '9') j++
+          if (j === i + 1 || j - i > 4) return celError('format: invalid precision')
+          precision = Number(recv.slice(i + 1, j))
+          if (precision > 100) return celError(`format: precision ${precision} exceeds 100`)
+          i = j
         }
+        if (i >= recv.length) return celError('format: unexpected end of format string')
+        const piece = formatClause(recv[i], precision, args[argIdx++])
+        if (isError(piece)) return piece
+        if (recv[i] !== 's') charge(piece.length)
+        result += piece
       }
       return result
     }
@@ -902,7 +1153,7 @@ function callBuiltin(id, argc, stack, sp) {
         return checkIntOverflow(BigInt(v))
       }
       if (isBool(v)) return v ? 1n : 0n
-      if (isTimestamp(v)) return BigInt(Math.trunc(v.ms / 1000))
+      if (isTimestamp(v)) return BigInt(Math.floor(v.ms / 1000))
       return celError(`int() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_UINT: {
@@ -930,9 +1181,8 @@ function callBuiltin(id, argc, stack, sp) {
       if (isNum(v)) return v
       if (isInt(v)) return Number(v)
       if (isStr(v)) {
-        const n = parseFloat(v)
-        if (isNaN(n)) return celError(`double() cannot parse: '${v}'`)
-        return n
+        const n = parseDouble(v)
+        return n === null ? celError(`double() cannot parse: '${show(v)}'`) : n
       }
       if (isBool(v)) return v ? 1.0 : 0.0
       return celError(`double() not supported on ${celTypeName(v)}`)
@@ -941,15 +1191,15 @@ function callBuiltin(id, argc, stack, sp) {
       const v = stack[sp]
       if (isStr(v)) return v
       if (isInt(v)) return String(v)
-      if (isNum(v)) return String(v)
+      if (isNum(v)) return formatDouble(v)
       if (isBool(v)) return String(v)
       if (v === null) return 'null'
       if (isBytes(v)) {
         try { return new TextDecoder('utf-8', { fatal: true }).decode(v) }
         catch (_) { return celError('string() invalid UTF-8 in bytes') }
       }
-      if (isTimestamp(v)) return new Date(v.ms).toISOString().replace('.000Z', 'Z')
-      if (isDuration(v)) return Math.trunc(v.ms / 1000) + 's'
+      if (isTimestamp(v)) return formatTimestamp(v.ms)
+      if (isDuration(v)) return formatDuration(v.ms)
       return celError(`string() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_BOOL: {
@@ -958,7 +1208,7 @@ function callBuiltin(id, argc, stack, sp) {
       if (isStr(v)) {
         if (v === 'true' || v === 'TRUE' || v === 'True' || v === 't' || v === '1') return true
         if (v === 'false' || v === 'FALSE' || v === 'False' || v === 'f' || v === '0') return false
-        return celError(`bool() cannot parse: '${v}'`)
+        return celError(`bool() cannot parse: '${show(v)}'`)
       }
       return celError(`bool() not supported on ${celTypeName(v)}`)
     }
@@ -983,9 +1233,8 @@ function callBuiltin(id, argc, stack, sp) {
       }
       if (!isStr(v)) return celError('timestamp() requires string')
       if (v.length > 64) return celError('timestamp() cannot parse a string that long')
-      const d = new Date(v)
-      if (isNaN(d.getTime())) return celError(`timestamp() cannot parse: '${v}'`)
-      const tsMs = d.getTime()
+      const tsMs = parseTimestamp(v)
+      if (tsMs === null) return celError(`timestamp() cannot parse: '${show(v)}'`)
       if (tsMs < MIN_TS_MS || tsMs > MAX_TS_MS) return celError('timestamp overflow')
       return { __celTimestamp: true, ms: tsMs }
     }
@@ -1088,10 +1337,16 @@ function callBuiltin(id, argc, stack, sp) {
         const tz = stack[sp]; const v = stack[sp - 1]
         if (!isStr(tz)) return celError('timezone argument must be a string')
         if (!isTimestamp(v)) return celError('getMilliseconds() requires timestamp')
-        // Milliseconds are timezone-independent, accept tz arg for consistency
+        // milliseconds are the same in every zone, but the zone must be one
+        try { getTimezoneComponents(v.ms, tz) } catch (e) {
+          if (e instanceof EvaluationError) throw e
+          return celError(`invalid timezone: '${show(tz)}'`)
+        }
         return BigInt(new Date(v.ms).getUTCMilliseconds())
       }
       const v = stack[sp]
+      // of a duration, the milliseconds component, as cel-spec has it: not the duration in milliseconds
+      if (isDuration(v)) return BigInt(Math.trunc(v.ms % 1000))
       if (!isTimestamp(v)) return celError('getMilliseconds() requires timestamp')
       return BigInt(new Date(v.ms).getUTCMilliseconds())
     }
@@ -1188,6 +1443,10 @@ function callBuiltin(id, argc, stack, sp) {
           return celError('math.greatest() requires numbers')
         }
       }
+      for (let i = 0; i < argc; i++) {
+        const v = stack[sp - i]
+        if (Number.isNaN(v) || (isList(v) && v.some(Number.isNaN))) return celError('NaN values cannot be ordered')
+      }
       if (argc === 1) {
         const v = stack[sp]
         if (isList(v)) {
@@ -1210,6 +1469,10 @@ function callBuiltin(id, argc, stack, sp) {
         if (!isInt(v) && !isNum(v) && !(argc === 1 && isList(v) && v.every(e => isInt(e) || isNum(e)))) {
           return celError('math.least() requires numbers')
         }
+      }
+      for (let i = 0; i < argc; i++) {
+        const v = stack[sp - i]
+        if (Number.isNaN(v) || (isList(v) && v.some(Number.isNaN))) return celError('NaN values cannot be ordered')
       }
       if (argc === 1) {
         const v = stack[sp]
@@ -1331,6 +1594,7 @@ function getTimezoneComponents(ms, tz) {
   // a fixed offset needs no formatter: the instant moved by it, read in UTC
   const offset = /^([+-])(\d{2}):(\d{2})$/.exec(tz)
   if (offset !== null) {
+    if (Number(offset[2]) > 23 || Number(offset[3]) > 59) throw new RangeError(`invalid offset ${tz}`)
     const minutes = (Number(offset[2]) * 60 + Number(offset[3])) * (offset[1] === '-' ? -1 : 1)
     const d = new Date(ms + minutes * 60000)
     return {
@@ -1338,6 +1602,9 @@ function getTimezoneComponents(ms, tz) {
       hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(),
     }
   }
+
+  // an offset is ±HH:MM only: Intl also reads +0530 and +05, which cel-go does not
+  if (/^[+\-\d]/.test(tz)) throw new RangeError(`invalid offset ${tz}`)
 
   // reading a date through a formatter takes about as long as hundreds of instructions
   charge(256)
@@ -1349,7 +1616,7 @@ function getTimezoneComponents(ms, tz) {
       timeZone: tz,
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hourCycle: 'h23',
+      hourCycle: 'h23', era: 'short',
     })
     // spellings of zones are many (case varies): the cache keeps the latest
     if (_tzFmtCache.size >= 64) _tzFmtCache.delete(_tzFmtCache.keys().next().value)
@@ -1358,7 +1625,9 @@ function getTimezoneComponents(ms, tz) {
 
   const parts = fmt.formatToParts(new Date(ms))
   const m = {}
-  for (const { type, value } of parts) m[type] = parseInt(value, 10)
+  for (const { type, value } of parts) m[type] = type === 'era' ? value : parseInt(value, 10)
+  // a year before 1 is written as a year of the era before it: 1 BC is year 0
+  if (m.era === 'BC' || m.era === 'B') m.year = 1 - m.year
   return m // { year, month, day, hour, minute, second }
 }
 
@@ -1454,6 +1723,100 @@ const NO_LOCALS = []
  * @param {object} activation - map of variable name → value
  * @returns {*} the result value
  */
+function accumAppend(acc, v) {
+  if (!(acc instanceof Accum)) return isError(acc) ? acc : celError('malformed program: APPEND to no list being built')
+  if (isError(v)) return v
+  acc.items.push(v)
+  return acc
+}
+
+function accumDone(acc) {
+  return acc instanceof Accum ? acc.items : acc
+}
+
+// A map literal's entries from the stack: an error among them is the literal, a {?k: v} of none is left out
+function buildMap(stack, base, n) {
+  const map = new Map()
+  for (let i = 0; i < n; i++) {
+    const k = stack[base + i * 2]; const v = stack[base + i * 2 + 1]
+    if (isError(k)) return k
+    if (isError(v)) return v
+    if (typeof k !== 'string' && typeof k !== 'bigint' && typeof k !== 'boolean') {
+      return celError(`a map key must be int, uint, bool or string, got ${celTypeName(k)}`)
+    }
+    if (v instanceof OptElem && v.value === undefined) continue
+    if (mapGet(map, k) !== MISSING) return celError(`repeated key: '${show(k)}'`)
+    map.set(k, v instanceof OptElem ? v.value : v)
+  }
+  return map
+}
+
+// The iterator of a comprehension's range: a list's elements, a map's or an object's keys; else an error
+function iterOver(range) {
+  if (isList(range)) return new Iter(range)
+  if (isMap(range)) return new Iter([...range.keys()])
+  if (isStruct(range)) return new Iter(structKeys(range))
+  return isError(range) ? range : celError(`cannot iterate over ${celTypeName(range)}`)
+}
+
+function celXor(a, b) {
+  if (isError(a)) return a
+  if (isError(b)) return b
+  return isInt(a) && isInt(b) ? a ^ b : celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`)
+}
+
+// The optional and logical opcodes' work, kept out of the dispatch loops: JavaScriptCore optimises a smaller
+// loop markedly better, and a call this small is inlined where it is hot
+function optOf(v) {
+  return isError(v) ? v : { __celOptional: true, value: v }
+}
+
+function optOrValue(opt, def) {
+  if (isError(def) && !isError(opt)) return def
+  if (isOpt(opt)) return opt.value === undefined ? def : opt.value
+  return isError(opt) ? opt : celError(`orValue() requires optional, got ${celTypeName(opt)}`)
+}
+
+function optElement(v) {
+  if (isOpt(v)) return new OptElem(v.value)
+  return isError(v) ? v : celError(`an optional element requires optional, got ${celTypeName(v)}`)
+}
+
+function optOfNonZero(v) {
+  if (isError(v)) return v
+  const isZero = v === null || v === false || v === 0n || v === 0 || v === '' ||
+    (v instanceof Uint8Array && v.length === 0) ||
+    (Array.isArray(v) && v.length === 0) ||
+    (isMap(v) && v.size === 0) || (isStruct(v) && structKeys(v).length === 0) ||
+    (isDuration(v) && v.ms === 0) || (isTimestamp(v) && v.ms === 0)
+  return { __celOptional: true, value: isZero ? undefined : v }
+}
+
+function optHasValue(v) {
+  if (isError(v)) return v
+  return isOpt(v) ? v.value !== undefined : celError(`hasValue() requires optional, got ${celTypeName(v)}`)
+}
+
+// CEL's commutative && and ||: an error on one side gives way to the side that decides; a right side that is
+// no bool is an error
+function logicalAnd(lhs, right) {
+  const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: && of ${celTypeName(right)}`)
+  if (lhs === false || rhs === false) return false
+  if (lhs === true && rhs === true) return true
+  if (lhs === true) return rhs
+  if (rhs === true) return lhs
+  return isError(lhs) ? lhs : rhs
+}
+
+function logicalOr(lhs, right) {
+  const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: || of ${celTypeName(right)}`)
+  if (lhs === true || rhs === true) return true
+  if (lhs === false && rhs === false) return false
+  if (lhs === false) return rhs
+  if (rhs === false) return lhs
+  return isError(lhs) ? lhs : rhs
+}
+
 export function evaluate(program, activation, customFunctionTable, maxCost = Infinity) {
   // Check out pooled buffers unless we're re-entrant. Each instruction pushes
   // at most one slot, so opcodes.length upper-bounds max sp. Grow the pool
@@ -1863,11 +2226,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
       case OP.XOR: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { uintFlags[sp] = 0; break }
-        if (isError(b)) { stack[sp] = b; { uintFlags[sp] = 0; break } }
-        if (!isInt(a) || !isInt(b)) { stack[sp] = celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`); { uintFlags[sp] = 0; break } }
-        stack[sp] = a ^ b
+        const b = stack[sp--]
+        stack[sp] = celXor(stack[sp], b)
         { uintFlags[sp] = 0; break }
       }
 
@@ -1880,20 +2240,10 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
       case OP.BUILD_MAP: {
-        const n = operand
-        const map = new Map()
-        // Stack has k0,v0,k1,v1,...,kn-1,vn-1 (pushed in order, bottom to top)
-        const base = sp - n * 2 + 1
-        let error = null
-        for (let i = 0; i < n && error === null; i++) {
-          const k = stack[base + i * 2]; const v = stack[base + i * 2 + 1]
-          if (isError(k)) error = k
-          else if (isError(v)) error = v
-          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${show(k)}'`)
-          else map.set(k, v)
-        }
+        // keys and values were pushed in turn: k0, v0, k1, v1, ...
+        const base = sp - operand * 2 + 1
+        stack[base] = buildMap(stack, base, operand)
         sp = base
-        stack[sp] = error === null ? map : error
         { uintFlags[sp] = 0; break }
       }
       case OP.INDEX: {
@@ -1959,15 +2309,13 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       // ── Comprehension ─────────────────────────────────────────────────────
       case OP.ITER_INIT: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
-        const list = stack[sp]
-        if (isError(list)) { uintFlags[sp] = 0; pc += operand; { uintFlags[sp] = 0; break } }
-        if (!isList(list) && !isMap(list) && !isStruct(list)) {
-          stack[sp] = celError(`cannot iterate over ${celTypeName(list)}`); uintFlags[sp] = 0; pc += operand; { uintFlags[sp] = 0; break }
-        }
-        const items = isList(list) ? list : isMap(list) ? [...list.keys()] : structKeys(list)
-        if (!isList(list) && (cost += items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
-        stack[sp] = new Iter(items)
-        { uintFlags[sp] = 0; break }
+        const range = stack[sp]
+        const iter = iterOver(range)
+        stack[sp] = iter
+        uintFlags[sp] = 0; if (!(iter instanceof Iter)) { pc += operand; break }
+        // a map's or an object's keys were listed whole
+        if (iter.items !== range && (cost += iter.items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
+        break
       }
 
       case OP.ITER_NEXT: {
@@ -1995,20 +2343,12 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OF: {
-        const v = stack[sp]
-        if (!isError(v)) stack[sp] = { __celOptional: true, value: v }
+        stack[sp] = optOf(stack[sp])
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OR_VALUE: {
         const def = stack[sp--]
-        const opt = stack[sp]
-        if (isError(def) && !isError(opt)) {
-          stack[sp] = def
-        } else if (isOpt(opt)) {
-          stack[sp] = opt.value === undefined ? def : opt.value
-        } else if (!isError(opt)) {
-          stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
-        }
+        stack[sp] = optOrValue(stack[sp], def)
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_SELECT: {
@@ -2016,9 +2356,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_ELEMENT: {
-        const v = stack[sp]
-        if (isOpt(v)) stack[sp] = new OptElem(v.value)
-        else if (!isError(v)) stack[sp] = celError(`an optional element requires optional, got ${celTypeName(v)}`)
+        stack[sp] = optElement(stack[sp])
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_CHAIN: {
@@ -2037,49 +2375,38 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       case OP.OPT_OF_NON_ZERO: {
-        const v = stack[sp]
-        const isZero = v === null || v === false || v === 0n || v === 0 || v === 0.0 || v === '' ||
-          (v instanceof Uint8Array && v.length === 0) ||
-          (Array.isArray(v) && v.length === 0) ||
-          (isMap(v) && v.size === 0)
-        if (!isError(v)) stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
+        stack[sp] = optOfNonZero(stack[sp])
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_HAS_VALUE: {
-        const v = stack[sp]
-        if (isError(v)) { uintFlags[sp] = 0; break } // propagate error
-        if (isOpt(v)) {
-          stack[sp] = v.value !== undefined
-        } else {
-          // Non-optional values always "have a value"
-          stack[sp] = true
-        }
+        stack[sp] = optHasValue(stack[sp])
         { uintFlags[sp] = 0; break }
       }
 
       // ── Commutative logical operators ─────────────────────────────────────
       case OP.LOGICAL_AND: {
         const right = stack[sp--]
-        const lhs = stack[sp]
-        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: && of ${celTypeName(right)}`)
-        // CEL commutative: error && false = false, error && true = error
-        if (lhs === false || rhs === false) { stack[sp] = false }
-        else if (lhs === true && rhs === true) { stack[sp] = true }
-        else if (lhs === true) { stack[sp] = rhs }
-        else if (rhs === true) { stack[sp] = lhs }
-        else { stack[sp] = isError(lhs) ? lhs : rhs } // both errors → first
+        stack[sp] = logicalAnd(stack[sp], right)
         { uintFlags[sp] = 0; break }
       }
       case OP.LOGICAL_OR: {
         const right = stack[sp--]
-        const lhs = stack[sp]
-        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: || of ${celTypeName(right)}`)
-        // CEL commutative: error || true = true, error || false = error
-        if (lhs === true || rhs === true) { stack[sp] = true }
-        else if (lhs === false && rhs === false) { stack[sp] = false }
-        else if (lhs === false) { stack[sp] = rhs }
-        else if (rhs === false) { stack[sp] = lhs }
-        else { stack[sp] = isError(lhs) ? lhs : rhs } // both errors → first
+        stack[sp] = logicalOr(stack[sp], right)
+        { uintFlags[sp] = 0; break }
+      }
+
+      case OP.ACCUM_LIST: {
+        stack[++sp] = new Accum()
+        { uintFlags[sp] = 0; break }
+      }
+      case OP.APPEND: {
+        const v = stack[sp--]
+        stack[sp] = accumAppend(stack[sp], v)
+        if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
+        { uintFlags[sp] = 0; break }
+      }
+      case OP.ACCUM_DONE: {
+        stack[sp] = accumDone(stack[sp])
         { uintFlags[sp] = 0; break }
       }
 
@@ -2333,11 +2660,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
       case OP.XOR: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) break
-        if (isError(b)) { stack[sp] = b; break }
-        if (!isInt(a) || !isInt(b)) { stack[sp] = celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`); break }
-        stack[sp] = a ^ b
+        const b = stack[sp--]
+        stack[sp] = celXor(stack[sp], b)
         break
       }
 
@@ -2350,19 +2674,10 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
       case OP.BUILD_MAP: {
-        const n = operand
-        const map = new Map()
-        const base = sp - n * 2 + 1
-        let error = null
-        for (let i = 0; i < n && error === null; i++) {
-          const k = stack[base + i * 2]; const v = stack[base + i * 2 + 1]
-          if (isError(k)) error = k
-          else if (isError(v)) error = v
-          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${show(k)}'`)
-          else map.set(k, v)
-        }
+        // keys and values were pushed in turn: k0, v0, k1, v1, ...
+        const base = sp - operand * 2 + 1
+        stack[base] = buildMap(stack, base, operand)
         sp = base
-        stack[sp] = error === null ? map : error
         break
       }
       case OP.INDEX: {
@@ -2424,14 +2739,13 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       // ── Comprehension ─────────────────────────────────────────────────────
       case OP.ITER_INIT: {
-        const list = stack[sp]
-        if (isError(list)) { pc += operand; break }
-        if (!isList(list) && !isMap(list) && !isStruct(list)) {
-          stack[sp] = celError(`cannot iterate over ${celTypeName(list)}`); pc += operand; break
-        }
-        const items = isList(list) ? list : isMap(list) ? [...list.keys()] : structKeys(list)
-        if (!isList(list) && (cost += items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
-        stack[sp] = new Iter(items)
+        // a range that cannot be iterated is the comprehension's result: the operand jumps past it
+        const range = stack[sp]
+        const iter = iterOver(range)
+        stack[sp] = iter
+        if (!(iter instanceof Iter)) { pc += operand; break }
+        // a map's or an object's keys were listed whole
+        if (iter.items !== range && (cost += iter.items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
         break
       }
 
@@ -2460,20 +2774,12 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
       case OP.OPT_OF: {
-        const v = stack[sp]
-        if (!isError(v)) stack[sp] = { __celOptional: true, value: v }
+        stack[sp] = optOf(stack[sp])
         break
       }
       case OP.OPT_OR_VALUE: {
         const def = stack[sp--]
-        const opt = stack[sp]
-        if (isError(def) && !isError(opt)) {
-          stack[sp] = def
-        } else if (isOpt(opt)) {
-          stack[sp] = opt.value === undefined ? def : opt.value
-        } else if (!isError(opt)) {
-          stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
-        }
+        stack[sp] = optOrValue(stack[sp], def)
         break
       }
       case OP.OPT_SELECT: {
@@ -2481,9 +2787,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
       case OP.OPT_ELEMENT: {
-        const v = stack[sp]
-        if (isOpt(v)) stack[sp] = new OptElem(v.value)
-        else if (!isError(v)) stack[sp] = celError(`an optional element requires optional, got ${celTypeName(v)}`)
+        stack[sp] = optElement(stack[sp])
         break
       }
       case OP.OPT_CHAIN: {
@@ -2502,46 +2806,38 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       case OP.OPT_OF_NON_ZERO: {
-        const v = stack[sp]
-        const isZero = v === null || v === false || v === 0n || v === 0 || v === 0.0 || v === '' ||
-          (v instanceof Uint8Array && v.length === 0) ||
-          (Array.isArray(v) && v.length === 0) ||
-          (isMap(v) && v.size === 0)
-        if (!isError(v)) stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
+        stack[sp] = optOfNonZero(stack[sp])
         break
       }
       case OP.OPT_HAS_VALUE: {
-        const v = stack[sp]
-        if (isError(v)) break
-        if (isOpt(v)) {
-          stack[sp] = v.value !== undefined
-        } else {
-          stack[sp] = true
-        }
+        stack[sp] = optHasValue(stack[sp])
         break
       }
 
       // ── Commutative logical operators ─────────────────────────────────────
       case OP.LOGICAL_AND: {
         const right = stack[sp--]
-        const lhs = stack[sp]
-        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: && of ${celTypeName(right)}`)
-        if (lhs === false || rhs === false) { stack[sp] = false }
-        else if (lhs === true && rhs === true) { stack[sp] = true }
-        else if (lhs === true) { stack[sp] = rhs }
-        else if (rhs === true) { stack[sp] = lhs }
-        else { stack[sp] = isError(lhs) ? lhs : rhs }
+        stack[sp] = logicalAnd(stack[sp], right)
         break
       }
       case OP.LOGICAL_OR: {
         const right = stack[sp--]
-        const lhs = stack[sp]
-        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: || of ${celTypeName(right)}`)
-        if (lhs === true || rhs === true) { stack[sp] = true }
-        else if (lhs === false && rhs === false) { stack[sp] = false }
-        else if (lhs === false) { stack[sp] = rhs }
-        else if (rhs === false) { stack[sp] = lhs }
-        else { stack[sp] = isError(lhs) ? lhs : rhs }
+        stack[sp] = logicalOr(stack[sp], right)
+        break
+      }
+
+      case OP.ACCUM_LIST: {
+        stack[++sp] = new Accum()
+        break
+      }
+      case OP.APPEND: {
+        const v = stack[sp--]
+        stack[sp] = accumAppend(stack[sp], v)
+        if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
+        break
+      }
+      case OP.ACCUM_DONE: {
+        stack[sp] = accumDone(stack[sp])
         break
       }
 

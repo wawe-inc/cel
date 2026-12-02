@@ -82,7 +82,7 @@ export interface EnvironmentConfig {
 
 /**
  * Compile a CEL source string to bytecode. Without `options.env`, nothing is type-checked: types are left
- * to evaluation.
+ * to evaluation, and only a call with a number of arguments none of its overloads takes is refused.
  *
  * @param src - CEL expression
  * @param options - compilation options

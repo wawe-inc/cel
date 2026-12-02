@@ -35,8 +35,10 @@ describe('work that outgrows what is charged', () => {
     costs(doubled(40, 'a40 in [a40]'))
   })
 
-  it('stringifying nested lists is refused rather than done', () => {
-    assert.throws(() => env.run(doubled(30, '"%s".format([a30])')), /format: %s requires/)
+  it('stringifying nested lists is charged as it goes', () => {
+    costs(doubled(30, '"%s".format([a30])'))
+    costs(doubled(30, '"%s".format([a30])', '["' + 'x'.repeat(1_000) + '"]'))
+    costs(doubled(30, '"%s".format([{"k": a30}])'))
     assert.throws(() => env.run(doubled(30, 'dyn(a30).join(",")')), /join\(\) requires a list of strings/)
     assert.throws(() => env.run(doubled(30, 'math.max(dyn([a29, a29]))')), /requires numbers/)
   })
@@ -58,12 +60,14 @@ describe('replace', () => {
   it('runs once over its receiver whatever its limit', () => {
     const start = performance.now()
     assert.equal(run('"abc".replace("", "", 9223372036854775807)'), 'abc')
-    assert.equal(run('"ab".replace("", "x", 1000000)'), 'axb')
+    assert.equal(run('"ab".replace("", "x", 1000000)'), 'xaxbx')
     assert.ok(performance.now() - start < 200)
   })
 
   it('keeps its semantics', () => {
-    assert.equal(run('"abc".replace("", "-")'), 'a-b-c')
+    // an empty pattern matches at the start, after each code point and at the end, as in cel-go
+    assert.equal(run('"abc".replace("", "-")'), '-a-b-c-')
+    assert.equal(run('"abc".replace("", "-", 2)'), '-a-bc')
     assert.equal(run('"aaa".replace("a", "b", 2)'), 'bba')
     assert.equal(run('"aaa".replace("a", "b", 0)'), 'aaa')
     assert.equal(run('"aaa".replace("aa", "b")'), 'ba')
@@ -209,7 +213,8 @@ describe('literals of errors', () => {
 
   it('a map literal with a key twice is an error', () => {
     assert.throws(() => run('{"a": 1, "a": 2}'), /repeated key/)
-    assert.throws(() => run('{1: "a", 1.0: "b"}'), /repeated key/)
+    assert.throws(() => run('{1: "a", 1u: "b"}'), /repeated key/)
+    assert.throws(() => run('{1: "a", 1.0: "b"}'), /a map key must be/)
   })
 })
 
@@ -482,12 +487,162 @@ describe('fourth review', () => {
   it('optional index and select', () => {
     assert.equal(run('"abc"[?1].value()'), 'b')
     assert.equal(run('"abc"[?5].hasValue()'), false)
-    assert.throws(() => run('dyn(5).?a'), /cannot select field/)
+    assert.equal(run('dyn(5).?a.hasValue()'), false)
   })
 
   it('a year before 100 is not read as 19xx', () => {
     assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfYear()'), 59n)
     assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfWeek("UTC") == timestamp("0050-03-01T00:00:00Z").getDayOfWeek()'), true)
     assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfYear("+01:00")'), 59n)
+  })
+})
+
+describe('fifth review: against cel-go and the cel-spec tests', () => {
+  it('double() and timestamp() read what cel-go reads, and nothing more', () => {
+    assert.equal(run('double("-Inf")'), -Infinity)
+    assert.ok(Number.isNaN(run('double("NaN")')))
+    assert.equal(run('double("1_000")'), 1000)
+    for (const s of [' 1', '0x10', '1e', '']) assert.throws(() => run(`double("${s}")`), /cannot parse/, s)
+    assert.equal(run('int(timestamp("2024-01-01T00:00:00+01:00"))'), 1704063600n)
+    for (const s of ['2024-02-30T00:00:00Z', '2024-01-01T24:00:00Z', '2024-01-01T00:00:00', '2024-1-01T00:00:00Z']) {
+      assert.throws(() => run(`timestamp("${s}")`), /cannot parse/, s)
+    }
+    assert.equal(run('int(timestamp("1969-12-31T23:59:59.5Z"))'), -1n)
+  })
+
+  it('string() writes a double and a timestamp as cel-go does', () => {
+    assert.equal(run('string(1234567.0)'), '1.234567e+06')
+    assert.equal(run('string(123456.0)'), '123456')
+    assert.equal(run('string(0.00001)'), '1e-05')
+    assert.equal(run('string(-0.0)'), '-0')
+    assert.equal(run('string(timestamp("2024-02-29T23:30:15.250Z"))'), '2024-02-29T23:30:15.25Z')
+    assert.equal(run('string(timestamp("2024-02-29T23:30:15.000Z"))'), '2024-02-29T23:30:15Z')
+  })
+
+  it('string functions keep to ASCII, code points and Go\'s splitting', () => {
+    assert.equal(run('"ÀB".lowerAscii()'), 'Àb')
+    assert.equal(run('"àb".upperAscii()'), 'àB')
+    assert.equal(run('strings.quote("a\\x01b")'), '"a\\x01b"')
+    assert.equal(run('"abcabc".lastIndexOf("c", 4)'), 2n)
+    assert.equal(run('"abcabc".lastIndexOf("c", 1)'), -1n)
+    assert.equal(run('"héllo".reverse()'), 'olléh')
+    assert.throws(() => run('"abc".indexOf("b", 4)'), /index out of range: 4/)
+    assert.throws(() => run('"abc".lastIndexOf("b", -1)'), /index out of range: -1/)
+    assert.deepEqual(run('"a,b,c".split(",", 2)'), ['a', 'b,c'])
+    assert.deepEqual(run('"a,b,c".split(",", -1)'), ['a', 'b', 'c'])
+    assert.deepEqual(run('"h😀y".split("")'), ['h', '😀', 'y'])
+    assert.equal(run('" \\u0085a\\ufeff ".trim()'), 'a﻿')
+  })
+
+  it('a trim of a long run of spaces is linear', () => {
+    const start = performance.now()
+    assert.equal(run('s.trim()', { s: ' '.repeat(200_000) + 'x' }), 'x')
+    assert.ok(performance.now() - start < 200)
+  })
+
+  it('strings order by code point, folded or not', () => {
+    assert.equal(run('"\\U0001F600" < "\\uFFFF"'), false)
+    assert.equal(run('"\\uFFFF" < "\\U0001F600"'), true)
+    assert.equal(run('a < b', { a: '\u{1F600}', b: '￿' }), false)
+    assert.equal(run('a >= b', { a: '\u{1F600}', b: '￿' }), true)
+  })
+
+  it('== and != share one level with the other relations', () => {
+    assert.equal(run('1 < 2 == true'), true)
+    assert.throws(() => run('true == 1 < 2'), /no such overload/)
+    assert.equal(run('1 == 1 in [true]'), true)
+  })
+
+  it('arithmetic and the math functions fail where cel-go does', () => {
+    assert.throws(() => run('(-9223372036854775807 - 1) % -1'), /overflow/)
+    assert.equal(run('-duration("1s") == duration("-1s")'), true)
+    assert.throws(() => run('math.greatest(1.0, double("NaN"))'), /NaN/)
+    assert.equal(run('duration("1.5s").getMilliseconds()'), 500n)
+  })
+
+  it('a time zone is an IANA name or ±HH:MM', () => {
+    for (const tz of ['+0530', '+05', 'Nowhere/Zone', 'Local']) {
+      assert.throws(() => run('timestamp("2024-01-01T00:00:00Z").getHours(tz)', { tz }), /invalid timezone/, tz)
+    }
+    assert.throws(() => run('timestamp("2024-01-01T00:00:00Z").getMilliseconds("Nowhere/Zone")'), /invalid timezone/)
+    assert.equal(run('timestamp("2024-01-01T00:00:00Z").getHours("-23:59")'), 0n)
+  })
+
+  it('selecting through an optional is optional selection, of a map or an object only', () => {
+    assert.equal(run('optional.of({"a": 1})["b"].hasValue()'), false)
+    assert.equal(run('{"a": {"b": 1}}.?a.c.hasValue()'), false)
+    assert.equal(run('has(optional.of({"a": 1}).a)'), true)
+    assert.throws(() => run('optional.of(1).a'), /cannot select field/)
+    assert.throws(() => run('optional.of(1)["a"]'), /cannot index/)
+    assert.equal(run('has(dyn(5).a)'), false)
+    assert.equal(run('dyn(5).?a.hasValue()'), false)
+    const env = new Environment().registerType('Pos', { qty: 'double' }).registerVariable('p', 'optional<Pos>')
+    assert.equal(env.check('p.qty'), 'optional<double>')
+    assert.equal(env.check('has(p.qty)'), 'bool')
+  })
+
+  it('optMap and optFlatMap bind their target once, so a chain of them stays linear', () => {
+    assert.equal(run('optional.of(42).optMap(y, y + 1).value()'), 43n)
+    assert.equal(run('{"k": {"s": 1}}.?k.optFlatMap(k, k.?s).value()'), 1n)
+    assert.equal(run('optional.none().optMap(y, y + 1).hasValue()'), false)
+    assert.throws(() => run('dyn(5).optMap(x, x)'), /requires optional/)
+    assert.throws(() => new Environment().registerVariable('o', 'optional<int>').check('o.optFlatMap(x, x)'), /must be optional/)
+    const chain = 'optional.of(1)' + '.optMap(x, x + 1)'.repeat(40)
+    const start = performance.now()
+    assert.equal(run(chain + '.value()'), 41n)
+    assert.ok(performance.now() - start < 200)
+  })
+
+  it('optional map entries, quoted field names and the literals around them', () => {
+    assert.deepEqual(run('{?"k": optional.none(), "j": 1}'), new Map([['j', 1n]]))
+    assert.deepEqual(run('{?"k": optional.of(2)}'), new Map([['k', 2n]]))
+    assert.throws(() => run('{?"k": 1}'), /requires optional/)
+    assert.equal(run('{"content-type": 1}.`content-type`'), 1n)
+    assert.equal(run('has({"a.b": 1}.`a.b`)'), true)
+    assert.throws(() => run('{"x": 1}.`x`()'), /cannot be called/)
+    assert.throws(() => run('{}.?a(1)'), /cannot be called/)
+    assert.equal(run('2.?b.hasValue()'), false)
+    assert.throws(() => run('{1.5: 1}'), /a map key must be/)
+    assert.throws(() => run('{null: 1}'), /a map key must be/)
+  })
+
+  it('a built-in called with arguments none of its overloads takes is refused, unchecked or by hand', () => {
+    assert.throws(() => run('"xyz" + string("abc".contains())'), (e) => e instanceof CheckError && /takes 0 arguments/.test(e.message))
+    assert.throws(() => run('"42".split("2", 1, 1)'), /takes 3 arguments/)
+    const prog = (instrs, consts) => encode({ consts, varTable: [], instrs, debugInfo: null })
+    const s = { op: OP.PUSH_CONST, operands: [0] }
+    // CONTAINS of one argument would take the value beneath it as its receiver
+    const bc = prog([s, s, { op: OP.CALL, operands: [0, 1] }, { op: OP.POP, operands: [] }, { op: OP.RETURN, operands: [] }], [{ tag: 5, value: 'x' }])
+    assert.throws(() => evaluate(bc, {}), (e) => e instanceof BytecodeError && /cannot take 1 arguments/.test(e.message))
+    assert.throws(() => evaluate(prog([s, { op: OP.CALL, operands: [99, 1] }, { op: OP.RETURN, operands: [] }], [{ tag: 5, value: 'x' }]), {}), BytecodeError)
+  })
+
+  it('filter and map append in place, so their cost grows with the list, not its square', () => {
+    const full = new Environment({ limits: { maxCost: 1_000_000 } }).registerVariable('l', 'list<int>')
+    const l = Array.from({ length: 20_000 }, (_, i) => BigInt(i))
+    assert.equal(full.run('l.filter(x, x % 2 == 0).size()', { l }), 10_000n)
+    assert.equal(full.run('l.map(x, x * 2).size()', { l }), 20_000n)
+    assert.equal(full.run('l.map(x, x > 5, x).size()', { l }), 19_994n)
+    assert.throws(() => run('[1, 0].map(x, 2 / x)'), /division by zero/)
+    assert.deepEqual(run('[[1, 2], [3]].map(a, a.map(x, x * 10))'), [[10n, 20n], [30n]])
+  })
+
+  it('no program appends to a list it did not make', () => {
+    const prog = (instrs, consts, varTable) => encode({ consts, varTable, instrs, debugInfo: null })
+    const given = [1n]
+    const bc = prog([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.PUSH_CONST, operands: [0] }, { op: OP.APPEND, operands: [] }, { op: OP.RETURN, operands: [] }], [{ tag: 2, value: 2n }], ['l'])
+    assert.throws(() => evaluate(bc, { l: given }), /APPEND to no list being built/)
+    assert.deepEqual(given, [1n])
+  })
+
+  it('format() takes every clause of cel-spec, and pays for nested values as it writes them', () => {
+    assert.equal(run('"%.2f".format([2.5])'), '2.50')
+    assert.equal(run('"%.0f %.0f".format([2.5, 3.5])'), '2 4')
+    assert.equal(run('"%e".format([1052.032911275])'), '1.052033e+03')
+    assert.equal(run('"%x %X %o %b".format([255, "hi", 8, 5])'), 'ff 6869 10 101')
+    assert.equal(run('"%s".format([{"b": [1, 2.5], "a": duration("90s")}])'), '{a: 90s, b: [1, 2.5]}')
+    assert.equal(run('"%s".format([1e21])'), '1000000000000000000000')
+    assert.throws(() => run('"%.101f".format([1.0])'), /precision 101 exceeds 100/)
+    assert.throws(() => run('"%d".format([null])'), /cannot take/)
   })
 })

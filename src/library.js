@@ -40,6 +40,7 @@ const OPERATORS = [
   '_^_(int, int): int',
   '-_(int): int',
   '-_(double): double',
+  '-_(duration): duration',
   '!_(bool): bool',
   '_&&_(bool, bool): bool',
   '_||_(bool, bool): bool',
@@ -84,7 +85,8 @@ const FUNCTIONS = [
   'string.matches(string): bool',
   'string.substring(int): string', 'string.substring(int, int): string',
   'string.indexOf(string): int', 'string.indexOf(string, int): int',
-  'string.lastIndexOf(string): int',
+  'string.lastIndexOf(string): int', 'string.lastIndexOf(string, int): int',
+  'string.reverse(): string',
   'string.split(string): list<string>', 'string.split(string, int): list<string>',
   'string.lowerAscii(): string', 'string.upperAscii(): string',
   'string.toLowerCase(): string', 'string.toUpperCase(): string',
@@ -132,7 +134,7 @@ const FUNCTIONS = [
 export const VARIADIC_NUMERIC = new Set(['math.greatest', 'math.least'])
 
 /** Macros, by the name an expression calls them by. */
-export const MACROS = new Set(['has', 'all', 'exists', 'exists_one', 'filter', 'map', 'cel.bind'])
+export const MACROS = new Set(['has', 'all', 'exists', 'exists_one', 'filter', 'map', 'optMap', 'optFlatMap', 'cel.bind'])
 
 function group(signatures, operator = false) {
   const functions = new Map()

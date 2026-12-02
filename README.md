@@ -14,7 +14,8 @@ What the fork adds:
 - **A cost limit.** `limits.maxCost` bounds one evaluation: a loop's pass costs its body's instructions and a value built or read whole its size, so nested loops, doubled values and deep comparisons stop within milliseconds.
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
-- **Fixes.** Nested comprehensions read the right variables, type names are values (`type(x) == int`), unbound variables are errors, and 62 more cel-spec conformance tests pass.
+- **The rest of CEL.** Optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, every `format` clause, quoted field names, and cel-spec's precedence and string order.
+- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,188 of the 1,238 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
 
@@ -84,7 +85,7 @@ const bytecode = compile('score > 90')
 evaluate(fromBase64(toBase64(bytecode)), { score: 95n })  // → true
 ```
 
-The standalone functions leave types to evaluation, as cel-vm did, and apply no cost limit.
+The standalone functions leave types to evaluation, as cel-vm did, refusing only a call with a number of arguments none of its overloads takes, and apply no cost limit.
 
 ### Activation values
 
@@ -122,11 +123,12 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 ## Supported features
 
 - **Types:** `int` (64-bit via BigInt), `uint`, `double`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration`, `type`, and object types declared on an environment
-- **Operators:** `+ - * / % **`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `?.`, `[]`, `[?]`
+- **Operators:** `+ - * / % **`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
 - **Functions:** `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
-- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `replace`, `join`, `format`, `strings.quote`
-- **Macros:** `all`, `exists`, `exists_one`, `filter`, `map` (two or three arguments), `has`, `cel.bind`
-- **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `hasValue`, `value`, `orValue`, `or`
+- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`
+- **Macros:** `all`, `exists`, `exists_one`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`
+- **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
+- **Field names:** an identifier, or any name in backticks: ``headers.`content-type` ``
 - **Timestamps and durations:** arithmetic, comparisons, `getFullYear`, `getMonth`, `getDayOfMonth`, `getDate`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, with time zones
 - **Math:** `math.greatest`, `math.least`, `math.max`, `math.min`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.bit*`
 
@@ -139,23 +141,23 @@ Bytecode evaluation, measured with `bun run bench` on an Apple M-series machine 
 | Expression | ns/op | vs [cel-js](https://github.com/marcbachmann/cel-js) |
 |------------|------:|---:|
 | `1 + 2 * 3` | 37 | 64× |
-| `(x + y) * z` | 66 | 59× |
-| `x > 100 && y < 50` | 62 | 61× |
-| `x > 0 ? "pos" : "neg"` | 50 | 78× |
-| `[1, 2, 3, 4, 5]` | 63 | 97× |
-| `list[2]` | 57 | 51× |
-| `m.x` | 52 | 37× |
-| `l.exists(v, v > 3)` | 622 | 10× |
-| `l.filter(v, v % 2 == 0)` | 665 | 12× |
-| `l.map(v, v * 2)` | 723 | 9× |
-| `x > 0 && y > 0 && x + y < 100` | 188 | 36× |
-| `5u + 3u` | 44 | 48× |
+| `(x + y) * z` | 66 | 55× |
+| `x > 100 && y < 50` | 64 | 59× |
+| `x > 0 ? "pos" : "neg"` | 58 | 69× |
+| `[1, 2, 3, 4, 5]` | 76 | 81× |
+| `list[2]` | 57 | 47× |
+| `m.x` | 55 | 32× |
+| `l.exists(v, v > 3)` | 658 | 9× |
+| `l.filter(v, v % 2 == 0)` | 971 | 9× |
+| `l.map(v, v * 2)` | 778 | 8× |
+| `x > 0 && y > 0 && x + y < 100` | 181 | 36× |
+| `5u + 3u` | 47 | 41× |
 
-Against cel-vm 1.0.6 on the same machine, evaluation is level within a few percent, filter and map are about 25% faster, and the last `&&` case is slower when measured after the loop cases (190 against 140 ns) though level on its own. Compiling in an environment costs a type-checking pass on top of parsing.
+Against cel-vm 1.0.6 on the same machine (37, 66, 61, 54, 62, 57, 53, 599, 877, 914, 141 and 44 ns), arithmetic, comparisons, indexing and field access are within 7%, and `map` is 15% faster: `filter` and `map` append to their result in place, where cel-vm copied it each pass. `exists` and `filter` are about 10% slower and a call such as `contains` 13%, which is counting loop passes and call arguments against the cost limit, and the ternary 6%, which is checking that its condition is a bool. The list literal and the last `&&` case measure 20–30% slower after the loop cases and level on their own. Compiling in an environment costs a type-checking pass on top of parsing.
 
 ## cel-spec conformance
 
-973 of 1,060 ported cel-spec conformance tests pass (91.8%), and all 325 marcbachmann/cel-js compatibility tests. The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
+1,188 of 1,238 ported cel-spec conformance tests pass (96.0%), and all 325 marcbachmann/cel-js compatibility tests. The rest need protobuf messages, nanosecond timestamps or first-class type values (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
 
 ### Divergences
 
@@ -167,7 +169,8 @@ Against cel-vm 1.0.6 on the same machine, evaluation is level within a few perce
 | **Timestamps** | Millisecond precision | Nanosecond | Native `Date` |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
-| **`format`** | `%s` takes a string, number, bool or null; `%d` a number | `%s` formats lists, maps, timestamps and more | Formatting nested values had no bound on its work |
+| **Extensions** | A string indexes by code point (`"abc"[1]`); `int`, `uint` and `double` take a bool | Neither | Kept from cel-vm |
+| **`strings.quote`** | Control characters other than `\a \b \f \n \r \t \v` as `\xHH` | cel-go writes them as they are | The result prints as it reads |
 
 ## Architecture
 

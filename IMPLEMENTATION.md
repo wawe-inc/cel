@@ -65,7 +65,9 @@ The lexer converts the source string to a flat array of tokens in a single pass.
 - All CEL literal forms: integers (decimal and `0x` hex), unsigned integers (`42u`), floats, booleans, null
 - String variants: single-quoted, double-quoted, triple-quoted (multiline), raw (`r"..."`), and byte literals (`b"..."`)
 - Full escape sequence decoding: `\n \r \t \\ \" \' \xHH \uHHHH \UHHHHHHHH` and octal `\NNN`
-- All CEL operators including multi-character ones (`==`, `!=`, `<=`, `>=`, `&&`, `||`, `**`, `?.`)
+- All CEL operators including multi-character ones (`==`, `!=`, `<=`, `>=`, `&&`, `||`, `**`, `.?`)
+- Field names in backticks (`` `content-type` ``), a `QUOTED_IDENT` the parser takes only after `.` or `.?`
+- A `.` after digits begins a fraction only before a digit, so `1.size()` and `2.?b` select from an int
 - Line/column tracking for error messages
 
 The lexer is intentionally simple — one character at a time with one character of lookahead. No regular expressions, no parser generator output.
@@ -83,8 +85,7 @@ A recursive-descent parser that converts the token stream to an AST made of plai
 | Ternary | `? :` |
 | Logical OR | `\|\|` |
 | Logical AND | `&&` |
-| Equality | `== !=` |
-| Relational | `< <= > >= in` |
+| Relational | `< <= > >= == != in`, one left-associative level as in cel-spec |
 | Additive | `+ -` |
 | Multiplicative | `* / % ^` |
 | Power | `**` (right-associative) |
@@ -168,7 +169,7 @@ The compiler internally uses `{op, operands}` objects for ergonomic emit/patch, 
 
 **Variable pre-resolution.** Before compiling, the compiler walks the entire AST and collects all external variable names (excluding comprehension-bound names). It sorts them alphabetically and assigns each an integer index. At compile time every `LOAD_VAR` instruction carries that index. At runtime, variable access is `vars[i]` — a single array lookup with no string comparison.
 
-**Constant folding.** When both operands of an arithmetic or comparison node are literals, the compiler evaluates the result at compile time and emits a single `PUSH_CONST` instruction. `1 + 2` becomes `PUSH_CONST 3`. `!true` becomes `PUSH_CONST false`. Constants are deduplicated in the pool.
+**Constant folding.** When both operands of an arithmetic or comparison node are literals, the compiler evaluates the result at compile time and emits a single `PUSH_CONST` instruction. `1 + 2` becomes `PUSH_CONST 3`. `!true` becomes `PUSH_CONST false`. Constants are deduplicated in the pool. Strings fold for `==` and `!=` only: their order is by code point, which the VM's comparison has and JavaScript's `<` has not.
 
 **Short-circuit jumps.** `a && b` compiles to: push `a`, `JUMP_IF_FALSE_K` (peek, do not pop) to the exit label, pop `a`, push `b`. If `a` is false the right side is never evaluated. `||` uses `JUMP_IF_TRUE_K` symmetrically.
 
@@ -200,9 +201,13 @@ done:
 end:
 ```
 
+`filter` and `map` build their list in place. Their accumulator starts as `ACCUM_LIST`, an `Accum` (a class only that instruction makes), each element is added by `APPEND` and charged one unit, and the result expression ends in `ACCUM_DONE`, which takes the list out. `@result + [x]`, as cel-vm wrote it, copied the list each pass: quadratic in time and, once values built were charged, in cost. As no data is an `Accum`, no program appends to a list of the activation.
+
+`optMap` and `optFlatMap` expand as cel-go's do, `t.hasValue() ? optional.of(cel.bind(x, t.value(), e)) : optional.none()`, but bind `t` once to `@optional` first: cel-go repeats `t`, which doubles a chain of them with each link.
+
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is currently 49 opcodes (capped at ~50 for V8 branch predictor effectiveness):
+**Opcode set** is 61 opcodes:
 
 | Category | Opcodes |
 |----------|---------|
@@ -214,8 +219,9 @@ The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) t
 | Collections | `BUILD_LIST`, `BUILD_MAP`, `INDEX`, `IN` |
 | Field access | `SELECT`, `HAS_FIELD`, `OPT_SELECT` |
 | Functions | `CALL`, `SIZE` |
-| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL` |
-| Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO` |
+| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL`, `ACCUM_LIST`, `APPEND`, `ACCUM_DONE` |
+| Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO`, `OPT_ELEMENT` |
+| Typed arithmetic | `ADD_INT`, `ADD_DOUBLE`, `MUL_DOUBLE`, `ADD_UINT`, `SUB_UINT`, `MUL_UINT`, `DIV_UINT`, `MOD_UINT`, `AS_UINT` |
 
 `LOGICAL_AND` and `LOGICAL_OR` implement CEL's commutative error semantics: `error && false = false`, `error || true = true`. A right side that is no bool becomes an error before they combine, so neither returns a value of another kind. They combine two values on the stack with proper error propagation, replacing the earlier `JUMP → POP` pattern that discarded left-side errors.
 
@@ -258,6 +264,8 @@ The Adler-32 checksum covers all preceding bytes. Decoding verifies magic, versi
 
 The VM is a **plain function** (not a class) containing a single `while (pc < len) { switch (opcode) { … } }` dispatch loop. This is deliberate: V8 can JIT-compile a monomorphic loop more aggressively than it can a polymorphic method dispatch.
 
+**Keep the loops small.** Under Bun, JavaScriptCore optimises a dispatch loop markedly worse once it grows: a few error checks added to the optional cases slowed every evaluation by half (`1 + 2 * 3` from 37 to 54 ns) though none of them ran. The work of instructions that are rare or carry long error paths (the optionals, `LOGICAL_AND`/`LOGICAL_OR`, `BUILD_MAP`, `ITER_INIT`, `XOR`) lives in small functions the loops call (`optOf`, `logicalAnd`, `buildMap`, `iterOver`, …), which the JIT inlines where they are hot. Measure a change to either loop with `bun run bench`, not only under Node.
+
 **Stack machine.** A pre-allocated JavaScript `Array` acts as the operand stack. The stack pointer `sp` is an integer — values are accessed as `stack[sp]`, `stack[sp-1]`, etc.
 
 **Value representation** uses native JavaScript types with no boxing:
@@ -283,7 +291,9 @@ The VM is a **plain function** (not a class) containing a single `while (pc < le
 
 **Locals.** `evaluate()` allocates an array of `program.localCount` slots for comprehension variables; `LOAD_LOCAL` and `STORE_LOCAL` read and write them.
 
-**Optional elements.** `[?x]` compiles `x` then `OPT_ELEMENT`, which wraps its optional in an `OptElem`, an instance of a class no data can construct; `BUILD_LIST` unwraps those and drops the empty ones, and leaves any other optional it holds as it is.
+**Optional elements.** `[?x]` and `{?k: x}` compile `x` then `OPT_ELEMENT`, which wraps its optional in an `OptElem`, an instance of a class no data can construct; `BUILD_LIST` and `BUILD_MAP` unwrap those and drop the empty ones, and leave any other optional they hold as it is.
+
+**Optional chaining.** `SELECT` and `INDEX` of an optional select and index as `OPT_SELECT` and `OPT_INDEX` do: none stays none, and a missing field or key of a map or object is none. Selecting from an optional that holds a scalar is an error, as cel-spec's tests have it. `HAS_FIELD` of an optional is `false` for none and looks into its value otherwise.
 
 **Map keys.** A lookup tries the key, then its one other numeric spelling (an integral double as a BigInt, a BigInt as an exact double), so a lookup and a map literal's duplicate check take one step whatever the map's size.
 
@@ -295,9 +305,9 @@ Work that grows inside one instruction is charged as it goes. Before `EQ`, `NEQ`
 
 **Failure.** `evaluate()` lets an `EvaluationError` and an error a custom function threw (kept in a `WeakSet` by `callCustom`) through; anything else, such as a `TypeError` from a hand-written program, becomes `EvaluationError('malformed program: …')`. After a throw the dispatch loop has left no stack watermark, so every pooled slot is cleared and the uint flags are reset on the next call. The pooled stack is sized to the program, uncapped, so the flags of no slot are lost.
 
-**Built-in dispatch.** `CALL` carries a BUILTIN integer ID. The handler switches on this ID to call the appropriate implementation (string methods, type conversions, timestamp/duration accessors, math functions). No string lookup at runtime. String operations use Unicode code-point semantics per cel-spec: `size()`, `charAt()`, `indexOf()`, `lastIndexOf()`, `substring()`, and string indexing (`s[i]`) all count and index by code points, not UTF-16 code units. Zero-allocation helpers (`codePointLen`, `codePointCharAt`) avoid array spreading on the hot path; `indexOf`/`lastIndexOf` use native JS search then convert the UTF-16 offset to a code-point offset. String extensions also include `strings.quote`, `join()` (0 or 1 args on list receivers), and `format()` (string formatting with `%s`, `%d`, `%%` placeholders; BUILTIN ID 65). `toLowerCase`/`toUpperCase` are aliases for `lowerAscii`/`upperAscii` (mapped to the same BUILTIN IDs in the compiler). Math extensions include `math.greatest` and `math.least` (variable-arity, support 1-N args or a single list arg). Namespace-qualified functions (`math.*`, `strings.*`) are resolved in the compiler via dedicated lookup tables. Full math extensions: `math.ceil`, `math.floor`, `math.round`, `math.trunc` (double → double rounding), `math.abs` (int/uint/double, with int64 min overflow detection), `math.sign` (int/uint/double → same type), `math.isNaN`, `math.isInf`, `math.isFinite` (double → bool), and bitwise operations `math.bitAnd`, `math.bitOr`, `math.bitXor`, `math.bitNot`, `math.bitShiftLeft`, `math.bitShiftRight` (BigInt operands). Note: `bitNot` on uint values returns a signed result because int/uint are indistinguishable at runtime (both BigInt).
+**Built-in dispatch.** `CALL` carries a BUILTIN integer ID and an argument count, which decoding checks against `BUILTIN_ARITY`: a built-in reads only the arguments it was given, never a value below them. The checker refuses the same counts first, unchecked expressions included. The handler switches on this ID to call the appropriate implementation (string methods, type conversions, timestamp/duration accessors, math functions). No string lookup at runtime. String operations use Unicode code-point semantics per cel-spec: `size()`, `charAt()`, `indexOf()`, `lastIndexOf()`, `substring()`, and string indexing (`s[i]`) all count and index by code points, not UTF-16 code units. Zero-allocation helpers (`codePointLen`, `codePointCharAt`) avoid array spreading on the hot path; `indexOf`/`lastIndexOf` use native JS search then convert the UTF-16 offset to a code-point offset. String extensions also include `strings.quote`, `join()` (0 or 1 args on list receivers), and `format()` (every clause of cel-spec's strings extension; `%f` and `%e` round the exact value of a double, ties to even, through `BigInt`, as Go does; BUILTIN ID 65). `toLowerCase`/`toUpperCase` are aliases for `lowerAscii`/`upperAscii` (mapped to the same BUILTIN IDs in the compiler). Math extensions include `math.greatest` and `math.least` (variable-arity, support 1-N args or a single list arg). Namespace-qualified functions (`math.*`, `strings.*`) are resolved in the compiler via dedicated lookup tables. Full math extensions: `math.ceil`, `math.floor`, `math.round`, `math.trunc` (double → double rounding), `math.abs` (int/uint/double, with int64 min overflow detection), `math.sign` (int/uint/double → same type), `math.isNaN`, `math.isInf`, `math.isFinite` (double → bool), and bitwise operations `math.bitAnd`, `math.bitOr`, `math.bitXor`, `math.bitNot`, `math.bitShiftLeft`, `math.bitShiftRight` (BigInt operands). Note: `bitNot` on uint values returns a signed result because int/uint are indistinguishable at runtime (both BigInt).
 
-**Timestamp and duration support.** `timestamp()` parses ISO 8601 strings via native `Date`; `duration()` parses Go-style strings (`"1h30m"`, `"300s"`). Both store milliseconds in tagged objects. Arithmetic (`+`, `-`) and comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`) are handled in the main opcode dispatch. Accessor methods (`getFullYear`, `getDate`, `getDayOfMonth`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`) are dispatched via `CALL` with BUILTIN IDs. Duration accessors return **total** values per cel-spec (e.g. `duration("3730s").getMinutes()` = 62, not 2). Type conversions: `int(timestamp)` → Unix seconds, `string(timestamp)` → ISO 8601, `string(duration)` → Go format. No external date library — native `Date` and `Intl.DateTimeFormat` suffice. Precision is milliseconds; sub-millisecond nanosecond support is not yet implemented.
+**Timestamp and duration support.** `timestamp()` parses RFC 3339 strings; `duration()` parses Go-style strings (`"1h30m"`, `"300s"`). Both store milliseconds in tagged objects. Arithmetic (`+`, `-`) and comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`) are handled in the main opcode dispatch. Accessor methods (`getFullYear`, `getDate`, `getDayOfMonth`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`) are dispatched via `CALL` with BUILTIN IDs. Duration accessors return **total** values per cel-spec (e.g. `duration("3730s").getMinutes()` = 62, not 2), but for `getMilliseconds()`, the milliseconds within the second, as cel-spec's tests have it. Type conversions: `int(timestamp)` → Unix seconds, `string(timestamp)` → RFC 3339 in UTC, `string(duration)` → seconds. `timestamp()` reads RFC 3339 with a regular expression of fixed widths and checks each field's range, so `Date`'s leniency (`2024-02-30`) is never reached. No external date library — native `Date` and `Intl.DateTimeFormat` suffice. Precision is milliseconds; sub-millisecond nanosecond support is not yet implemented.
 
 **Timezone-aware accessors.** All timestamp accessor methods accept an optional timezone string argument — e.g. `timestamp.getHours("America/New_York")` or `timestamp.getHours("+02:00")`. When called without an argument, they return UTC values. Timezone resolution uses `Intl.DateTimeFormat.formatToParts()` with `hourCycle: 'h23'` for deterministic output. `Intl.DateTimeFormat` instances are cached in a module-scoped `Map` keyed by timezone string to avoid repeated construction cost. Supported timezone formats: IANA names (`"America/New_York"`), fixed UTC offsets (`"+05:30"`, `"-02:30"`), and bare offsets (`"02:00"` normalised to `"+02:00"`). `getDayOfWeek` and `getDayOfYear` are derived from the timezone-adjusted year/month/day since `formatToParts()` does not provide these directly. Duration accessors (`getHours`, `getMinutes`, `getSeconds`) reject timezone arguments with a CEL error.
 

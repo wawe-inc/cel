@@ -136,23 +136,27 @@ function expandExistsOne(iterRange, iterVar, pred, srcNode) {
   )
 }
 
+// filter and map append to a list of their own, in place: `@result + [x]` would copy it each pass
+function Append(elem) { return { type: 'Append', list: Ident(RESULT), elem } }
+const accumList = () => ({ type: 'AccumList' })
+const accumDone = () => ({ type: 'AccumDone', expr: Ident(RESULT) })
+
 function expandFilter(iterRange, iterVar, pred, srcNode) {
   return makeComprehension(
-    iterVar, iterRange, RESULT, List([]),
+    iterVar, iterRange, RESULT, accumList(),
     BoolLit(true),
-    Ternary(pred, Binary('+', Ident(RESULT), List([Ident(iterVar)])), Ident(RESULT)),
-    Ident(RESULT),
+    Ternary(pred, Append(Ident(iterVar)), Ident(RESULT)),
+    accumDone(),
     srcNode,
   )
 }
 
 function expandMap(iterRange, iterVar, pred, f, srcNode) {
-  const step = Binary('+', Ident(RESULT), List([f]))
   return makeComprehension(
-    iterVar, iterRange, RESULT, List([]),
+    iterVar, iterRange, RESULT, accumList(),
     BoolLit(true),
-    pred ? Ternary(pred, step, Ident(RESULT)) : step,
-    Ident(RESULT),
+    pred ? Ternary(pred, Append(f), Ident(RESULT)) : Append(f),
+    accumDone(),
     srcNode,
   )
 }
@@ -168,7 +172,20 @@ function expandBind(name, init, body, srcNode) {
   )
 }
 
+// t.optMap(x, e) is t.hasValue() ? optional.of(e with x = t.value()) : optional.none(), and optFlatMap the same
+// without optional.of. t is bound once: cel-go repeats it, which doubles a chain of them with each link.
+function expandOptMap(target, name, body, flat, srcNode) {
+  const opt = Ident('@optional')
+  const mapped = expandBind(name, { type: 'RCall', receiver: opt, method: 'value', args: [] }, body, srcNode)
+  return expandBind('@optional', target, Ternary(
+    { type: 'RCall', receiver: opt, method: 'hasValue', args: [] },
+    flat ? mapped : { type: 'Call', name: 'optional.of', args: [mapped] },
+    { type: 'Call', name: 'optional.none', args: [] },
+  ), srcNode)
+}
+
 const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
+const OPTIONAL_MACROS = new Set(['optMap', 'optFlatMap'])
 
 // ---------------------------------------------------------------------------
 // Checker
@@ -283,6 +300,13 @@ export function check(ast, config = null) {
     return null
   }
 
+  // whether an overload of the name takes n arguments, a receiver counted: none is a mistake whatever the
+  // types, so it is refused unchecked as well, and no built-in is left to read past what it was given
+  function takesArity(custom, builtin, n) {
+    const fits = o => (o.receiver ? o.params.length + 1 : o.params.length) === n
+    return (custom ?? []).some(fits) || (builtin ?? []).some(fits)
+  }
+
   function describeArgs(args) {
     return args.map(format).join(', ')
   }
@@ -357,8 +381,9 @@ export function check(ast, config = null) {
       case 'OptIndex': {
         const object = walk(node.object, scope)
         const index = walk(node.index, scope)
-        const opt = node.type === 'OptIndex'
-        const target = opt && object.type.kind === 'optional' ? object.type.of : object.type
+        // indexing an optional is optional indexing, as selecting from one is optional selection
+        const opt = node.type === 'OptIndex' || object.type.kind === 'optional'
+        const target = object.type.kind === 'optional' ? object.type.of : object.type
         const r = resolve(null, LIBRARY.operators.get('_[_]'), [target, index.type])
         let type = r ? r.type : mistyped(node, `cannot index ${format(target)} by ${format(index.type)}`)
         if (opt) type = optional(type)
@@ -471,6 +496,7 @@ export function check(ast, config = null) {
     if (r && r.ambiguous) {
       fail(node, `ambiguous call of '${name}(${describeArgs(types)})': convert the arguments of dyn to pick an overload`)
     }
+    if (!r && !takesArity(custom, builtin, types.length)) fail(node, `no overload of '${name}' takes ${types.length} argument${types.length === 1 ? '' : 's'}`)
     if (!r) return { node: out, type: mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`) }
     if (r.id !== undefined) out.overloadId = r.id
     // a uint result of a bit function, or a uint whose type() is asked, is marked one as evaluation goes
@@ -507,6 +533,11 @@ export function check(ast, config = null) {
       return walkComprehension(node, scope)
     }
 
+    if (OPTIONAL_MACROS.has(method)) {
+      requireAvailable(node, method)
+      return walkOptMap(node, scope)
+    }
+
     // a qualified function: math.abs(x), strings.quote(s), optional.of(v) or a custom fin.clamp(...)
     const qualified = qualifiedName(receiver)
     if (qualified !== null && !isValue(scope, rootName(receiver))) {
@@ -531,6 +562,9 @@ export function check(ast, config = null) {
     if (r && r.ambiguous) {
       fail(node, `ambiguous call of '${format(recv.type)}.${method}(${describeArgs(types.slice(1))})': convert the arguments of dyn to pick an overload`)
     }
+    if (!r && !takesArity(custom, builtin, types.length)) {
+      fail(node, `no overload of '${method}' takes ${types.length - 1} argument${types.length === 2 ? '' : 's'}`)
+    }
     if (!r) {
       return { node: out, type: mistyped(node, `no matching overload for '${format(recv.type)}.${method}(${describeArgs(types.slice(1))})'`) }
     }
@@ -548,7 +582,7 @@ export function check(ast, config = null) {
     }
     if (DANGEROUS_FIELDS.has(arg.field)) fail(arg, `field name '${arg.field}' is not allowed`)
     const object = walk(arg.object, scope)
-    const t = object.type
+    const t = object.type.kind === 'optional' ? object.type.of : object.type
     if (t.kind === 'object') {
       fieldType(arg, t, arg.field)
     } else if (t.kind !== 'map' && t.kind !== 'dyn') {
@@ -562,6 +596,31 @@ export function check(ast, config = null) {
     const init = walk(initNode, scope)
     const body = walk(bodyNode, bind(scope, new Map([[nameNode.name, init.type]])))
     return { node: expandBind(nameNode.name, init.node, body.node, node), type: body.type }
+  }
+
+  function walkOptMap(node, scope) {
+    const { receiver, method, args } = node
+    if (args.length !== 2) fail(node, `macro '${method}' takes 2 arguments, got ${args.length}`)
+    if (args[0].type !== 'Ident') fail(args[0], `the first argument of macro '${method}' must be the name of a variable`)
+    const name = args[0].name
+    if (RESERVED.has(name)) fail(args[0], `'${name}' is a reserved word and cannot be used as an identifier`)
+    const target = walk(receiver, scope)
+    let elem
+    switch (target.type.kind) {
+      case 'optional': elem = target.type.of; break
+      case 'dyn':      elem = DYN; break
+      default:         elem = mistyped(receiver, `'${method}' takes an optional, got ${format(target.type)}`)
+    }
+    const body = walk(args[1], bind(scope, new Map([[name, elem]])))
+    let type
+    if (method === 'optMap') {
+      type = optional(body.type)
+    } else if (body.type.kind === 'optional' || body.type.kind === 'dyn') {
+      type = body.type
+    } else {
+      type = mistyped(args[1], `the expression of 'optFlatMap' must be optional, got ${format(body.type)}`)
+    }
+    return { node: expandOptMap(target.node, name, body.node, method === 'optFlatMap', node), type }
   }
 
   function walkComprehension(node, scope) {

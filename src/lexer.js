@@ -44,6 +44,7 @@ export const TT = {
   RBRACE:     'RBRACE',
   // Special
   IDENT:      'IDENT',
+  QUOTED_IDENT: 'QUOTED_IDENT',
   EOF:        'EOF',
 }
 
@@ -309,6 +310,17 @@ export function tokenize(src, maxTokens = Infinity) {
       continue
     }
 
+    // `a field-name` of letters, digits and _ . - / and space, as cel-spec writes a field no identifier can name
+    if (c === '`') {
+      let end = pos + 1
+      while (end < src.length && /[A-Za-z0-9_.\-/ ]/.test(src[end])) end++
+      if (src[end] !== '`' || end === pos + 1) err('invalid quoted identifier')
+      addToken(TT.QUOTED_IDENT, src.slice(pos + 1, end), tokLine, tokCol)
+      col += end + 1 - pos
+      pos = end + 1
+      continue
+    }
+
     // Strings
     if (c === '"' || c === "'") {
       pos++; col++
@@ -351,7 +363,8 @@ export function tokenize(src, maxTokens = Infinity) {
         while (isDigit(src[pos])) { numStr += src[pos++]; col++ }
       } else {
         while (isDigit(src[pos])) { numStr += src[pos++]; col++ }
-        if (src[pos] === '.') {
+        // a fraction has digits: 2.?b and 1.size() select from an int
+        if (src[pos] === '.' && isDigit(src[pos + 1])) {
           isFloat = true
           numStr += '.'
           pos++; col++

@@ -120,43 +120,33 @@ export function parse(tokens, limits) {
   // ── Logical AND: && ──────────────────────────────────────────────────────
 
   function parseAnd() {
-    let node = parseEquality()
+    let node = parseRelational()
     while (check(TT.AND)) {
       const opTok = advance()
-      const right = parseEquality()
+      const right = parseRelational()
       node = countNode({ type: 'Binary', op: '&&', left: node, right, line: opTok.line, col: opTok.col })
     }
     return node
   }
 
-  // ── Equality: == != ──────────────────────────────────────────────────────
-
-  function parseEquality() {
-    let node = parseRelational()
-    while (check(TT.EQ) || check(TT.NEQ)) {
-      const opTok = advance()
-      const op = opTok.type === TT.EQ ? '==' : '!='
-      const right = parseRelational()
-      node = countNode({ type: 'Binary', op, left: node, right, line: opTok.line, col: opTok.col })
-    }
-    return node
-  }
-
-  // ── Relational: < <= > >= in ─────────────────────────────────────────────
+  // ── Relational: < <= > >= == != in, one left-associative level ───────────
 
   function parseRelational() {
     let node = parseAdditive()
     while (
-      check(TT.LT) || check(TT.LE) || check(TT.GT) || check(TT.GE) || check(TT.IN)
+      check(TT.LT) || check(TT.LE) || check(TT.GT) || check(TT.GE) ||
+      check(TT.EQ) || check(TT.NEQ) || check(TT.IN)
     ) {
       const tok = advance()
       let op
       switch (tok.type) {
-        case TT.LT: op = '<';  break
-        case TT.LE: op = '<='; break
-        case TT.GT: op = '>';  break
-        case TT.GE: op = '>='; break
-        case TT.IN: op = 'in'; break
+        case TT.LT:  op = '<';  break
+        case TT.LE:  op = '<='; break
+        case TT.GT:  op = '>';  break
+        case TT.GE:  op = '>='; break
+        case TT.EQ:  op = '=='; break
+        case TT.NEQ: op = '!='; break
+        case TT.IN:  op = 'in'; break
       }
       const right = parseAdditive()
       node = countNode({ type: 'Binary', op, left: node, right, line: tok.line, col: tok.col })
@@ -243,6 +233,7 @@ export function parse(tokens, limits) {
         // Field names may be keywords (in, null, true, false) or identifiers
         if (
           nameTok.type !== TT.IDENT &&
+          nameTok.type !== TT.QUOTED_IDENT &&
           nameTok.type !== TT.TRUE  &&
           nameTok.type !== TT.FALSE &&
           nameTok.type !== TT.NULL  &&
@@ -254,6 +245,7 @@ export function parse(tokens, limits) {
         advance()
 
         if (check(TT.LPAREN)) {
+          if (nameTok.type === TT.QUOTED_IDENT) err(`a quoted name cannot be called`, nameTok)
           // Method call: receiver.method(args)
           advance()
           const args = parseArgList()
@@ -267,22 +259,14 @@ export function parse(tokens, limits) {
         // Optional chaining: ?.field  or  ?.method(args)
         const optDotTok = advance()
         const nameTok = tokens[pos]
-        if (nameTok.type !== TT.IDENT) {
-          err(`expected field name after '?.'`, nameTok)
+        if (nameTok.type !== TT.IDENT && nameTok.type !== TT.QUOTED_IDENT) {
+          err(`expected field name after '.?'`, nameTok)
         }
         const fieldName = nameTok.value
         advance()
-
-        if (check(TT.LPAREN)) {
-          // Optional method call: receiver?.method(args)
-          // Model as RCall whose receiver is an OptSelect node
-          advance()
-          const args = parseArgList()
-          expect(TT.RPAREN, "expected ')' after method arguments")
-          node = countNode({ type: 'RCall', receiver: countNode({ type: 'OptSelect', object: node, field: fieldName, line: optDotTok.line, col: optDotTok.col }), method: fieldName, args, line: nameTok.line, col: nameTok.col })
-        } else {
-          node = countNode({ type: 'OptSelect', object: node, field: fieldName, line: optDotTok.line, col: optDotTok.col })
-        }
+        // .? selects a field; there is no optional call
+        if (check(TT.LPAREN)) err(`'.?${fieldName}' is a field and cannot be called`, tokens[pos])
+        node = countNode({ type: 'OptSelect', object: node, field: fieldName, line: optDotTok.line, col: optDotTok.col })
 
       } else if (check(TT.LBRACKET)) {
         // Index access: obj[expr] or optional index: obj[?expr]
@@ -471,6 +455,12 @@ export function parse(tokens, limits) {
   // Reserved words are allowed as bare string keys.
 
   function parseMapEntry() {
+    // {?key: value} holds the entry only where the optional value has one
+    if (match(TT.QUESTION)) {
+      const key = parseExpression()
+      expect(TT.COLON, "expected ':' after map key")
+      return { key, value: countNode({ type: 'OptElement', expr: parseExpression() }) }
+    }
     const keyTok = tokens[pos]
 
     // If the token is a reserved word used bare (e.g. {if: 1}), treat as StringLit key
