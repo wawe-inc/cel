@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { encode, decode, BytecodeError } from '../src/bytecode.js'
+import { encode, decode, BytecodeError, OP } from '../src/bytecode.js'
 
 describe('BytecodeError — decode error paths', () => {
   it('rejects bytecode that is too short', () => {
@@ -113,3 +113,38 @@ function adler32(bytes) {
   }
   return ((b << 16) | a) >>> 0
 }
+
+describe('decode checks every operand', () => {
+  const program = (instrs, consts = [], varTable = []) => ({ consts, varTable, instrs, debugInfo: null })
+
+  it('rejects a constant out of the pool', () => {
+    const bytes = encode(program([{ op: OP.PUSH_CONST, operands: [3] }, { op: OP.RETURN, operands: [] }]))
+    assert.throws(() => decode(bytes), /Constant 3 out of range/)
+  })
+
+  it('rejects a field name that is no string', () => {
+    const bytes = encode(program(
+      [{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.SELECT, operands: [0] }, { op: OP.RETURN, operands: [] }],
+      [{ tag: 2, value: 1n }],
+    ))
+    assert.throws(() => decode(bytes), /no string constant/)
+  })
+
+  it('rejects a variable out of the table', () => {
+    const bytes = encode(program([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.RETURN, operands: [] }]))
+    assert.throws(() => decode(bytes), /Variable 0 out of range/)
+  })
+
+  it('rejects a jump out of the program', () => {
+    const bytes = encode(program([{ op: OP.JUMP, operands: [5] }, { op: OP.RETURN, operands: [] }]))
+    assert.throws(() => decode(bytes), /Jump out of the program/)
+  })
+
+  it('counts the local slots the program uses', () => {
+    const bytes = encode(program([
+      { op: OP.PUSH_CONST, operands: [0] }, { op: OP.STORE_LOCAL, operands: [3] },
+      { op: OP.LOAD_LOCAL, operands: [3] }, { op: OP.RETURN, operands: [] },
+    ], [{ tag: 1, value: true }]))
+    assert.equal(decode(bytes).localCount, 4)
+  })
+})

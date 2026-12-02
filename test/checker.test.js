@@ -1,0 +1,400 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { Environment, CheckError, CompileError, EnvironmentError, compile, run } from '../src/index.js'
+
+function trading() {
+  return new Environment()
+    .registerType('Account', { id: 'string', equity: 'double', cash: 'double', leverage: 'int' })
+    .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double', legs: 'list<Order>' })
+    .registerType('Position', { assetId: 'string', side: 'string', qty: 'double' })
+    .registerType('Facts', { winRate: 'double', fills: 'int', trades: 'list<Trade>' })
+    .registerType('Trade', { orderId: 'string', realized: 'double' })
+    .registerVariable('clock', 'double')
+    .registerVariable('start', 'double')
+    .registerVariable('captured', 'map<string, double>')
+    .registerVariable('account', 'Account')
+    .registerVariable('orders', 'list<Order>')
+    .registerVariable('positions', 'list<Position>')
+    .registerVariable('facts', 'Facts')
+}
+
+function refuses(env, src, pattern) {
+  assert.throws(() => env.check(src), (e) => e instanceof CheckError && pattern.test(e.message), src)
+}
+
+describe('type checker — result types', () => {
+  const env = trading()
+  const cases = [
+    ['account.equity > 1.0', 'bool'],
+    ['account.equity * 2.0', 'double'],
+    ['account.leverage * 2', 'int'],
+    ['size(orders)', 'int'],
+    ['orders.size()', 'int'],
+    ['clock - start', 'double'],
+    ['account', 'Account'],
+    ['orders[0]', 'Order'],
+    ['orders[0].legs', 'list<Order>'],
+    ['orders.map(o, o.qty)', 'list<double>'],
+    ['orders.map(o, o.qty > 1.0, o.id)', 'list<string>'],
+    ['orders.filter(o, o.status == "NEW")', 'list<Order>'],
+    ['orders.exists_one(o, o.qty > 1.0)', 'bool'],
+    ['facts.trades.map(t, t.realized).exists(r, r > 0.0)', 'bool'],
+    ['captured.qty', 'double'],
+    ['captured["qty"]', 'double'],
+    ['"qty" in captured', 'bool'],
+    ['cel.bind(e, account.equity, e * e)', 'double'],
+    ['size(positions) == 0 ? 0.0 : positions[0].qty', 'double'],
+    ['type(account.equity)', 'type'],
+    ['type(account.equity) == double', 'bool'],
+    ['has(account.equity)', 'bool'],
+    ['math.abs(account.equity)', 'double'],
+    ['math.max(1, 2)', 'int'],
+    ['math.greatest(1.0, account.equity)', 'double'],
+    ['math.greatest(1, account.equity)', 'dyn'],
+    ['math.least([1.0, 2.0])', 'double'],
+    ['string(account.equity)', 'string'],
+    ['int(account.equity) * 2', 'int'],
+    ['double(facts.fills) * 1.5', 'double'],
+    ['optional.of(account.equity)', 'optional<double>'],
+    ['optional.of(1).value() + 1', 'int'],
+    ['account?.equity', 'optional<double>'],
+    ['account?.equity.orValue(0.0)', 'double'],
+    ['orders[?0]', 'optional<Order>'],
+    ['captured[?"qty"].hasValue()', 'bool'],
+    ['[1, 2.0]', 'list<dyn>'],
+    ['[1, 2]', 'list<int>'],
+    ['[]', 'list<dyn>'],
+    ['{"a": 1.0}', 'map<string, double>'],
+    ['[account, null]', 'list<Account>'],
+    ['account.id.startsWith("a")', 'bool'],
+    ['account.id.split(",")', 'list<string>'],
+    ['["a", "b"].join(",")', 'string'],
+    ['timestamp("2026-01-01T00:00:00Z") + duration("1h")', 'timestamp'],
+    ['duration("1h").getMinutes()', 'int'],
+    ['dyn(account) == 1', 'bool'],
+  ]
+  for (const [src, type] of cases) {
+    it(`${src} is ${type}`, () => assert.equal(env.check(src), type))
+  }
+})
+
+describe('type checker — refusals', () => {
+  const env = trading()
+
+  it('a field an object type has not', () => {
+    refuses(env, 'account.equty > 1.0', /no field 'equty' on Account/)
+  })
+
+  it('a field behind short-circuiting the sample would never reach', () => {
+    refuses(env, 'false && account.nope > 1.0', /no field 'nope'/)
+    refuses(env, 'orders.exists(o, o.status == "CANCELED" && o.nope > 1.0)', /no field 'nope' on Order/)
+    refuses(env, 'true || account.equity * 2 > 1.0', /no such overload: double \* int/)
+  })
+
+  it('arithmetic over int and double', () => {
+    refuses(env, 'account.equity * 2', /no such overload: double \* int/)
+    refuses(env, '1 + 1.0', /no such overload: int \+ double/)
+  })
+
+  it('branches of different types', () => {
+    refuses(env, 'positions[0].side == "LONG" ? 1.0 : "x"', /branches must be of one type/)
+  })
+
+  it('a condition that is no bool', () => {
+    refuses(env, 'account.equity ? 1 : 2', /condition must be bool/)
+    refuses(env, 'orders.exists(o, o)', /condition of 'exists' must be bool, got Order/)
+  })
+
+  it('a comparison with null of a value that is never null', () => {
+    refuses(env, 'facts.winRate == null', /double == null_type/)
+  })
+
+  it('prototype properties', () => {
+    refuses(env, 'account.toString', /no field 'toString'/)
+    refuses(env, 'orders.length', /cannot select field 'length' from list<Order>/)
+    refuses(env, 'account.constructor', /not allowed/)
+  })
+
+  it('a method of the wrong receiver', () => {
+    refuses(env, 'account.equity.contains("1")', /no matching overload for 'double.contains\(string\)'/)
+    refuses(env, '[1, 2].join(",")', /no matching overload for 'list<int>.join\(string\)'/)
+  })
+
+  it('an unknown function or method', () => {
+    refuses(env, 'nope(1)', /unknown function 'nope'/)
+    refuses(env, 'account.id.nope()', /unknown method 'nope'/)
+  })
+
+  it('iteration over what is no list or map', () => {
+    refuses(env, 'account.equity.all(x, true)', /cannot iterate over double/)
+    refuses(env, 'account.all(x, true)', /cannot iterate over Account/)
+  })
+
+  it('macro shapes', () => {
+    refuses(env, 'orders.all(1, true)', /must be the name of a loop variable/)
+    refuses(env, 'orders.all(o)', /takes 2 arguments, got 1/)
+    refuses(env, 'orders.map(o, true, o.id, 1)', /takes 2 or 3 arguments, got 4/)
+    refuses(env, 'has(account)', /must be a field selection/)
+    refuses(env, 'has(account.nope)', /no field 'nope'/)
+  })
+
+  it('a map literal keyed by what may not key a map', () => {
+    refuses(env, '{1.5: "a"}', /a map key must be int, uint, bool or string/)
+  })
+
+  it('an undeclared variable is still the compiler\'s refusal', () => {
+    assert.throws(() => env.check('foo == 1'), (e) => e instanceof CompileError && /foo/.test(e.message))
+  })
+
+  it('a refusal carries where it is', () => {
+    try {
+      env.check('account.equity > 0.0 && account.equty > 1.0')
+      assert.fail('expected a CheckError')
+    } catch (e) {
+      assert.ok(e instanceof CheckError)
+      assert.equal(e.line, 1)
+      assert.equal(e.col, 32)
+      assert.match(e.message, /at 1:32$/)
+    }
+  })
+})
+
+describe('type checker — evaluation agrees', () => {
+  const env = trading()
+  const activation = {
+    clock: 1751378460,
+    start: 1751378400,
+    captured: new Map([['qty', 50]]),
+    account: { id: 'a', equity: 10100, cash: 5000, leverage: 2n },
+    orders: [
+      { id: 'o1', type: 'STOP', status: 'NEW', qty: 25, submittedAt: 1751378450, legs: [] },
+      { id: 'o2', type: 'MARKET', status: 'FILLED', qty: 50, submittedAt: 1751378390, legs: [] },
+    ],
+    positions: [{ assetId: 'AAPL', side: 'LONG', qty: 25 }],
+    facts: { winRate: 0.5, fills: 3n, trades: [{ orderId: 'o2', realized: 10 }] },
+  }
+
+  it('reads declared objects as given', () => {
+    assert.equal(env.run('positions[0].qty <= captured.qty / 2.0', activation), true)
+    assert.equal(env.run('orders.filter(o, o.submittedAt >= start).map(o, o.id)', activation)[0], 'o1')
+    assert.equal(env.run('orders.exists(o, o.submittedAt >= start && o.type == "STOP" && o.status == "NEW")', activation), true)
+    assert.equal(env.run('clock - start', activation), 60)
+  })
+
+  it('a field missing at runtime is an evaluation error, not a check error', () => {
+    assert.throws(() => env.run('positions[1].qty > 1.0', activation), /index out of bounds/)
+  })
+})
+
+describe('type checker — permissive environment', () => {
+  it('types undeclared variables as dyn', () => {
+    const env = new Environment()
+    assert.equal(env.check('x + 1'), 'int')
+    assert.equal(env.check('x + y'), 'dyn')
+    assert.equal(env.check('x.y.z'), 'dyn')
+  })
+
+  it('still refuses what literals alone make wrong', () => {
+    const env = new Environment()
+    assert.throws(() => env.check('1 + "a"'), CheckError)
+    assert.throws(() => env.check('"a" || true'), CheckError)
+  })
+
+  it('lets a variable of the activation take a type\'s name', () => {
+    const env = new Environment()
+    assert.deepEqual(env.run('list[1]', { list: [1n, 2n] }), 2n)
+    assert.equal(env.run('type(1) == int'), true)
+    assert.equal(env.run('int', { int: 'mine' }), 'mine')
+  })
+
+  it('a declared variable of a type\'s name wins over the type', () => {
+    const env = new Environment().registerVariable('int', 'double')
+    assert.equal(env.check('int * 2.0'), 'double')
+  })
+})
+
+describe('type checker — standalone compile stays unchecked', () => {
+  it('compiles what is ill-typed, for evaluation to refuse', () => {
+    assert.ok(compile('1 + "a"') instanceof Uint8Array)
+    assert.throws(() => run('1 + "a"'), /no such overload/)
+    assert.equal(run("['one'] == [2, 3]"), false)
+  })
+})
+
+describe('registerType', () => {
+  it('rejects a name a built-in type has', () => {
+    assert.throws(() => new Environment().registerType('int', {}), EnvironmentError)
+    assert.throws(() => new Environment().registerType('list', {}), EnvironmentError)
+  })
+
+  it('rejects a single capital letter, which names a type parameter', () => {
+    assert.throws(() => new Environment().registerType('A', {}), EnvironmentError)
+  })
+
+  it('rejects a type registered twice', () => {
+    const env = new Environment().registerType('Order', {})
+    assert.throws(() => env.registerType('Order', {}), EnvironmentError)
+  })
+
+  it('rejects a field type that does not parse', () => {
+    assert.throws(() => new Environment().registerType('Order', { qty: 'list<' }), EnvironmentError)
+    assert.throws(() => new Environment().registerType('Order', { qty: 'map<string>' }), EnvironmentError)
+  })
+
+  it('takes fields of types registered later', () => {
+    const env = new Environment()
+      .registerType('Order', { legs: 'list<Leg>' })
+      .registerType('Leg', { price: 'double' })
+      .registerVariable('o', 'Order')
+    assert.equal(env.check('o.legs[0].price'), 'double')
+  })
+
+  it('refuses at compile time a type that is never registered', () => {
+    const env = new Environment().registerType('Order', { leg: 'Leg' }).registerVariable('o', 'Order')
+    assert.throws(() => env.check('o'), (e) => e instanceof EnvironmentError && /unknown type 'Leg'/.test(e.message))
+  })
+
+  it('takes a type that refers to itself', () => {
+    const env = new Environment().registerType('Node', { value: 'int', next: 'optional<Node>' }).registerVariable('n', 'Node')
+    assert.equal(env.check('n.next.value'), 'optional<int>')
+  })
+})
+
+describe('registerVariable', () => {
+  it('rejects a type that does not parse', () => {
+    assert.throws(() => new Environment().registerVariable('x', 'list<int'), EnvironmentError)
+  })
+
+  it('reads list, map and optional alone as holding dyn', () => {
+    const env = new Environment().registerVariable('l', 'list').registerVariable('m', 'map')
+    assert.equal(env.check('l'), 'list<dyn>')
+    assert.equal(env.check('m'), 'map<dyn, dyn>')
+    assert.equal(env.check('m.anything'), 'dyn')
+  })
+})
+
+describe('registerFunction with a signature', () => {
+  it('types the call and its result', () => {
+    const env = new Environment()
+      .registerFunction('clamp(double, double, double): double', (v, lo, hi) => Math.min(Math.max(v, lo), hi))
+      .registerVariable('x', 'double')
+    assert.equal(env.check('clamp(x, 0.0, 1.0)'), 'double')
+    assert.equal(env.run('clamp(x, 0.0, 1.0)', { x: 3.5 }), 1)
+    assert.throws(() => env.check('clamp(x, 0, 1)'), /no matching overload for 'clamp\(double, int, int\)'/)
+  })
+
+  it('registers a method by its receiver', () => {
+    const env = new Environment()
+      .registerType('Order', { qty: 'double' })
+      .registerFunction('Order.notional(double): double', (o, price) => o.qty * price)
+      .registerFunction('string.shout(): string', (s) => s.toUpperCase() + '!')
+      .registerVariable('o', 'Order')
+    assert.equal(env.check('o.notional(2.0)'), 'double')
+    assert.equal(env.run('o.notional(2.0)', { o: { qty: 3 } }), 6)
+    assert.equal(env.run('"hi".shout()'), 'HI!')
+    assert.throws(() => env.check('1.0.shout()'), CheckError)
+  })
+
+  it('takes a qualified name', () => {
+    const env = new Environment()
+      .registerFunction('fin.round2(double): double', (v) => Math.round(v * 100) / 100)
+    assert.equal(env.run('fin.round2(1.23456)'), 1.23)
+  })
+
+  it('picks the overload the arguments take', () => {
+    const env = new Environment()
+      .registerFunction('describe(int): string', (v) => `int ${v}`)
+      .registerFunction('describe(string): string', (v) => `string ${v}`)
+    assert.equal(env.run('describe(1)'), 'int 1')
+    assert.equal(env.run('describe("a")'), 'string a')
+  })
+
+  it('refuses a call of dyn several overloads take', () => {
+    const env = new Environment()
+      .registerFunction('describe(int): string', (v) => `int ${v}`)
+      .registerFunction('describe(string): string', (v) => `string ${v}`)
+    assert.throws(() => env.check('describe(dyn(1))'), /ambiguous call/)
+  })
+
+  it('rejects an overload with the parameters of one registered', () => {
+    const env = new Environment().registerFunction('f(int): int', (v) => v)
+    assert.throws(() => env.registerFunction('f(int): string', (v) => v), EnvironmentError)
+    assert.throws(() => env.registerFunction('f', 1, (v) => v), EnvironmentError)
+  })
+
+  it('rejects a signature that does not parse', () => {
+    assert.throws(() => new Environment().registerFunction('f(int', (v) => v), EnvironmentError)
+    assert.throws(() => new Environment().registerFunction('f(int)', (v) => v), EnvironmentError)
+    assert.throws(() => new Environment().registerFunction('f(int): ', (v) => v), EnvironmentError)
+  })
+
+  it('takes type parameters', () => {
+    const env = new Environment()
+      .registerFunction('firstOr(list<A>, A): A', (l, d) => (l.length ? l[0] : d))
+    assert.equal(env.check('firstOr([1, 2], 0)'), 'int')
+    assert.equal(env.check('firstOr(["a"], "b")'), 'string')
+    assert.throws(() => env.check('firstOr([1], "b")'), CheckError)
+  })
+
+  it('extends a built-in of its name, which stays for the arguments it takes', () => {
+    const env = new Environment().registerFunction('size(double): int', (v) => BigInt(Math.trunc(v)))
+    assert.equal(env.run('size(3.7)'), 3n)
+    assert.equal(env.run('size("abc")'), 3n)
+  })
+})
+
+describe('library subset', () => {
+  it('include leaves out every other function, method and macro', () => {
+    const env = new Environment({ library: { include: ['size', 'exists'] } })
+    assert.equal(env.run('size([1]) == 1 && [1].exists(x, x == 1)'), true)
+    assert.throws(() => env.check('[1].all(x, true)'), /'all' is not available/)
+    assert.throws(() => env.check('"a".contains("a")'), /'contains' is not available/)
+    assert.throws(() => env.check('math.abs(1)'), /'math.abs' is not available/)
+    assert.throws(() => env.check('cel.bind(x, 1, x)'), /'cel.bind' is not available/)
+    assert.throws(() => env.check('has({"a": 1}.a)'), /'has' is not available/)
+  })
+
+  it('exclude leaves out only what it names', () => {
+    const env = new Environment({ library: { exclude: ['matches', 'dyn'] } })
+    assert.throws(() => env.check('"a".matches("a+")'), /'matches' is not available/)
+    assert.throws(() => env.check('dyn(1)'), /'dyn' is not available/)
+    assert.equal(env.run('"a".contains("a")'), true)
+  })
+
+  it('leaves operators in', () => {
+    const env = new Environment({ library: { include: [] } })
+    assert.equal(env.run('1 + 2 == 3 && "a" in ["a"]'), true)
+  })
+
+  it('leaves custom functions in', () => {
+    const env = new Environment({ library: { include: [] } }).registerFunction('one(): int', () => 1n)
+    assert.equal(env.run('one()'), 1n)
+  })
+
+  it('does not reach an excluded built-in through a custom overload of its name', () => {
+    const env = new Environment({ library: { exclude: ['size'] } }).registerFunction('size(double): int', () => 0n)
+    assert.equal(env.run('size(1.0)'), 0n)
+    assert.throws(() => env.check('size("abc")'), CheckError)
+  })
+
+  it('rejects names the library has not, and include with exclude', () => {
+    assert.throws(() => new Environment({ library: { include: ['nope'] } }), EnvironmentError)
+    assert.throws(() => new Environment({ library: { include: [], exclude: [] } }), EnvironmentError)
+    assert.throws(() => new Environment({ library: {} }), EnvironmentError)
+  })
+})
+
+describe('qualified names', () => {
+  it('math and strings resolve in strict mode', () => {
+    const env = new Environment().registerVariable('x', 'double')
+    assert.equal(env.run('math.abs(x) + math.floor(1.5)', { x: -2 }), 3)
+    assert.equal(env.run('strings.quote("a")', { x: 0 }), '"a"')
+    assert.equal(env.run('optional.of(x).value()', { x: 2 }), 2)
+    assert.equal(env.run('optional.none().orValue(x)', { x: 2 }), 2)
+  })
+
+  it('a variable of a namespace\'s name shadows it', () => {
+    const env = new Environment().registerVariable('math', 'map<string, double>')
+    assert.equal(env.run('math.pi', { math: { pi: 3.14 } }), 3.14)
+  })
+})
