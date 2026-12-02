@@ -18,7 +18,11 @@ import { format } from './types.js'
  */
 export function build(src, config, debugInfo) {
   try {
-    const ast = parse(tokenize(src), config && config.limits ? config.limits : undefined)
+    const limits = config && config.limits ? config.limits : undefined
+    // no expression within maxAstNodes needs more tokens than this, parentheses included: past it, lexing would
+    // only build tokens the parser will refuse
+    const maxTokens = limits && limits.maxAstNodes != null ? limits.maxAstNodes * 8 + 64 : Infinity
+    const ast = parse(tokenize(src, maxTokens), limits)
     const checked = check(ast, config)
     const program = compile(checked.ast, { debugInfo, env: config })
     return { bytes: encode(program), type: format(checked.type) }

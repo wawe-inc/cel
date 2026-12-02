@@ -122,6 +122,8 @@ env.registerVariable('anything', 'dyn')
 
 A type is written as a string (see [Types](#types)). An expression may only do with a variable what its type allows: `equity * 2.0` checks, `equity * 2` and `equity.contains("1")` throw `CheckError`. Values are not checked against their declared types at evaluation: a value of another type makes the operations on it fail there.
 
+`int` and `uint` are both `BigInt` at runtime. In an environment, arithmetic the checker finds to be of uints, `type()` of a uint and the uint results of the `math.bit*` functions run as uint wherever the values come from; without one, only uint literals and `uint()` results are tracked.
+
 If no variable is declared (permissive mode), any name is accepted and has type `dyn`.
 
 ### `env.registerType(name, fields)`
@@ -326,7 +328,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. Building a time zone's formatter costs 4,096 (a fixed offset such as `"+05:30"` needs none). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -340,7 +342,7 @@ The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bo
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
-**Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head (only `JUMP` may go back). A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
+**Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head from inside the body that head exits over (only `JUMP` may go back), so every pass is charged for what it runs. ITER_NEXT takes only an iterator the program made. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
 
 ---
 
@@ -360,7 +362,9 @@ import {
 
 All errors extend `Error` and set `err.name` to their class name. `LexError`, `ParseError` and `CheckError` include `.line` and `.col` for source location (a `ParseError` for an expression nested too deeply has none). `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`; it is also what the cost limit throws.
 
-An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown.
+An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown. A condition of `?:` that is an error, or no bool, takes neither branch: it is the result, so `user.role == "admin" ? "allow" : "deny"` without a `role` throws rather than allowing.
+
+`check()` and `compile()` throw `LexError`, `ParseError`, `CheckError`, `CompileError` or `EnvironmentError`; with `maxAstNodes` set, a source of more than `8 × maxAstNodes + 64` tokens is a `LexError` before it is parsed. An integer literal outside int64 (or a `u` literal outside uint64) is a `CheckError`.
 
 ---
 
@@ -518,8 +522,8 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 
 | Function | Description |
 |----------|-------------|
-| `math.greatest(a, b, ...)` | Returns the maximum value. Accepts 1–N args or a single list |
-| `math.least(a, b, ...)` | Returns the minimum value. Accepts 1–N args or a single list |
+| `math.greatest(a, b, ...)` | Returns the greatest number. Accepts 1–N numbers or a single list of them |
+| `math.least(a, b, ...)` | Returns the least number. Accepts 1–N numbers or a single list of them |
 | `math.max(a, b)` | Returns the maximum of two values |
 | `math.min(a, b)` | Returns the minimum of two values |
 

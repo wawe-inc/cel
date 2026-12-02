@@ -162,7 +162,7 @@ Against cel-vm 1.0.6 on the same machine, evaluation is level within a few perce
 | Area | @wawe-inc/cel | cel-spec | Reason |
 |------|--------|----------|--------|
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
-| **uint at runtime** | `uint` and `int` are both `BigInt`; a uint literal or `uint()` result is tracked as one, a uint from the activation is not | Distinct | The checker tells them apart; arithmetic on a uint variable is checked against int64's range |
+| **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment the checker's types make uint arithmetic run as uint; without one, only uint literals and `uint()` results are tracked | Distinct | A `BigInt` does not say which it is |
 | **Regex** | JS `RegExp` | RE2 | No native RE2 in JS; backtracking is not bounded, so leave `matches` out for untrusted expressions |
 | **Timestamps** | Millisecond precision | Nanosecond | Native `Date` |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |

@@ -47,6 +47,17 @@ const TYPE_NAMES = new Map([
 // Const pool tags (mirror compiler.js) and the types of constants of each
 const TAG_TYPES = [NULL, BOOL, INT, UINT, DOUBLE, STRING, BYTES]
 
+const INT64_MIN = -(2n ** 63n)
+const INT64_MAX = 2n ** 63n - 1n
+const UINT64_MAX = 2n ** 64n - 1n
+
+const UINT_ARITHMETIC = new Set(['+', '-', '*', '/', '%'])
+
+// functions whose uint result evaluation would give as an int, out of range where it is a bit pattern
+const UINT_RESULTS = new Set([
+  'math.bitAnd', 'math.bitOr', 'math.bitXor', 'math.bitNot', 'math.bitShiftLeft', 'math.bitShiftRight',
+])
+
 const BINARY_OPS = {
   '+': '_+_', '-': '_-_', '*': '_*_', '/': '_/_', '%': '_%_', '**': '_**_', '^': '_^_',
   '==': '_==_', '!=': '_!=_', '<': '_<_', '<=': '_<=_', '>': '_>_', '>=': '_>=_',
@@ -281,8 +292,12 @@ export function check(ast, config = null) {
   /** @returns {{ node: object, type: object }} */
   function walk(node, scope) {
     switch (node.type) {
-      case 'IntLit':    return { node, type: INT }
-      case 'UintLit':   return { node, type: UINT }
+      case 'IntLit':
+        if (node.value < INT64_MIN || node.value > INT64_MAX) fail(node, `integer literal out of range: ${node.value}`)
+        return { node, type: INT }
+      case 'UintLit':
+        if (node.value > UINT64_MAX) fail(node, `unsigned integer literal out of range: ${node.value}u`)
+        return { node, type: UINT }
       case 'FloatLit':  return { node, type: DOUBLE }
       case 'StringLit': return { node, type: STRING }
       case 'BytesLit':  return { node, type: BYTES }
@@ -305,7 +320,10 @@ export function check(ast, config = null) {
         const name = BINARY_OPS[node.op]
         const r = resolve(null, LIBRARY.operators.get(name), [left.type, right.type])
         const type = r ? r.type : mistyped(node, `no such overload: ${format(left.type)} ${node.op} ${format(right.type)}`)
-        return { node: { ...node, left: left.node, right: right.node }, type }
+        const out = { ...node, left: left.node, right: right.node }
+        // arithmetic known to be of uints runs as such: evaluation alone cannot tell a uint from an int
+        if (type.kind === 'uint' && UINT_ARITHMETIC.has(node.op)) out.uint = true
+        return { node: out, type }
       }
 
       case 'Ternary': {
@@ -455,6 +473,10 @@ export function check(ast, config = null) {
     }
     if (!r) return { node: out, type: mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`) }
     if (r.id !== undefined) out.overloadId = r.id
+    // a uint result of a bit function, or a uint whose type() is asked, is marked one as evaluation goes
+    if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
+      out.asUint = true
+    }
     return { node: out, type: r.type }
   }
 

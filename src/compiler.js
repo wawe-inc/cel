@@ -568,6 +568,14 @@ export function compile(ast, options = {}) {
       return
     }
 
+    // arithmetic the checker found to be of uints
+    if (node.uint) {
+      compileNode(left)
+      compileNode(right)
+      emit({ '+': OP.ADD_UINT, '-': OP.SUB_UINT, '*': OP.MUL_UINT, '/': OP.DIV_UINT, '%': OP.MOD_UINT }[op])
+      return
+    }
+
     // General binary: compile both operands then emit opcode.
     // When both operand numeric types are statically known, emit a typed
     // opcode that inlines the single relevant arithmetic branch in the VM,
@@ -723,14 +731,25 @@ export function compile(ast, options = {}) {
 
   // ── Ternary expression compilation ────────────────────────────────────────
 
+  // A condition that is neither true nor false (an error, or no bool) takes neither branch: it is the result.
+  //   cond; JUMP_IF_TRUE_K then; JUMP_IF_FALSE_K else; JUMP end   [the error stays]
+  //   then: POP; <then>; JUMP end
+  //   else: POP; <else>
+  //   end:
   function compileTernary(node) {
     compileNode(node.cond)
-    const jumpFalse = emitJump(OP.JUMP_IF_FALSE)
+    const jumpTrue = emitJump(OP.JUMP_IF_TRUE_K)
+    const jumpFalse = emitJump(OP.JUMP_IF_FALSE_K)
+    const jumpError = emitJump(OP.JUMP)
+    patchJump(jumpTrue, instrs.length)
+    emit(OP.POP)
     compileNode(node.then)
     const jumpEnd = emitJump(OP.JUMP)
     patchJump(jumpFalse, instrs.length)
+    emit(OP.POP)
     compileNode(node.else)
     patchJump(jumpEnd, instrs.length)
+    patchJump(jumpError, instrs.length)
   }
 
   // ── Global function call compilation ──────────────────────────────────────
@@ -770,7 +789,10 @@ export function compile(ast, options = {}) {
     const builtinId = CALL_BUILTINS[name] ?? QUALIFIED_BUILTINS[name]
     if (builtinId !== undefined) {
       for (const a of args) compileNode(a)
+      // type() of a uint reads the mark on its argument; a bit function's uint result is marked after it
+      if (node.asUint && name === 'type') emit(OP.AS_UINT)
       emit(OP.CALL, builtinId, args.length)
+      if (node.asUint && name !== 'type') emit(OP.AS_UINT)
       return
     }
 

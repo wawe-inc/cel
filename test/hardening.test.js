@@ -141,12 +141,23 @@ describe('bytecode written by hand', () => {
     assert.throws(() => env.evaluate(bc), /malformed program/)
   })
 
-  it('a loop whose iterator is spent still costs each pass', () => {
-    const spin = prog([
+  it('a jump back from outside the loop it returns to does not decode', () => {
+    const outside = prog([
       { op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] },
       { op: OP.ITER_NEXT, operands: [2] }, { op: OP.POP, operands: [] }, { op: OP.JUMP, operands: [-3] },
       { op: OP.JUMP, operands: [-4] },
     ])
+    assert.throws(() => env.evaluate(outside, {}), /from outside its loop/)
+  })
+
+  it('a loop that makes itself a new iterator each pass is charged each pass', () => {
+    const one = { op: OP.PUSH_CONST, operands: [0] }
+    const spin = prog([
+      one, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [0] },
+      { op: OP.ITER_NEXT, operands: [6] }, { op: OP.POP, operands: [] }, { op: OP.POP, operands: [] },
+      one, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.JUMP, operands: [-7] },
+      ret,
+    ], [{ tag: 1, value: true }])
     assert.throws(() => env.evaluate(spin, {}), /cost limit exceeded/)
     const self = prog([{ op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.ITER_NEXT, operands: [-1] }, ret])
     assert.throws(() => evaluate(self, {}), /Jump back to no loop/)
@@ -302,5 +313,107 @@ describe('a dyn argument widens a type parameter', () => {
     const typed = new Environment().registerVariable('x', 'dyn')
     assert.equal(typed.check('([1] + x)[1]'), 'dyn')
     assert.equal(typed.run('([1] + x)[1]', { x: ['a'] }), 'a')
+  })
+})
+
+describe('third review', () => {
+  const full = new Environment({ limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 }, library: { exclude: ['matches'] } })
+
+  it('charAt and the other index arguments take ints only', () => {
+    for (const src of ['"abc".charAt(["constructor", 1][0])', '"abc".charAt(["length", 1][0])', '"abc".charAt([1.5, 1][0])']) {
+      assert.throws(() => full.run(src), /requires an int index/, src)
+    }
+    assert.throws(() => run('"abc".substring(dyn("1"))'), /int indexes/)
+    assert.equal(run('"abc".charAt(1)'), 'b')
+  })
+
+  it('math.greatest and math.least take numbers only', () => {
+    assert.throws(() => run('math.greatest(dyn(["a", "b"]))'), /requires numbers/)
+    assert.equal(run('math.greatest([1, 3, 2])'), 3n)
+    assert.equal(run('math.least(2.5, 1.5)'), 1.5)
+  })
+
+  it('a comparison of maps or objects is charged before their keys are listed', () => {
+    const o = Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, i]))
+    const start = performance.now()
+    assert.throws(() => full.run('[0,1,2,3,4,5,6,7,8,9].all(i, [0,1,2,3,4,5,6,7,8,9].all(j, o != {"a": 1}))', { o }), /cost limit exceeded/)
+    assert.ok(performance.now() - start < 500)
+  })
+
+  it('strings compared inside lists, and keys looked up by long strings, are charged', () => {
+    const s = 'a'.repeat(1_000_000)
+    const t = 'a'.repeat(1_000_000)
+    assert.throws(() => full.run('[s] == [t]', { s, t }), /cost limit exceeded/)
+    assert.throws(() => full.run('m[s]', { s, m: new Map([[t, 1n]]) }), /cost limit exceeded/)
+    assert.throws(() => full.run('s in m', { s, m: new Map([[t, 1n]]) }), /cost limit exceeded/)
+  })
+
+  it('a fixed offset needs no time zone formatter, and a formatter built is charged', () => {
+    const ts = 'timestamp("2026-01-01T00:30:00Z")'
+    assert.equal(run(`${ts}.getHours("+05:30")`), 6n)
+    assert.equal(run(`${ts}.getHours("-01:00")`), 23n)
+    assert.equal(run(`${ts}.getDate("-01:00")`), 31n)
+    assert.equal(run(`${ts}.getHours("05:30")`), 6n)
+    // spellings of one zone, which a cache of 64 cannot hold: over 600 distinct ones
+    const zones = Array.from({ length: 1_400 }, (_, i) => 'asia/kolkata'.split('').map((c, j) => ((i >> j) & 1 ? c.toUpperCase() : c)).join(''))
+    assert.throws(() => full.run(`zones.all(z, ${ts}.getHours(z) >= 0)`, { zones }), /cost limit exceeded/)
+  })
+
+  it('a condition that is an error is the result of the ternary', () => {
+    assert.throws(() => run('(user.role == "admin") ? "allow" : "deny"', { user: {} }), /no such field: 'role'/)
+    assert.throws(() => run('(1/0 > 0) ? 10 : 20'), /division by zero/)
+    assert.throws(() => run('"cows" ? 1 : 2'), (e) => e instanceof EvaluationError)
+    assert.equal(run('(1/0 > 0 || true) ? 10 : 20'), 10n)
+  })
+
+  it('uint arithmetic the checker knows of runs as uint wherever its values come from', () => {
+    const typed = new Environment().registerVariable('x', 'uint').registerVariable('y', 'uint')
+    const a = { x: 1n, y: 2n }
+    for (const src of ['cel.bind(z, 1u, z - 2u)', '[1u][0] - 2u', 'math.max(1u, 2u) - 3u', 'x - y', '(true ? 1u : 2u) - 3u']) {
+      assert.throws(() => typed.run(src, a), /unsigned integer overflow/, src)
+    }
+    assert.equal(typed.run('math.bitNot(0u)', a), 18446744073709551615n)
+    assert.equal(typed.run('math.bitShiftLeft(1u, 63)', a), 9223372036854775808n)
+    assert.equal(typed.run('x * 9223372036854775808u', a), 9223372036854775808n)
+    assert.equal(typed.run('type(x) == uint && type(x + y) == uint', a), true)
+    assert.throws(() => typed.run('x / 0u', a), /division by zero/)
+  })
+
+  it('an integer literal out of range is refused', () => {
+    assert.throws(() => run('9223372036854775808'), /integer literal out of range/)
+    assert.throws(() => run('-9223372036854775809'), /integer literal out of range/)
+    assert.throws(() => run('18446744073709551616u'), /unsigned integer literal out of range/)
+    assert.equal(run('-9223372036854775808'), -9223372036854775808n)
+    assert.equal(run('18446744073709551615u'), 18446744073709551615n)
+  })
+
+  it('bytecode cannot advance a host object or read a local never written', () => {
+    const prog = (instrs, varTable = []) => encode({ consts: [], varTable, instrs, debugInfo: null })
+    const ret = { op: OP.RETURN, operands: [] }
+    const host = { items: [5n], idx: 0 }
+    const advance = prog([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.ITER_NEXT, operands: [1] }, ret, ret], ['x'])
+    assert.throws(() => env.evaluate(advance, { x: host }), /no iterator/)
+    assert.equal(host.idx, 0)
+    assert.throws(() => env.evaluate(prog([{ op: OP.LOAD_LOCAL, operands: [0] }, ret])), /read before it is written/)
+  })
+
+  it('a header that claims more than its bytes hold does not decode', () => {
+    const bytes = encode({ consts: [], varTable: [], instrs: [{ op: OP.OPT_NONE, operands: [] }, { op: OP.RETURN, operands: [] }], debugInfo: null })
+    const body = bytes.slice(0, bytes.length - 4)
+    // the instruction count sits after the header (4), the const count (2) and the var count (2)
+    new DataView(body.buffer).setUint32(8, 0x7fffffff)
+    const adler32 = (b) => { let x = 1, y = 0; for (const v of b) { x = (x + v) % 65521; y = (y + x) % 65521 } return ((y << 16) | x) >>> 0 }
+    const forged = new Uint8Array(body.length + 4)
+    forged.set(body)
+    new DataView(forged.buffer).setUint32(body.length, adler32(body))
+    const start = performance.now()
+    assert.throws(() => evaluate(forged, {}), (e) => e instanceof BytecodeError && /claims/.test(e.message))
+    assert.ok(performance.now() - start < 50)
+  })
+
+  it('lexing stops where the node limit could no longer be met', () => {
+    const start = performance.now()
+    assert.throws(() => full.check('('.repeat(5_000_000) + '1'), /expression too long/)
+    assert.ok(performance.now() - start < 200)
   })
 })

@@ -66,7 +66,7 @@ export class LexError extends Error {
  *   - IDENT/keyword value is String (the lexeme)
  *   - All others: value is undefined
  */
-export function tokenize(src) {
+export function tokenize(src, maxTokens = Infinity) {
   const tokens = []
   let pos = 0
   let line = 1
@@ -82,6 +82,7 @@ export function tokenize(src) {
   function rest() { return src.slice(pos) }
 
   function addToken(type, value, tokenLine, tokenCol) {
+    if (tokens.length >= maxTokens) throw new LexError(`expression too long (more than ${maxTokens} tokens)`, tokenLine, tokenCol)
     tokens.push({ type, value, line: tokenLine, col: tokenCol })
   }
 

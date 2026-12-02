@@ -65,6 +65,15 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - The uint flag of a stack slot survived what overwrote it, so `size([1u]) - size([1u, 2u])` reported a uint overflow; `uint()` results and `type()` of a uint are tracked now.
 - A `dyn` argument did not widen a type parameter bound before it, so `([1] + x)[1]` checked as `int` for an `x` of strings.
 - Hand-written bytecode could read the previous evaluation's values below its stack, or spin on a spent iterator without cost; decode verifies stack depths on every path, and every pass of a loop is charged.
+- A condition of `?:` that was an error took the then-branch: `user.role == "admin" ? "allow" : "deny"` allowed a user without a role. The error is the result now.
+- `charAt` with an index of `dyn` read Array prototype members (`"abc".charAt(["constructor", 1][0])` gave the JS `Array`); index arguments must be ints.
+- `math.greatest` and `math.least` compared strings, at a cost of their length uncharged; they take numbers, as CEL defines them.
+- Comparing maps or objects listed their keys before it charged them, and nothing was charged where their sizes differed; strings compared inside lists, and long keys looked up in maps, were not charged.
+- A time zone named in a thousand spellings rebuilt its formatter each time; a fixed offset needs none now, and building one is charged.
+- uint values lost their uint-ness through bindings, lists and functions: `cel.bind(y, 1u, y - 2u)` gave `-1`. In an environment, arithmetic the checker finds to be of uints runs as uint, and `type()` of a declared uint is `uint`.
+- Integer literals out of range wrapped: `9223372036854775808` was `-9223372036854775808`. They are refused.
+- Hand-written bytecode could advance an activation object shaped like an iterator, put a loop's body outside the span it is charged for, read a local never written, or make decode allocate for counts its bytes cannot hold; each is refused.
+- A source of millions of tokens was lexed whole before the parse limits applied; with `maxAstNodes` set, lexing stops at what it could allow.
 - 62 more cel-spec conformance tests pass, previously skipped.
 
 ## [1.0.0] - 2026-04-09

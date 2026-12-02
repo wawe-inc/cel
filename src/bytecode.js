@@ -34,6 +34,7 @@ export const OP = {
   LOGICAL_AND: 42, LOGICAL_OR: 43, OPT_INDEX: 44, OPT_HAS_VALUE: 45, OPT_OF_NON_ZERO: 46,
   ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
   LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
+  ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
@@ -47,10 +48,11 @@ for (const [ops, pops, pushes] of [
   [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE, OP.RETURN], 1, 0],
   [[OP.JUMP], 0, 0],
   [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT,
-    OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT], 1, 1],
+    OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT], 1, 1],
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
-    OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT], 2, 1],
+    OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
+    OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT], 2, 1],
   [[OP.ITER_NEXT], 1, 1],
 ]) {
   for (const op of ops) { POPS[op] = pops; PUSHES[op] = pushes; }
@@ -509,6 +511,8 @@ function decodeChecked(bytes) {
 
   // --- Instructions (flat typed arrays for monomorphic VM dispatch) ---
   const instrCount = readU32();
+  // every instruction takes a byte at least: a count past what is left is a lie, not a size to allocate
+  if (instrCount > bodyLen - pos) throw new BytecodeError(`CEL bytecode claims ${instrCount} instructions in ${bodyLen - pos} bytes`);
   const opcodes = new Uint8Array(instrCount);
   const instrOperands = new Int32Array(instrCount);
   let localCount = 0;
@@ -544,6 +548,9 @@ function decodeChecked(bytes) {
       case OP.CALL:
         if ((operand >>> 16) === BUILTIN.TO_UINT) hasUintConsts = true;
         break;
+      case OP.ADD_UINT: case OP.SUB_UINT: case OP.MUL_UINT: case OP.DIV_UINT: case OP.MOD_UINT: case OP.AS_UINT:
+        hasUintConsts = true;
+        break;
       default:
         if (SIGNED_OPERAND[op]) {
           const target = i + 1 + operand;
@@ -555,9 +562,11 @@ function decodeChecked(bytes) {
         }
     }
   }
-  // the only loop the compiler makes jumps back to an ITER_NEXT, which charges each pass: no other can loop
+  // the only loop the compiler makes jumps back to an ITER_NEXT from inside the body that ITER_NEXT exits over,
+  // and each pass is charged the length of that body: a jump from outside it would run more than it is charged
   for (const [i, target] of backJumps) {
     if (opcodes[target] !== OP.ITER_NEXT) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
+    if (i >= target + 1 + instrOperands[target]) throw new BytecodeError(`Jump back from outside its loop at instruction ${i}`);
   }
   const maxStack = verifyStack(opcodes, instrOperands);
 
@@ -565,6 +574,7 @@ function decodeChecked(bytes) {
   let debugInfo = null;
   if (hasDebug) {
     const debugCount = readU32();
+    if (debugCount * 4 > bodyLen - pos) throw new BytecodeError(`CEL bytecode claims ${debugCount} debug entries in ${bodyLen - pos} bytes`);
     debugInfo = [];
     for (let i = 0; i < debugCount; i++) {
       const line = readU16();

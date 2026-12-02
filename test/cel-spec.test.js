@@ -728,7 +728,7 @@ describe('logic', () => {
   describe('conditional', () => {
     it('true_case', () => assertCel('true ? 1 : 2', 1n))
     it('false_case', () => assertCel("false ? 'foo' : 'bar'", 'bar'))
-    it.skip('error_case - div/0 in condition not detected', () => assertCelError("2 / 0 > 4 ? 'baz' : 'quux'"))
+    it('error_case', () => assertCelError("2 / 0 > 4 ? 'baz' : 'quux'"))
     it('mixed_type', () => assertCel("true ? 'cows' : 17", 'cows'))
     it('bad_type', () => assertCelError("'cows' ? false : 17"))
   })
