@@ -1,21 +1,18 @@
 {
-  "name": "@marvec/cel-vm",
-  "version": "1.0.6",
-  "author": {
-    "name": "Martin Večeřa",
-    "url": "https://github.com/marvec"
-  },
-  "description": "High-performance CEL (Common Expression Language) evaluator using a bytecode VM — compile once, evaluate many times",
+  "name": "@wawe-inc/cel",
+  "version": "2.0.0",
+  "description": "Common Expression Language (CEL) for JavaScript: a static type checker, a bytecode VM with a cost budget, and a library you can narrow to what your expressions may call",
   "type": "module",
   "sideEffects": false,
   "main": "./src/index.js",
+  "types": "./src/index.d.ts",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
       "import": "./src/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
-  "types": "./src/index.d.ts",
   "bin": {
     "cel": "./bin/cel.js"
   },
@@ -27,7 +24,8 @@
   ],
   "scripts": {
     "test": "bun test",
-    "test:lexer": "bun test test/lexer.test.js",
+    "test:node": "node --test test/",
+    "typecheck": "bunx -p typescript@5.9.3 tsc --noEmit --strict --target esnext --module nodenext --moduleResolution nodenext test/types.check.ts",
     "bench": "bun run bench/compare.js"
   },
   "engines": {
@@ -35,17 +33,33 @@
   },
   "keywords": [
     "cel",
-    "cel-js",
+    "common-expression-language",
     "expression",
+    "type-checker",
     "bytecode",
     "vm",
-    "common-expression-language",
-    "evaluator"
+    "evaluator",
+    "sandbox"
   ],
   "license": "MIT",
+  "author": "Wawe Inc.",
+  "contributors": [
+    {
+      "name": "Martin Večeřa",
+      "url": "https://github.com/marvec"
+    }
+  ],
+  "homepage": "https://github.com/wawe-inc/cel#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/marvec/cel-vm"
+    "url": "git+https://github.com/wawe-inc/cel.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wawe-inc/cel/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "devDependencies": {
     "cel-js": "^0.8.2"
