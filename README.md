@@ -167,6 +167,7 @@ Against cel-vm 1.0.6 on the same machine, evaluation is level within a few perce
 | **Timestamps** | Millisecond precision | Nanosecond | Native `Date` |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
+| **`format`** | `%s` takes a string, number, bool or null; `%d` a number | `%s` formats lists, maps, timestamps and more | Formatting nested values had no bound on its work |
 
 ## Architecture
 
