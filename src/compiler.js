@@ -263,7 +263,7 @@ export function compile(ast, options = {}) {
     if (tag === TAG_BOOL) return `b:${value ? 1 : 0}`
     if (tag === TAG_INT64)  return `i:${value}`
     if (tag === TAG_UINT64) return `u:${value}`
-    if (tag === TAG_DOUBLE) return `d:${value}`
+    if (tag === TAG_DOUBLE) return Object.is(value, -0) ? 'd:-0' : `d:${value}`
     if (tag === TAG_STRING) return `s:${value}`
     if (tag === TAG_BYTES)  return null  // bytes are not deduplicated (rare)
     return null

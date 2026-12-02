@@ -109,8 +109,8 @@ describe('evaluations leave nothing behind', () => {
 })
 
 describe('values from data that look like the VM\'s own', () => {
-  it('an object with its own toString is refused by format', () => {
-    assert.throws(() => run('"%s".format([o])', { o: JSON.parse('{"toString": "x"}') }), (e) => e instanceof EvaluationError)
+  it('an object with its own toString is formatted as the map it is, never coerced', () => {
+    assert.equal(run('"%s".format([o])', { o: JSON.parse('{"toString": "x", "valueOf": "y"}') }), '{toString: x, valueOf: y}')
   })
 
   it('a timestamp or a duration forged out of range is none', () => {
@@ -663,7 +663,9 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
   it('base64 of bytes, read back with its padding or without', () => {
     assert.equal(run('base64.encode(b"ab")'), 'YWI=')
     assert.deepEqual(run('base64.decode("YWI")'), new Uint8Array([97, 98]))
-    for (const s of ['Y', 'a$b=', 'YR==', 'YQ===']) assert.throws(() => run(`base64.decode("${s}")`), /cannot read/, s)
+    // as Go reads it: line breaks skipped, the bits past the last byte unchecked, padding all or nothing
+    assert.deepEqual(run('base64.decode("YR==\\n")'), new Uint8Array([97]))
+    for (const s of ['Y', 'a$b=', 'YQ=', 'YQ===', 'Y Q==']) assert.throws(() => run(`base64.decode("${s}")`), /cannot read/, s)
   })
 
   it('the lists and sets extensions and math.sqrt, as cel-go has them', () => {
@@ -712,5 +714,71 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.equal(run('"%s".format([1e21])'), '1000000000000000000000')
     assert.throws(() => run('"%.101f".format([1.0])'), /precision 101 exceeds 100/)
     assert.throws(() => run('"%d".format([null])'), /cannot take/)
+  })
+})
+
+describe('sixth review: the work of the new functions charged, and their types held', () => {
+  const doubled = (k, body) => {
+    let src = 'cel.bind(a0, "aa", '
+    for (let i = 1; i <= k; i++) src += `cel.bind(a${i}, a${i - 1} + a${i - 1}, `
+    return src + body + ')'.repeat(k + 1)
+  }
+
+  it('ordering long strings reads no further than where they differ, and a sort pays for their length', () => {
+    const full = new Environment({ limits: { maxCost: 1_000_000 } }).registerVariable('x', 'string')
+    const start = performance.now()
+    assert.equal(full.run('lists.range(20000).exists(i, "a" > x)', { x: 'a'.repeat(1_000_000) }), false)
+    assert.ok(performance.now() - start < 500)
+    costs(doubled(16, 'lists.range(100000).exists(i, "a" > a16)'))
+    costs(doubled(15, 'lists.range(16000).map(i, i % 2 == 0 ? a15 : a15 + "b").sort().size() > 0'))
+  })
+
+  it('indexing a string in an optional is charged, and gives an optional', () => {
+    costs(doubled(16, 'lists.range(60000).exists(i, a16[?0] == optional.of("b"))'))
+    assert.equal(run('optional.of("abc")[1].value()'), 'b')
+    assert.equal(new Environment().check('optional.of("abc")[1]'), 'optional<string>')
+  })
+
+  it('optional.ofNonZeroValue of an object is charged its keys', () => {
+    const o = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`k${i}`, BigInt(i)]))
+    costs('lists.range(1000).exists(i, !optional.ofNonZeroValue(o).hasValue())', { o })
+  })
+
+  it('%s pays for what it writes, a double of 326 characters included', () => {
+    costs('cel.bind(l, lists.range(1000).map(i, 5e-324), "%s".format([lists.range(800).map(i, l)]).size() > 0)')
+  })
+
+  it('selecting through an optional of an optional is refused, as in cel-go', () => {
+    assert.throws(() => run('optional.of(optional.of({"a": 1})).a'), /cannot select field/)
+    assert.throws(() => new Environment().check('optional.of(optional.of({"a": 1})).a'), /cannot select field/)
+  })
+
+  it('what the compiler makes never fails as a malformed program', () => {
+    assert.throws(() => run('{1: 2}.sortBy(x, x)'), /sortBy\(\) requires a list, got map/)
+    assert.throws(() => run('math.greatest()'), (e) => e instanceof CheckError)
+    assert.throws(() => run('l.map(x, x)', { l: [1n, undefined] }), /no value: an element left undefined/)
+    let deep = []
+    for (let i = 0; i < 200_000; i++) deep = [deep]
+    assert.throws(() => run('l.flatten(1000000)', { l: deep }), /nested too deeply/)
+  })
+
+  it('a leading U+FEFF is a character, and -0.0 a constant of its own', () => {
+    assert.equal(run('"\\ufeffa".size()'), 2n)
+    assert.equal(run('x == "\\ufeffa"', { x: '﻿a' }), true)
+    assert.equal(run('string(b"\\xef\\xbb\\xbfa").size()'), 2n)
+    assert.equal(run('string(0.0) + string(-0.0)'), '0-0')
+  })
+
+  it('%s formats a map of the activation\'s objects as it does a Map', () => {
+    assert.equal(run('"%s".format([m])', { m: { b: 2n, a: 1n } }), '{a: 1, b: 2}')
+  })
+
+  it('double(), timestamp() and base64.decode() read what cel-go reads', () => {
+    assert.equal(run('double("0x1p3")'), 8)
+    assert.equal(run('double("1e1_0")'), 1e10)
+    assert.throws(() => run('double("-nan")'), /cannot parse/)
+    assert.equal(run('int(timestamp("2024-01-01T00:00:00.1234567891Z"))'), 1704067200n)
+    assert.throws(() => run('timestamp("2024-01-01t00:00:00z")'), /cannot parse/)
+    assert.deepEqual(run('base64.decode("aGVsbG9=")'), new TextEncoder().encode('hello'))
   })
 })

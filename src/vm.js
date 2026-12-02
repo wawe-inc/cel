@@ -415,20 +415,17 @@ function celEq(a, b) {
 }
 
 // Strings order by code point, as cel-spec has them. UTF-16 puts U+E000 to U+FFFF after the surrogates of
-// U+10000 and up, so a string with neither is ordered natively and only one holding both is walked.
-const PAST_SURROGATES = /[\uD800-\uFFFF]/
-
+// U+10000 and up, so the first unit that differs decides, but a surrogate outranks those. The walk stops there:
+// it reads no further than the shorter string, which the comparison is charged for.
 function compareStrings(a, b) {
-  if (!PAST_SURROGATES.test(a) || !PAST_SURROGATES.test(b)) return a < b ? -1 : a > b ? 1 : 0
+  if (a === b) return 0
   const n = Math.min(a.length, b.length)
-  for (let i = 0; i < n; i++) {
-    const x = a.charCodeAt(i); const y = b.charCodeAt(i)
-    if (x !== y) {
-      if (x >= 0xD800 && y >= 0xD800 && (x <= 0xDFFF) !== (y <= 0xDFFF)) return x <= 0xDFFF ? 1 : -1
-      return x - y
-    }
-  }
-  return a.length - b.length
+  let i = 0
+  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++
+  if (i === n) return a.length - b.length
+  const x = a.charCodeAt(i); const y = b.charCodeAt(i)
+  if (x >= 0xD800 && y >= 0xD800 && (x <= 0xDFFF) !== (y <= 0xDFFF)) return x <= 0xDFFF ? 1 : -1
+  return x - y
 }
 
 function celLt(a, b) {
@@ -544,13 +541,21 @@ function utf16OffsetToCodePoint(s, utf16Offset) {
 // null where it reads none, or where a finite text is out of range
 function parseDouble(s) {
   if (/^[+-]?(inf|infinity)$/i.test(s)) return s[0] === '-' ? -Infinity : Infinity
-  if (/^[+-]?nan$/i.test(s)) return NaN
-  if (!/^[+-]?(\d(_?\d)*(\.(\d(_?\d)*)?)?|\.\d(_?\d)*)([eE][+-]?\d+)?$/.test(s)) return null
+  if (/^nan$/i.test(s)) return NaN
+  // an underscore only between digits, or after a hex prefix
+  const hex = /^([+-]?)0[xX]((?:_?[0-9a-fA-F])*)(?:\.([0-9a-fA-F](?:_?[0-9a-fA-F])*)?)?[pP]([+-]?\d(?:_?\d)*)$/.exec(s)
+  if (hex !== null) {
+    const int = hex[2].replace(/_/g, ''); const frac = (hex[3] ?? '').replace(/_/g, '')
+    if (int + frac === '') return null
+    const n = Number(BigInt('0x' + int + frac)) * 2 ** (Number(hex[4].replace(/_/g, '')) - 4 * frac.length)
+    return Number.isFinite(n) ? (hex[1] === '-' ? -n : n) : null
+  }
+  if (!/^[+-]?(\d(_?\d)*(\.(\d(_?\d)*)?)?|\.\d(_?\d)*)([eE][+-]?\d(_?\d)*)?$/.test(s)) return null
   const n = Number(s.replace(/_/g, ''))
   return Number.isFinite(n) ? n : null
 }
 
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?([Zz]|([+-])(\d{2}):(\d{2}))$/
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/
 
 // Milliseconds of an RFC 3339 timestamp, whose offset it must name; null where it is none or names no instant
 function parseTimestamp(s) {
@@ -660,6 +665,10 @@ function formatPlain(x) {
 
 const HEX = '0123456789abcdef'
 
+// bytes as UTF-8, a leading U+FEFF kept as the character it is
+const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true })
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 // Standard base64, as cel-go's encoders extension: decoding takes it with its padding or without
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 const BASE64_INDEX = new Int8Array(128).fill(-1)
@@ -675,9 +684,11 @@ function base64Encode(bytes) {
   return out
 }
 
-function base64Decode(s) {
+function base64Decode(text) {
+  // Go skips line breaks; padding is all or nothing, and the bits past the last byte are not checked
+  const s = text.replace(/[\r\n]/g, '')
   let end = s.length
-  if (end % 4 === 0) while (end > 0 && end > s.length - 2 && s[end - 1] === '=') end--
+  if (end % 4 === 0 && s.endsWith('=')) end -= s.endsWith('==') ? 2 : 1
   if (end % 4 === 1) return null
   const out = new Uint8Array(Math.floor(end * 3 / 4))
   let bits = 0; let acc = 0; let o = 0
@@ -685,11 +696,10 @@ function base64Decode(s) {
     const c = s.charCodeAt(i)
     const d = c < 128 ? BASE64_INDEX[c] : -1
     if (d < 0) return null
-    acc = (acc << 6) | d; bits += 6
+    acc = ((acc << 6) | d) & 0xFFFFFF; bits += 6
     if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255 }
   }
-  // the bits left over must be zero, as Go's strict decoding has them
-  return (acc & ((1 << bits) - 1)) === 0 ? out : null
+  return out
 }
 
 // Unicode's White_Space, as Go's TrimSpace and so CEL's trim() take it: JS's trim() also takes U+FEFF, and not U+0085
@@ -701,30 +711,38 @@ function isWhiteSpace(c) {
 // %s of any value but an object or an optional, a list's elements and a map's entries in turn: each value is
 // charged as it is reached, and a string or bytes by its size, so the result is paid for before it is built
 function formatString(v) {
+  const piece = formatPiece(v)
+  if (!isError(piece)) charge(piece.length)
+  return piece
+}
+
+function formatPiece(v) {
   charge(1)
-  if (isStr(v)) { charge(v.length); return v }
+  if (isStr(v)) return v
   if (isInt(v) || isBool(v)) return String(v)
   if (isNum(v)) return formatPlain(v)
   if (v === null) return 'null'
-  if (isBytes(v)) { charge(v.length); return new TextDecoder('utf-8').decode(v) }
+  if (isBytes(v)) { charge(v.length); return UTF8.decode(v) }
   if (isTimestamp(v)) return formatTimestamp(v.ms)
   if (isDuration(v)) return formatPlain(v.ms / 1000) + 's'
   if (isList(v)) {
     const parts = []
     for (const e of v) {
-      const s = formatString(e)
+      const s = formatPiece(e)
       if (isError(s)) return s
+      charge(s.length + 2)
       parts.push(s)
     }
     return '[' + parts.join(', ') + ']'
   }
-  if (isMap(v)) {
+  if (isMap(v) || isStruct(v)) {
     const entries = []
-    for (const [k, w] of v) {
-      const ks = formatString(k)
+    for (const k of isMap(v) ? v.keys() : structKeys(v)) {
+      const ks = formatPiece(k)
       if (isError(ks)) return ks
-      const ws = formatString(w)
+      const ws = formatPiece(isMap(v) ? v.get(k) : structGet(v, k))
       if (isError(ws)) return ws
+      charge(ks.length + ws.length + 4)
       entries.push([ks, ws])
     }
     entries.sort((a, b) => compareStrings(a[0], b[0]))
@@ -835,7 +853,8 @@ function celSelect(obj, field) {
   // selecting from an optional is optional selection: none for none or a missing field, an error of a scalar
   if (isOpt(obj)) {
     if (obj.value === undefined) return obj
-    return isMap(obj.value) || isStruct(obj.value) ? celOptSelect(obj.value, field) : celSelect(obj.value, field)
+    const v = obj.value
+    return isMap(v) || isStruct(v) ? celOptSelect(v, field) : celError(`cannot select field '${field}' from ${celTypeName(v)}`)
   }
   if (DANGEROUS_FIELDS.has(field)) return celError(`forbidden field: ${field}`)
   if (isMap(obj)) {
@@ -858,6 +877,12 @@ function celHasField(obj, field) {
   return false
 }
 
+// What an index reads whole: a string, or one an optional holds, for its code points, and a string key
+function indexCost(obj, idx) {
+  const target = isOpt(obj) ? obj.value : obj
+  return typeof target === 'string' || typeof idx === 'string' ? sizeOf(target) + sizeOf(idx) : 0
+}
+
 function listIndex(idx) {
   const i = typeof idx === 'bigint' ? Number(idx) : idx
   return typeof i === 'number' && Number.isInteger(i) ? i : null
@@ -869,7 +894,7 @@ function celIndex(obj, idx) {
   if (isOpt(obj)) {
     if (obj.value === undefined) return obj
     const v = obj.value
-    return isMap(v) || isStruct(v) || isList(v) ? celOptIndex(v, idx) : celIndex(v, idx)
+    return isMap(v) || isStruct(v) || isList(v) || isStr(v) ? celOptIndex(v, idx) : celError(`cannot index ${celTypeName(v)}`)
   }
   if (isList(obj)) {
     const i = listIndex(idx)
@@ -1146,7 +1171,8 @@ function callBuiltin(id, argc, stack, sp) {
     }
     case BUILTIN.SORT_BY_KEYS: {
       const keys = stack[sp]; const list = stack[sp - 1]
-      if (!isList(list) || !isList(keys) || list.length !== keys.length) return celError('malformed program: sortBy keys')
+      if (!isList(list)) return celError(`sortBy() requires a list, got ${celTypeName(list)}`)
+      if (!isList(keys) || list.length !== keys.length) return celError('malformed program: sortBy keys')
       const refused = sortOrder(keys)
       if (refused !== null) return refused
       const order = keys.map((_, i) => i).sort((i, j) => compareSortable(keys[i], keys[j]))
@@ -1299,7 +1325,7 @@ function callBuiltin(id, argc, stack, sp) {
       if (isBool(v)) return String(v)
       if (v === null) return 'null'
       if (isBytes(v)) {
-        try { return new TextDecoder('utf-8', { fatal: true }).decode(v) }
+        try { return UTF8_STRICT.decode(v) }
         catch (_) { return celError('string() invalid UTF-8 in bytes') }
       }
       if (isTimestamp(v)) return formatTimestamp(v.ms)
@@ -1909,7 +1935,10 @@ function sortOrder(items) {
     if (k === null || kind === null) return celError('list elements must be comparable')
     if (k !== kind) return celError('list elements must have the same type')
   }
-  charge(items.length * Math.ceil(Math.log2(items.length + 1)))
+  // each comparison may read the strings or bytes it compares
+  let read = items.length
+  if (kind === 'string' || kind === 'bytes') for (const v of items) read += v.length
+  charge(read * Math.ceil(Math.log2(items.length + 1)))
   return null
 }
 
@@ -2150,6 +2179,8 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   } catch (e) {
     // a program that decodes may still be malformed (one written by hand): what it breaks in the VM is its error
     if (e instanceof EvaluationError || e === null || typeof e !== 'object' || hostErrors.has(e)) throw e
+    // a value of the activation nested deeper than the call stack, compared, formatted or flattened
+    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new EvaluationError('a value is nested too deeply to evaluate')
     throw new EvaluationError(`malformed program: ${e.message}`)
   } finally {
     budget = Infinity
@@ -2217,7 +2248,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       case OP.LOAD_LOCAL: {
         const v = locals[operand]
-        stack[++sp] = v !== undefined ? v : celError('malformed program: a local read before it is written')
+        stack[++sp] = v !== undefined ? v : celError('no value: an element left undefined, or a local read before it is written')
         uintFlags[sp] = 0
         break
       }
@@ -2480,7 +2511,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           const i = Number(idx)
           stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
         } else {
-          if ((typeof obj === 'string' || typeof idx === 'string') && (cost += sizeOf(obj) + sizeOf(idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
+          if ((cost += indexCost(obj, idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
         }
         { uintFlags[sp] = 0; break }
@@ -2599,11 +2630,13 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       case OP.OPT_INDEX: {
         const key = stack[sp--]
+        if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celOptIndex(stack[sp], key)
         { uintFlags[sp] = 0; break }
       }
 
       case OP.OPT_OF_NON_ZERO: {
+        if (isStruct(stack[sp]) && (cost += sizeOf(stack[sp])) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = optOfNonZero(stack[sp])
         { uintFlags[sp] = 0; break }
       }
@@ -2710,7 +2743,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       case OP.LOAD_LOCAL: {
         const v = locals[operand]
-        stack[++sp] = v !== undefined ? v : celError('malformed program: a local read before it is written')
+        stack[++sp] = v !== undefined ? v : celError('no value: an element left undefined, or a local read before it is written')
         break
       }
 
@@ -2918,7 +2951,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           const i = Number(idx)
           stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
         } else {
-          if ((typeof obj === 'string' || typeof idx === 'string') && (cost += sizeOf(obj) + sizeOf(idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
+          if ((cost += indexCost(obj, idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
         }
         break
@@ -3033,11 +3066,13 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       case OP.OPT_INDEX: {
         const key = stack[sp--]
+        if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celOptIndex(stack[sp], key)
         break
       }
 
       case OP.OPT_OF_NON_ZERO: {
+        if (isStruct(stack[sp]) && (cost += sizeOf(stack[sp])) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = optOfNonZero(stack[sp])
         break
       }

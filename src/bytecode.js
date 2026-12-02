@@ -500,7 +500,8 @@ function decodeChecked(bytes) {
   const consts = new Array(constCount);
   const constUintFlags = new Uint8Array(constCount);
   let hasUintConsts = false;
-  const decoder = new TextDecoder();
+  // a string constant keeps a leading U+FEFF
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   for (let i = 0; i < constCount; i++) {
     const tag = readU8();
     switch (tag) {

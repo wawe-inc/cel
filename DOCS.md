@@ -398,7 +398,7 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 |----------|-------------|
 | `int(x)` | Convert to int (from uint, double, a string of decimal digits, timestamp → Unix seconds rounded down); out of range is an error |
 | `uint(x)` | Convert to uint (from int, double, a string of decimal digits); out of range is an error |
-| `double(x)` | Convert to double (from int, uint, or a string as Go's `ParseFloat` reads it: `"1e3"`, `"1_000"`, `"-Inf"`, `"NaN"`; no spaces, no hex) |
+| `double(x)` | Convert to double (from int, uint, or a string as Go's `ParseFloat` reads it: `"1e3"`, `"1_000"`, `"0x1p3"`, `"-Inf"`, `"NaN"`; no spaces) |
 | `string(x)` | Convert to string: a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a timestamp as RFC 3339 in UTC without trailing zeros (`"2024-01-01T00:00:00.25Z"`), a duration in seconds (`"5400s"`, `"1.25s"`) |
 | `bool(x)` | Convert to bool (from `"true"`, `"TRUE"`, `"True"`, `"t"`, `"1"` and the same for false) |
 | `bytes(x)` | Convert to bytes (from string → UTF-8 encoded) |
@@ -409,7 +409,7 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `timestamp(s)` | Parse an RFC 3339 string: `"2024-01-01T09:30:00Z"`, a fraction of up to nine digits, `Z` or `±HH:MM`; a day, hour or offset out of range is an error |
+| `timestamp(s)` | Parse an RFC 3339 string as Go does: `"2024-01-01T09:30:00Z"`, an upper-case `T` and `Z`, a fraction of any length (read to the millisecond), `Z` or `±HH:MM`; a day, hour or offset out of range is an error |
 | `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`; 64 characters at most) |
 | `size(x)` | Returns length of string (code points), bytes, list, or map |
 
@@ -464,7 +464,7 @@ All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 c
 
 | Clause | Takes | Writes |
 |--------|-------|--------|
-| `%s` | any value but an object or an optional | a string as it is; a double in decimal digits; a list as `[a, b]` and a map as `{k: v}`, keys sorted; a timestamp and a duration as `string()` writes them |
+| `%s` | any value but an optional | a string as it is; a double in decimal digits; a list as `[a, b]` and a map as `{k: v}`, keys sorted; a timestamp and a duration as `string()` writes them |
 | `%d` | int, uint, double | decimal digits |
 | `%f` / `%.Nf` | int, uint, double | fixed point, `N` digits after the point (6 by default, 100 at most), ties to even |
 | `%e` / `%.Ne` | int, uint, double | scientific, `1.052033e+03` |
@@ -623,7 +623,7 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 | Function | Description |
 |----------|-------------|
 | `base64.encode(b)` | Standard base64 of bytes |
-| `base64.decode(s)` | Bytes of standard base64, with its padding or without |
+| `base64.decode(s)` | Bytes of standard base64, with its padding or without, line breaks skipped |
 | `strings.quote(s)` | Returns the string in double quotes, `\a \b \f \n \r \t \v \\ \"` escaped and other control characters as `\xHH`, so it prints as it reads |
 
 ---

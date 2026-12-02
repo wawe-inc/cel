@@ -479,6 +479,8 @@ export function check(ast, config = null) {
         return fields.get(field)
       }
       case 'optional':
+        // selecting through an optional of an optional is an error, as in cel-go
+        if (type.of.kind === 'optional') return mistyped(node, `cannot select field '${field}' from ${format(type)}`)
         return optional(fieldType(node, type.of, field))
       default:
         return mistyped(node, `cannot select field '${field}' from ${format(type)}`)
@@ -529,7 +531,7 @@ export function check(ast, config = null) {
   }
 
   function variadicNumeric(node, name, types) {
-    if (types.length === 0) return mistyped(node, `${name}() takes at least one argument`)
+    if (types.length === 0) fail(node, `${name}() takes at least one argument`)
     const items = types.length === 1 && types[0].kind === 'list' ? [types[0].elem] : types
     if (types.length === 1 && types[0].kind !== 'list' && !isNumeric(types[0]) && types[0].kind !== 'dyn') {
       return mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`)

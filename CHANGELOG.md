@@ -105,6 +105,8 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `filter` and `map` copied their result each pass, quadratic in time and in cost: a `map` over 2,000 elements exceeded a cost limit of 1,000,000. They append in place.
 - `int(timestamp)` before 1970 rounded toward zero; `(-9223372036854775807 - 1) % -1` was no overflow; `math.greatest` and `math.least` ordered NaN; `hasValue()` of no optional was `false`; `optional.ofNonZeroValue` kept a zero duration, the epoch and an empty object; `getMilliseconds(tz)` took any zone.
 - `has()` of a field of a scalar is `false` and `x.?f` of a scalar none, as in cel-go.
+- A leading U+FEFF was dropped from string constants and from `string()` of bytes; `-0.0` and `0.0` shared one constant, so `string(-0.0)` gave `"0"`.
+- A value of the activation nested deeper than the call stack fails as such, not as a malformed program, and so does an element the host left `undefined`.
 - The ported cel-spec tests pass 1,577 of 1,726, where cel-vm passed 911 of 1,060; the parser's, the comparisons', the math and strings extensions', the two-variable macros', the optionals' and the encoders' are ported whole.
 
 ## [1.0.0] - 2026-04-09
