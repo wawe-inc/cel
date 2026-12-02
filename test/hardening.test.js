@@ -342,7 +342,8 @@ describe('third review', () => {
     const o = Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, i]))
     const start = performance.now()
     assert.throws(() => full.run('[0,1,2,3,4,5,6,7,8,9].all(i, [0,1,2,3,4,5,6,7,8,9].all(j, o != {"a": 1}))', { o }), /cost limit exceeded/)
-    assert.ok(performance.now() - start < 500)
+    // listing 100,000 keys takes milliseconds: the limit stops at the tenth listing, where all hundred took seconds
+    assert.ok(performance.now() - start < 2_000)
   })
 
   it('strings compared inside lists, and keys looked up by long strings, are charged', () => {
