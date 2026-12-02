@@ -217,7 +217,7 @@ The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) t
 | Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL` |
 | Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO` |
 
-`LOGICAL_AND` and `LOGICAL_OR` implement CEL's commutative error semantics: `error && false = false`, `error || true = true`. They combine two values on the stack with proper error propagation, replacing the earlier `JUMP → POP` pattern that discarded left-side errors.
+`LOGICAL_AND` and `LOGICAL_OR` implement CEL's commutative error semantics: `error && false = false`, `error || true = true`. A right side that is no bool becomes an error before they combine, so neither returns a value of another kind. They combine two values on the stack with proper error propagation, replacing the earlier `JUMP → POP` pattern that discarded left-side errors.
 
 ---
 

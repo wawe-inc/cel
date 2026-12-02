@@ -19,9 +19,11 @@ import { format } from './types.js'
 export function build(src, config, debugInfo) {
   try {
     const limits = config && config.limits ? config.limits : undefined
-    // no expression within maxAstNodes needs more tokens than this, parentheses included: past it, lexing would
-    // only build tokens the parser will refuse
-    const maxTokens = limits && limits.maxAstNodes != null ? limits.maxAstNodes * 8 + 64 : Infinity
+    // no expression within maxAstNodes needs more tokens than this: a node takes a few, and each may sit inside
+    // maxDepth parentheses (64 where it is unset). Past it, lexing would only build tokens the parser refuses.
+    const maxTokens = limits && limits.maxAstNodes != null
+      ? limits.maxAstNodes * (8 + 2 * (limits.maxDepth ?? 64)) + 64
+      : Infinity
     const ast = parse(tokenize(src, maxTokens), limits)
     const checked = check(ast, config)
     const program = compile(checked.ast, { debugInfo, env: config })

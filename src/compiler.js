@@ -905,6 +905,22 @@ export function compile(ast, options = {}) {
   compileNode(ast)
   emit(OP.RETURN)
 
+  // every operand must fit its width in the bytecode, or it would wrap there: a call of 256 arguments, a list
+  // literal of 65,536 elements, a constant pool past 65,536 or a jump across 32,768 instructions
+  for (const { op, operands } of instrs) {
+    if (op === OP.CALL) {
+      if (operands[1] > 0xFF) throw new CompileError(`a call takes 255 arguments at most, got ${operands[1]}`)
+    } else if (operands.length > 0) {
+      const v = operands[0]
+      const signed = op === OP.JUMP || op === OP.JUMP_IF_FALSE || op === OP.JUMP_IF_TRUE ||
+        op === OP.JUMP_IF_FALSE_K || op === OP.JUMP_IF_TRUE_K || op === OP.ITER_INIT ||
+        op === OP.ITER_NEXT || op === OP.OPT_CHAIN
+      if (signed ? v < -0x8000 || v > 0x7FFF : v < 0 || v > 0xFFFF) {
+        throw new CompileError('expression too large for bytecode: an operand does not fit its width')
+      }
+    }
+  }
+
   return {
     consts,
     varTable,

@@ -122,7 +122,7 @@ env.registerVariable('anything', 'dyn')
 
 A type is written as a string (see [Types](#types)). An expression may only do with a variable what its type allows: `equity * 2.0` checks, `equity * 2` and `equity.contains("1")` throw `CheckError`. Values are not checked against their declared types at evaluation: a value of another type makes the operations on it fail there.
 
-`int` and `uint` are both `BigInt` at runtime. In an environment, arithmetic the checker finds to be of uints, `type()` of a uint and the uint results of the `math.bit*` functions run as uint wherever the values come from; without one, only uint literals and `uint()` results are tracked.
+`int` and `uint` are both `BigInt` at runtime. In an environment, arithmetic the checker finds to be of uints, `type()` of a uint and the uint results of the `math.bit*` functions run as uint wherever the values come from; without one, only uint literals and `uint()` results are tracked. A `dyn` holding a `BigInt` takes whichever of the two the call it meets needs: `math.max(d, 1)` with `d` of 2^64−1 is typed `int` though it is no int64. Declare such values with their type rather than `dyn` where it matters.
 
 If no variable is declared (permissive mode), any name is accepted and has type `dyn`.
 
@@ -328,7 +328,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. Building a time zone's formatter costs 4,096 (a fixed offset such as `"+05:30"` needs none). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -362,9 +362,9 @@ import {
 
 All errors extend `Error` and set `err.name` to their class name. `LexError`, `ParseError` and `CheckError` include `.line` and `.col` for source location (a `ParseError` for an expression nested too deeply has none). `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`; it is also what the cost limit throws.
 
-An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown. A condition of `?:` that is an error, or no bool, takes neither branch: it is the result, so `user.role == "admin" ? "allow" : "deny"` without a `role` throws rather than allowing.
+An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown. A condition of `?:` that is an error, or no bool, takes neither branch: it is the result, so `user.role == "admin" ? "allow" : "deny"` without a `role` throws rather than allowing. `&&` and `||` take bools: a right side of another kind is an error even where the left side would let it through. `optional.of()` of an error is the error.
 
-`check()` and `compile()` throw `LexError`, `ParseError`, `CheckError`, `CompileError` or `EnvironmentError`; with `maxAstNodes` set, a source of more than `8 × maxAstNodes + 64` tokens is a `LexError` before it is parsed. An integer literal outside int64 (or a `u` literal outside uint64) is a `CheckError`.
+`check()` and `compile()` throw `LexError`, `ParseError`, `CheckError`, `CompileError` or `EnvironmentError`; with `maxAstNodes` set, a source of more tokens than `maxAstNodes × (8 + 2 × maxDepth) + 64` could hold (`maxDepth` 64 where unset) is a `LexError` before it is parsed. A call of more than 255 arguments, or an expression whose bytecode operands would not fit their widths (a list literal of 65,536 elements, say), is a `CompileError`. An integer literal outside int64 (or a `u` literal outside uint64) is a `CheckError`.
 
 ---
 
@@ -415,7 +415,7 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function/Method | Description |
 |----------------|-------------|
-| `optional.of(x)` | Wrap a value in an optional |
+| `optional.of(x)` | Wrap a value in an optional (an error stays one) |
 | `optional.none()` | Create an empty optional |
 | `optional.ofNonZero(x)` / `optional.ofNonZeroValue(x)` | Wrap value if non-zero/non-empty, else `optional.none()` |
 | `.hasValue()` | Returns `true` if the optional contains a value |

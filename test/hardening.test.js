@@ -417,3 +417,77 @@ describe('third review', () => {
     assert.ok(performance.now() - start < 200)
   })
 })
+
+describe('fourth review', () => {
+  const full = new Environment({ limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 }, library: { exclude: ['matches'] } })
+
+  it('&& and || take bools: a right side of another kind is an error, not the result', () => {
+    for (const [src, d] of [['true && d', 'false'], ['false || d', 'x'], ['[1].all(x, d)', 5n], ['[1].exists(x, d)', 'no']]) {
+      assert.throws(() => run(src, { d }), /no such overload/, src)
+    }
+    assert.equal(run('false && d', { d: 'x' }), false)
+    assert.equal(run('true || d', { d: 'x' }), true)
+  })
+
+  it('an optional of an error is the error', () => {
+    assert.throws(() => run('optional.of(1/0).hasValue()'), /division by zero/)
+    assert.throws(() => run('optional.ofNonZeroValue(1/0).hasValue()'), /division by zero/)
+    assert.throws(() => run('size([?optional.of(1/0)])'), /division by zero/)
+    assert.throws(() => run('optional.of(1).orValue(1/0)'), /division by zero/)
+    assert.throws(() => run('optional.of(captured["missing"]).hasValue() ? "allow" : "deny"', { captured: {} }), /no such key/)
+  })
+
+  it('optionals compare by their values', () => {
+    assert.equal(run('optional.of(1) == optional.of(1)'), true)
+    assert.equal(run('optional.of(1) == optional.of(2)'), false)
+    assert.equal(run('optional.none() == optional.none()'), true)
+    assert.equal(run('m.?z != optional.none()', { m: {} }), false)
+    assert.equal(run('m.?z == optional.none()', { m: { z: 1n } }), false)
+  })
+
+  it('duration() reads the whole string, in one pass', () => {
+    assert.equal(run('duration("1h30m") == duration("5400s")'), true)
+    assert.equal(run('duration(".5h") == duration("30m")'), true)
+    assert.equal(run('duration("-1.5h") == duration("-90m")'), true)
+    assert.throws(() => run('duration("1hxyz")'), /cannot parse/)
+    assert.throws(() => run('duration("h")'), /cannot parse/)
+    const start = performance.now()
+    for (let i = 0; i < 2_000; i++) assert.throws(() => run(`duration("${'1'.repeat(64)}")`), /cannot parse/)
+    assert.ok(performance.now() - start < 1_000)
+  })
+
+  it('an operand that would not fit its width in the bytecode is refused at compile time', () => {
+    assert.throws(() => run(`math.greatest(${Array(256).fill(1).join(', ')})`), /255 arguments at most/)
+    assert.equal(run(`math.greatest(${Array(255).fill(1).join(', ')})`), 1n)
+    assert.throws(() => run(`[${Array(70_000).fill(1).join(', ')}]`), /too large for bytecode/)
+  })
+
+  it('uint arithmetic refuses a negative int behind dyn', () => {
+    const typed = new Environment().registerVariable('d', 'dyn').registerVariable('u', 'uint')
+    assert.throws(() => typed.run('d % 3u', { d: -1n, u: 1n }), /as uint/)
+    assert.throws(() => typed.run('u / d', { d: -1n, u: 7n }), /as uint/)
+  })
+
+  it('a named time zone is charged per call', () => {
+    const tens = '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]'
+    assert.throws(() => full.run(`cel.bind(t, timestamp("2026-01-01T00:00:00Z"), ${tens}.all(a, ${tens}.all(b, ${tens}.all(c, ${tens}.all(e, t.getDayOfWeek("NZ") >= 0)))))`), /cost limit exceeded/)
+  })
+
+  it('the token cap leaves room for every parenthesis the depth limit allows', () => {
+    const env = new Environment({ limits: { maxAstNodes: 1_000, maxDepth: 32 } }).registerVariable('start', 'double')
+    const term = '('.repeat(30) + 'start' + ')'.repeat(30)
+    assert.equal(env.check(Array(200).fill(term).join(' + ')), 'double')
+  })
+
+  it('optional index and select', () => {
+    assert.equal(run('"abc"[?1].value()'), 'b')
+    assert.equal(run('"abc"[?5].hasValue()'), false)
+    assert.throws(() => run('dyn(5).?a'), /cannot select field/)
+  })
+
+  it('a year before 100 is not read as 19xx', () => {
+    assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfYear()'), 59n)
+    assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfWeek("UTC") == timestamp("0050-03-01T00:00:00Z").getDayOfWeek()'), true)
+    assert.equal(run('timestamp("0050-03-01T00:00:00Z").getDayOfYear("+01:00")'), 59n)
+  })
+})

@@ -325,7 +325,7 @@ function celPow(a, b) {
 function celUintArith(op, a, b) {
   if (isError(a)) return a
   if (isError(b)) return b
-  if (!isInt(a) || !isInt(b)) return celError(`no such overload: ${celTypeName(a)} and ${celTypeName(b)} as uint`)
+  if (!isInt(a) || !isInt(b) || a < 0n || b < 0n) return celError(`no such overload: ${show(a)} and ${show(b)} as uint`)
   switch (op) {
     case OP.ADD_UINT: return checkUintOverflow(a + b)
     case OP.SUB_UINT: return checkUintOverflow(a - b)
@@ -351,6 +351,11 @@ function celEq(a, b) {
   if (isError(b)) return b
   if (a === null && b === null) return true
   if (a === null || b === null) return false
+  if (isOpt(a) || isOpt(b)) {
+    if (!isOpt(a) || !isOpt(b)) return false
+    if (a.value === undefined || b.value === undefined) return a.value === b.value
+    return celEq(a.value, b.value)
+  }
   if (isInt(a) && isInt(b)) return a === b
   if (isNum(a) && isNum(b)) return a === b
   if (isStr(a) && isStr(b)) {
@@ -385,6 +390,7 @@ function celEq(a, b) {
   if (isTimestamp(a) && isTimestamp(b)) return a.ms === b.ms
   if (isDuration(a) && isDuration(b)) return a.ms === b.ms
   // Cross-type numeric: int == double
+  // as cel-spec has them: the int is read as a double, rounding past 2^53
   if (isInt(a) && isNum(b)) return Number(a) === b
   if (isNum(a) && isInt(b)) return a === Number(b)
   return false
@@ -599,6 +605,7 @@ function celOptSelect(obj, field) {
   let v = MISSING
   if (isMap(target)) v = target.has(field) ? target.get(field) : MISSING
   else if (isStruct(target)) v = structGet(target, field)
+  else return celError(`cannot select field '${field}' from ${celTypeName(target)}`)
   return v === MISSING ? NONE : { __celOptional: true, value: v }
 }
 
@@ -613,6 +620,9 @@ function celOptIndex(obj, key) {
   else if (isList(target)) {
     const i = listIndex(key)
     if (i !== null && i >= 0 && i < target.length) v = target[i]
+  } else if (isStr(target)) {
+    const i = listIndex(key)
+    if (i !== null && i >= 0 && i < codePointLen(target)) v = codePointCharAt(target, i)
   }
   return v === MISSING ? NONE : { __celOptional: true, value: v }
 }
@@ -1048,7 +1058,7 @@ function callBuiltin(id, argc, stack, sp) {
         if (!isTimestamp(v)) return celError('getDayOfWeek() requires timestamp')
         try {
           const c = getTimezoneComponents(v.ms, tz)
-          return BigInt(new Date(Date.UTC(c.year, c.month - 1, c.day)).getUTCDay())
+          return BigInt(new Date(utcDay(c.year, c.month - 1, c.day)).getUTCDay())
         } catch { return celError(`invalid timezone: '${tz}'`) }
       }
       const v = stack[sp]
@@ -1062,15 +1072,15 @@ function callBuiltin(id, argc, stack, sp) {
         if (!isTimestamp(v)) return celError('getDayOfYear() requires timestamp')
         try {
           const c = getTimezoneComponents(v.ms, tz)
-          const utcDate = Date.UTC(c.year, c.month - 1, c.day)
-          const jan1 = Date.UTC(c.year, 0, 1)
+          const utcDate = utcDay(c.year, c.month - 1, c.day)
+          const jan1 = utcDay(c.year, 0, 1)
           return BigInt(Math.floor((utcDate - jan1) / 86400000))
         } catch { return celError(`invalid timezone: '${tz}'`) }
       }
       const v = stack[sp]
       if (!isTimestamp(v)) return celError('getDayOfYear() requires timestamp')
       const d = new Date(v.ms)
-      const start = new Date(Date.UTC(d.getUTCFullYear(), 0, 1))
+      const start = new Date(utcDay(d.getUTCFullYear(), 0, 1))
       return BigInt(Math.floor((d - start) / 86400000))
     }
     case BUILTIN.GET_MILLISECONDS: {
@@ -1307,6 +1317,13 @@ function callBuiltin(id, argc, stack, sp) {
 
 const _tzFmtCache = new Map()
 
+// Milliseconds at the start of a UTC day; Date.UTC would read a year before 100 as 19xx
+function utcDay(year, month, day) {
+  const d = new Date(0)
+  d.setUTCFullYear(year, month, day)
+  return d.getTime()
+}
+
 function getTimezoneComponents(ms, tz) {
   // Normalize bare offsets: "02:00" → "+02:00"
   if (/^\d{2}:\d{2}$/.test(tz)) tz = '+' + tz
@@ -1322,6 +1339,8 @@ function getTimezoneComponents(ms, tz) {
     }
   }
 
+  // reading a date through a formatter takes about as long as hundreds of instructions
+  charge(256)
   let fmt = _tzFmtCache.get(tz)
   if (!fmt) {
     // a formatter takes tens of microseconds to build: what thousands of instructions cost
@@ -1347,32 +1366,30 @@ function getTimezoneComponents(ms, tz) {
 // Duration parser helper
 // ---------------------------------------------------------------------------
 
+const DURATION_UNITS = [['ms', 1], ['us', 0.001], ['µs', 0.001], ['ns', 0.000001], ['h', 3600000], ['m', 60000], ['s', 1000]]
+
+// Parses Go-style duration strings ("300ms", "1.5h", "2h45m", "-1h") in one pass over the whole string
 function parseDuration(s) {
-  // Parses Go-style duration strings: "300ms", "1.5h", "2h45m", "1s", "-1h"
-  let total = 0
-  let sign = 1
   let i = 0
-  if (s[0] === '-') { sign = -1; i++ }
-  if (s[0] === '+') i++
-  if (s === '0') return 0
-  const re = /(\d+\.?\d*)(ns|us|µs|ms|s|m|h)/g
-  let match
-  re.lastIndex = i
-  let matched = false
-  while ((match = re.exec(s)) !== null) {
-    matched = true
-    const val = parseFloat(match[1])
-    switch (match[2]) {
-      case 'h':  total += val * 3600000; break
-      case 'm':  total += val * 60000;   break
-      case 's':  total += val * 1000;    break
-      case 'ms': total += val;           break
-      case 'us':
-      case 'µs': total += val / 1000;    break
-      case 'ns': total += val / 1000000; break
+  let sign = 1
+  if (s[0] === '-' || s[0] === '+') { sign = s[0] === '-' ? -1 : 1; i++ }
+  if (s.slice(i) === '0') return 0
+  if (i >= s.length) throw new EvaluationError(`duration() cannot parse: '${s}'`)
+  let total = 0
+  while (i < s.length) {
+    const start = i
+    while (i < s.length && s[i] >= '0' && s[i] <= '9') i++
+    if (s[i] === '.') {
+      i++
+      while (i < s.length && s[i] >= '0' && s[i] <= '9') i++
     }
+    if (i === start || s.slice(start, i) === '.') throw new EvaluationError(`duration() cannot parse: '${s}'`)
+    const value = parseFloat(s.slice(start, i))
+    const unit = DURATION_UNITS.find(([name]) => s.startsWith(name, i))
+    if (!unit) throw new EvaluationError(`duration() cannot parse: '${s}'`)
+    i += unit[0].length
+    total += value * unit[1]
   }
-  if (!matched) throw new EvaluationError(`duration() cannot parse: '${s}'`)
   return sign * total
 }
 
@@ -1979,13 +1996,15 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
       case OP.OPT_OF: {
         const v = stack[sp]
-        stack[sp] = { __celOptional: true, value: v }
+        if (!isError(v)) stack[sp] = { __celOptional: true, value: v }
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OR_VALUE: {
         const def = stack[sp--]
         const opt = stack[sp]
-        if (isOpt(opt)) {
+        if (isError(def) && !isError(opt)) {
+          stack[sp] = def
+        } else if (isOpt(opt)) {
           stack[sp] = opt.value === undefined ? def : opt.value
         } else if (!isError(opt)) {
           stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
@@ -2023,7 +2042,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           (v instanceof Uint8Array && v.length === 0) ||
           (Array.isArray(v) && v.length === 0) ||
           (isMap(v) && v.size === 0)
-        stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
+        if (!isError(v)) stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_HAS_VALUE: {
@@ -2040,8 +2059,9 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       // ── Commutative logical operators ─────────────────────────────────────
       case OP.LOGICAL_AND: {
-        const rhs = stack[sp--]
+        const right = stack[sp--]
         const lhs = stack[sp]
+        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: && of ${celTypeName(right)}`)
         // CEL commutative: error && false = false, error && true = error
         if (lhs === false || rhs === false) { stack[sp] = false }
         else if (lhs === true && rhs === true) { stack[sp] = true }
@@ -2051,8 +2071,9 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
       case OP.LOGICAL_OR: {
-        const rhs = stack[sp--]
+        const right = stack[sp--]
         const lhs = stack[sp]
+        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: || of ${celTypeName(right)}`)
         // CEL commutative: error || true = true, error || false = error
         if (lhs === true || rhs === true) { stack[sp] = true }
         else if (lhs === false && rhs === false) { stack[sp] = false }
@@ -2440,13 +2461,15 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
       case OP.OPT_OF: {
         const v = stack[sp]
-        stack[sp] = { __celOptional: true, value: v }
+        if (!isError(v)) stack[sp] = { __celOptional: true, value: v }
         break
       }
       case OP.OPT_OR_VALUE: {
         const def = stack[sp--]
         const opt = stack[sp]
-        if (isOpt(opt)) {
+        if (isError(def) && !isError(opt)) {
+          stack[sp] = def
+        } else if (isOpt(opt)) {
           stack[sp] = opt.value === undefined ? def : opt.value
         } else if (!isError(opt)) {
           stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
@@ -2484,7 +2507,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           (v instanceof Uint8Array && v.length === 0) ||
           (Array.isArray(v) && v.length === 0) ||
           (isMap(v) && v.size === 0)
-        stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
+        if (!isError(v)) stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
         break
       }
       case OP.OPT_HAS_VALUE: {
@@ -2500,8 +2523,9 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       // ── Commutative logical operators ─────────────────────────────────────
       case OP.LOGICAL_AND: {
-        const rhs = stack[sp--]
+        const right = stack[sp--]
         const lhs = stack[sp]
+        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: && of ${celTypeName(right)}`)
         if (lhs === false || rhs === false) { stack[sp] = false }
         else if (lhs === true && rhs === true) { stack[sp] = true }
         else if (lhs === true) { stack[sp] = rhs }
@@ -2510,8 +2534,9 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
       case OP.LOGICAL_OR: {
-        const rhs = stack[sp--]
+        const right = stack[sp--]
         const lhs = stack[sp]
+        const rhs = isBool(right) || isError(right) ? right : celError(`no such overload: || of ${celTypeName(right)}`)
         if (lhs === true || rhs === true) { stack[sp] = true }
         else if (lhs === false && rhs === false) { stack[sp] = false }
         else if (lhs === false) { stack[sp] = rhs }

@@ -183,7 +183,7 @@ export function tokenize(src, maxTokens = Infinity) {
   // In byte literals, \xHH and octal escapes produce raw bytes,
   // while \uHHHH, \UHHHHHHHH, and literal source characters are UTF-8 encoded.
   function scanBytes(quote, triple, raw) {
-    const parts = [] // each element: number (raw byte) or string (to UTF-8 encode)
+    const parts = [] // each element: number (raw byte), string (to UTF-8 encode) or a span of the source
     while (pos < src.length) {
       if (triple) {
         if (src[pos] === quote && src[pos+1] === quote && src[pos+2] === quote) {
@@ -240,29 +240,23 @@ export function tokenize(src, maxTokens = Infinity) {
       } else {
         const ch = src[pos]
         if (ch === '\n') { line++; col = 1; pos++ } else { col++; pos++ }
-        parts.push(ch) // literal source char — will be UTF-8 encoded
+        // literal source chars are a span of the source, sliced and encoded as UTF-8 once
+        const last = parts[parts.length - 1]
+        if (last !== undefined && typeof last === 'object' && last.end === pos - 1) last.end = pos
+        else parts.push({ start: pos - 1, end: pos })
       }
     }
 
-    // Build the Uint8Array: numbers are raw bytes, strings are UTF-8 encoded
+    // Build the Uint8Array: numbers are raw bytes, runs of source characters are UTF-8 encoded
     const encoder = new TextEncoder()
-    const chunks = []
+    const chunks = parts.map(p => (typeof p === 'number' ? p : encoder.encode(typeof p === 'string' ? p : src.slice(p.start, p.end))))
     let totalLen = 0
-    for (const p of parts) {
-      if (typeof p === 'number') {
-        chunks.push(new Uint8Array([p]))
-        totalLen += 1
-      } else {
-        const encoded = encoder.encode(p)
-        chunks.push(encoded)
-        totalLen += encoded.length
-      }
-    }
+    for (const c of chunks) totalLen += typeof c === 'number' ? 1 : c.length
     const result = new Uint8Array(totalLen)
     let offset = 0
-    for (const chunk of chunks) {
-      result.set(chunk, offset)
-      offset += chunk.length
+    for (const c of chunks) {
+      if (typeof c === 'number') result[offset++] = c
+      else { result.set(c, offset); offset += c.length }
     }
     return result
   }

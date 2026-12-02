@@ -74,6 +74,16 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - Integer literals out of range wrapped: `9223372036854775808` was `-9223372036854775808`. They are refused.
 - Hand-written bytecode could advance an activation object shaped like an iterator, put a loop's body outside the span it is charged for, read a local never written, or make decode allocate for counts its bytes cannot hold; each is refused.
 - A source of millions of tokens was lexed whole before the parse limits applied; with `maxAstNodes` set, lexing stops at what it could allow.
+- `&&` and `||` returned a right side that was no bool as it was: `true && "false"` gave the string `"false"`, and `[1].all(x, d)` gave `d`. It is an error.
+- `optional.of()` and `optional.ofNonZeroValue()` wrapped an error as a value, so `optional.of(missing).hasValue()` was true; the error is the result.
+- Optionals never compared equal: `optional.of(1) == optional.of(1)` was false, so `x.?f != optional.none()` held for an absent `f`.
+- `duration()` parsed with a regular expression that backtracked, and read only what matched in a string (`"1hxyz"` was an hour); it reads the whole string in one pass.
+- A call of 256 arguments or more wrapped its one-byte count, and other operands past their widths wrapped alike; they are compile errors.
+- uint division and modulo took a negative int behind `dyn`.
+- A named time zone was charged as little as a scalar call, though each takes microseconds.
+- `"abc"[?1]` was none, and `x.?f` of a scalar was none rather than an error.
+- Years before 100 were read as 19xx by the day-of-week and day-of-year functions.
+- A bytes literal took memory per source character as it was lexed.
 - 62 more cel-spec conformance tests pass, previously skipped.
 
 ## [1.0.0] - 2026-04-09
