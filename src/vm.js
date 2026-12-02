@@ -1429,15 +1429,6 @@ let _lastHw = -1
 
 const NO_LOCALS = []
 
-// Instructions that leave a value of their own at the top of the stack, whose uint flag is then 0: the flag of
-// what the slot held before would otherwise stay with it. CALL sets its own (a uint() result is a uint).
-const WRITES_FRESH = new Uint8Array(64)
-for (const op of [
-  OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.NOT, OP.XOR,
-  OP.BUILD_LIST, OP.BUILD_MAP, OP.INDEX, OP.IN, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_NEXT,
-  OP.OPT_NONE, OP.OPT_OF, OP.OPT_OR_VALUE, OP.OPT_SELECT, OP.OPT_INDEX, OP.OPT_OF_NON_ZERO, OP.OPT_HAS_VALUE,
-  OP.LOGICAL_AND, OP.LOGICAL_OR, OP.POW, OP.OPT_ELEMENT,
-]) WRITES_FRESH[op] = 1
 
 /**
  * Evaluate encoded bytecode against an activation object.
@@ -1563,6 +1554,8 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   }
 }
 
+// Every instruction that leaves a value of its own clears its slot's uint flag as it breaks, or the flag of what
+// the slot held before would stay with the new value; CALL sets its own (a uint() result is a uint).
 function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, hwOut, maxCost) {
   const { consts, constUintFlags, opcodes, operands, varTable } = program
   const len = opcodes.length
@@ -1600,13 +1593,13 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.LOAD_VAR: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : celError(`no such variable: '${varTable[operand]}'`)
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       case OP.LOAD_VAR_OR_TYPE: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : varTable[operand]
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       case OP.LOAD_LOCAL: {
@@ -1737,7 +1730,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.POW: {
         const b = stack[sp--]; const a = stack[sp]
         stack[sp] = celPow(a, b)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.NEG: {
         if (uintFlags[sp]) {
@@ -1803,7 +1796,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celEq(a, b)
         }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.NEQ: {
         const b = stack[sp--]; const a = stack[sp]
@@ -1817,48 +1810,48 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           r = celEq(a, b)
         }
         stack[sp] = isError(r) ? r : !r
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.LT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(a, b)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.LE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(a, b)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.GT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(b, a)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.GE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(b, a)
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Logic ─────────────────────────────────────────────────────────────
       case OP.NOT: {
         const v = stack[sp]
-        if (isError(v)) break  // propagate error
-        if (!isBool(v)) { stack[sp] = celError(`! requires bool, got ${celTypeName(v)}`); break }
+        if (isError(v)) { uintFlags[sp] = 0; break }  // propagate error
+        if (!isBool(v)) { stack[sp] = celError(`! requires bool, got ${celTypeName(v)}`); { uintFlags[sp] = 0; break } }
         stack[sp] = !v
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.XOR: {
         const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) break
-        if (isError(b)) { stack[sp] = b; break }
-        if (!isInt(a) || !isInt(b)) { stack[sp] = celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`); break }
+        if (isError(a)) { uintFlags[sp] = 0; break }
+        if (isError(b)) { stack[sp] = b; { uintFlags[sp] = 0; break } }
+        if (!isInt(a) || !isInt(b)) { stack[sp] = celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`); { uintFlags[sp] = 0; break } }
         stack[sp] = a ^ b
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Collections ───────────────────────────────────────────────────────
@@ -1867,7 +1860,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         const list = new Array(n)
         for (let i = n - 1; i >= 0; i--) list[i] = stack[sp--]
         stack[++sp] = buildList(list)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.BUILD_MAP: {
         const n = operand
@@ -1884,7 +1877,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         }
         sp = base
         stack[sp] = error === null ? map : error
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.INDEX: {
         const idx = stack[sp--]; const obj = stack[sp]
@@ -1895,7 +1888,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           if ((typeof obj === 'string' || typeof idx === 'string') && (cost += sizeOf(obj) + sizeOf(idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
         }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.IN: {
         const container = stack[sp--]; const val = stack[sp]
@@ -1903,17 +1896,17 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         budget = maxCost - cost; spent = 0; budgetMax = maxCost
         stack[sp] = celIn(val, container)
         cost += spent; budget = Infinity
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Field access ──────────────────────────────────────────────────────
       case OP.SELECT: {
         stack[sp] = celSelect(stack[sp], consts[operand])
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.HAS_FIELD: {
         stack[sp] = celHasField(stack[sp], consts[operand])
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Function call ─────────────────────────────────────────────────────
@@ -1943,21 +1936,21 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         const v = stack[sp]
         if ((typeof v === 'string' || isStruct(v)) && (cost += sizeOf(v)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celSize(v)
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Comprehension ─────────────────────────────────────────────────────
       case OP.ITER_INIT: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
         const list = stack[sp]
-        if (isError(list)) { uintFlags[sp] = 0; pc += operand; break }
+        if (isError(list)) { uintFlags[sp] = 0; pc += operand; { uintFlags[sp] = 0; break } }
         if (!isList(list) && !isMap(list) && !isStruct(list)) {
-          stack[sp] = celError(`cannot iterate over ${celTypeName(list)}`); uintFlags[sp] = 0; pc += operand; break
+          stack[sp] = celError(`cannot iterate over ${celTypeName(list)}`); uintFlags[sp] = 0; pc += operand; { uintFlags[sp] = 0; break }
         }
         const items = isList(list) ? list : isMap(list) ? [...list.keys()] : structKeys(list)
         if (!isList(list) && (cost += items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = new Iter(items)
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       case OP.ITER_NEXT: {
@@ -1971,7 +1964,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         } else {
           stack[++sp] = iter.items[iter.idx++]
         }
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       case OP.ITER_POP: {
@@ -1982,12 +1975,12 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       // ── Optional types ────────────────────────────────────────────────────
       case OP.OPT_NONE: {
         stack[++sp] = { __celOptional: true, value: undefined }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OF: {
         const v = stack[sp]
         stack[sp] = { __celOptional: true, value: v }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OR_VALUE: {
         const def = stack[sp--]
@@ -1997,17 +1990,17 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         } else if (!isError(opt)) {
           stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
         }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_SELECT: {
         stack[sp] = celOptSelect(stack[sp], consts[operand])
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_ELEMENT: {
         const v = stack[sp]
         if (isOpt(v)) stack[sp] = new OptElem(v.value)
         else if (!isError(v)) stack[sp] = celError(`an optional element requires optional, got ${celTypeName(v)}`)
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_CHAIN: {
         const offset = operand
@@ -2021,7 +2014,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.OPT_INDEX: {
         const key = stack[sp--]
         stack[sp] = celOptIndex(stack[sp], key)
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       case OP.OPT_OF_NON_ZERO: {
@@ -2031,18 +2024,18 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           (Array.isArray(v) && v.length === 0) ||
           (isMap(v) && v.size === 0)
         stack[sp] = { __celOptional: true, value: isZero ? undefined : v }
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.OPT_HAS_VALUE: {
         const v = stack[sp]
-        if (isError(v)) break // propagate error
+        if (isError(v)) { uintFlags[sp] = 0; break } // propagate error
         if (isOpt(v)) {
           stack[sp] = v.value !== undefined
         } else {
           // Non-optional values always "have a value"
           stack[sp] = true
         }
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       // ── Commutative logical operators ─────────────────────────────────────
@@ -2055,7 +2048,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else if (lhs === true) { stack[sp] = rhs }
         else if (rhs === true) { stack[sp] = lhs }
         else { stack[sp] = isError(lhs) ? lhs : rhs } // both errors → first
-        break
+        { uintFlags[sp] = 0; break }
       }
       case OP.LOGICAL_OR: {
         const rhs = stack[sp--]
@@ -2066,13 +2059,12 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else if (lhs === false) { stack[sp] = rhs }
         else if (rhs === false) { stack[sp] = lhs }
         else { stack[sp] = isError(lhs) ? lhs : rhs } // both errors → first
-        break
+        { uintFlags[sp] = 0; break }
       }
 
       default:
         throw new EvaluationError(`unknown opcode: ${op}`, pc - 1)
     }
-    if (WRITES_FRESH[op] === 1 && sp >= 0) uintFlags[sp] = 0
     // Tag fresh errors with their originating instruction index (for debug source mapping)
     if (sp >= 0 && isError(stack[sp]) && stack[sp]._instrIndex < 0) {
       stack[sp]._instrIndex = pc - 1

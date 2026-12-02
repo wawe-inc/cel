@@ -287,7 +287,7 @@ The VM is a **plain function** (not a class) containing a single `while (pc < le
 
 **Map keys.** A lookup tries the key, then its one other numeric spelling (an integral double as a BigInt, a BigInt as an exact double), so a lookup and a map literal's duplicate check take one step whatever the map's size.
 
-**uint flags.** In the uint-aware loop every instruction that leaves a value of its own (`WRITES_FRESH`) clears its slot's flag in the loop's tail, and `CALL` sets it for a `uint()` result; a program with a `uint()` call takes that loop. `type()` of a flagged value is `uint`.
+**uint flags.** In the uint-aware loop every instruction that leaves a value of its own clears its slot's flag as it breaks, and `CALL` sets it for a `uint()` result; a program with a `uint()` call takes that loop. `type()` of a flagged value is `uint`.
 
 **Cost.** `evaluate()` takes a `maxCost` (`Infinity` unless an environment sets one). The dispatch loop keeps a local `cost`: `ITER_NEXT` adds the length of the loop's body for each pass (its operand, the distance to the loop's exit, is that length), and the instructions that build or read a value whole add its size (`sizeOf`: the length of a string, list or bytes, the size of a map) — `ADD` its result, `CALL` its arguments and its result, `IN` and `EQ`/`NEQ` the container, `SIZE` a string, `ITER_INIT` the keys of a map. Code that does not loop runs once, so straight-line instructions are not counted and the loop header stays as it was. Exceeding the limit throws `EvaluationError` at once rather than as an error value, which `||` could otherwise absorb.
 
