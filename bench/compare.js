@@ -12,7 +12,7 @@
 //   - process.hrtime.bigint() for nanosecond-precision timing
 //   - 1,000,000 iterations per run for cel-vm (resolves ~9 ns deltas above noise)
 //   - 5 independent runs per case; report median ops/s and IQR
-//   - marcbachmann/cel-js at 100k iterations
+//   - marcbachmann/cel-js timed the same way
 
 import { compile, evaluate } from '../src/index.js'
 
@@ -22,7 +22,6 @@ import { compile, evaluate } from '../src/index.js'
 
 const RUNS = 5
 const CEL_VM_ITERS = 1_000_000
-const CEL_JS_ITERS = 100_000
 const WARMUP_ITERS = 1_000
 
 function runOnce(fn, iterations) {
@@ -128,7 +127,7 @@ if (celJsAvailable) {
       // Verify the expression works with cel-js
       const celJsEvaluate = celJsParse(expr)
       celJsEvaluate(jsVars)
-      const result = bench(name, () => celJsEvaluate(jsVars), CEL_JS_ITERS, 3)
+      const result = bench(name, () => celJsEvaluate(jsVars))
       const ratio = celVmResults[name].median / result.median
       ratios.push(ratio)
       console.log(`    → cel-vm is ${ratio.toFixed(1)}× faster`)
@@ -145,7 +144,7 @@ if (celJsAvailable) {
   }
 } else {
   console.log('\nmarcbachmann/cel-js not installed — skipping comparison.')
-  console.log('Install with: npm install cel-js')
+  console.log('Install it with: bun install')
 }
 
 // ---------------------------------------------------------------------------
