@@ -101,11 +101,14 @@ export function tokenize(src, maxTokens = Infinity) {
       case '\\': return '\\'
       case '"':  return '"'
       case "'":  return "'"
+      case '?':  return '?'
+      case '`':  return '`'
       case 'a':  return '\x07'
       case 'b':  return '\x08'
       case 'f':  return '\x0C'
       case 'v':  return '\x0B'
-      case 'x': {
+      case 'x':
+      case 'X': {
         // \xHH
         const h1 = src[pos]; const h2 = src[pos + 1]
         if (!isHex(h1) || !isHex(h2)) err('invalid \\x escape')
@@ -207,6 +210,8 @@ export function tokenize(src, maxTokens = Infinity) {
           case quote: parts.push(quote.charCodeAt(0)); break
           case '"':  parts.push(0x22); break
           case "'":  parts.push(0x27); break
+          case '?':  parts.push(0x3F); break
+          case '`':  parts.push(0x60); break
           case 'n':  parts.push(0x0A); break
           case 'r':  parts.push(0x0D); break
           case 't':  parts.push(0x09); break
@@ -214,7 +219,8 @@ export function tokenize(src, maxTokens = Infinity) {
           case 'b':  parts.push(0x08); break
           case 'f':  parts.push(0x0C); break
           case 'v':  parts.push(0x0B); break
-          case 'x': {
+          case 'x':
+          case 'X': {
             const h1 = src[pos]; const h2 = src[pos + 1]
             if (!isHex(h1) || !isHex(h2)) err('invalid \\x escape')
             pos += 2; col += 2
@@ -299,8 +305,8 @@ export function tokenize(src, maxTokens = Infinity) {
     }
 
     // rb"..." or br"..." — raw bytes (treat like raw string but yield Uint8Array)
-    if ((c === 'r' || c === 'R') && (src[pos+1] === 'b' || src[pos+1] === 'B') &&
-        (src[pos+2] === '"' || src[pos+2] === "'")) {
+    const c2 = (src[pos + 1] ?? '').toLowerCase()
+    if (((cl === 'r' && c2 === 'b') || (cl === 'b' && c2 === 'r')) && (src[pos+2] === '"' || src[pos+2] === "'")) {
       pos += 2; col += 2
       const quote = src[pos]; pos++; col++
       const triple = src[pos] === quote && src[pos+1] === quote

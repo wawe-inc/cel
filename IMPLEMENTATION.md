@@ -64,7 +64,7 @@ The lexer converts the source string to a flat array of tokens in a single pass.
 
 - All CEL literal forms: integers (decimal and `0x` hex), unsigned integers (`42u`), floats, booleans, null
 - String variants: single-quoted, double-quoted, triple-quoted (multiline), raw (`r"..."`), and byte literals (`b"..."`)
-- Full escape sequence decoding: `\n \r \t \\ \" \' \xHH \uHHHH \UHHHHHHHH` and octal `\NNN`
+- Full escape sequence decoding: `\n \r \t \\ \" \' \? \` \xHH \XHH \uHHHH \UHHHHHHHH` and octal `\NNN`; raw literals (`r'…'`, `rb'…'`, `br'…'`) keep their backslashes
 - All CEL operators including multi-character ones (`==`, `!=`, `<=`, `>=`, `&&`, `||`, `**`, `.?`)
 - Field names in backticks (`` `content-type` ``), a `QUOTED_IDENT` the parser takes only after `.` or `.?`
 - A `.` after digits begins a fraction only before a digit, so `1.size()` and `2.?b` select from an int

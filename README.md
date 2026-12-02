@@ -15,7 +15,7 @@ What the fork adds:
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
 - **The rest of CEL.** Optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), every `format` clause, base64, quoted field names, and cel-spec's precedence and string order.
-- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,238 of the 1,288 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
+- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,577 of the 1,726 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
 
@@ -157,7 +157,7 @@ Against cel-vm 1.0.6 on the same machine (37, 66, 61, 54, 62, 57, 53, 599, 877, 
 
 ## cel-spec conformance
 
-1,238 of 1,288 ported cel-spec conformance tests pass (96.1%), and all 325 marcbachmann/cel-js compatibility tests. The rest need protobuf messages, nanosecond timestamps or first-class type values (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
+1,577 of the 1,726 cel-spec conformance tests ported pass, and all 325 marcbachmann/cel-js compatibility tests. Of the 149 left, 113 need protobuf messages, 17 want an unknown method to fail at evaluation rather than at compile time, 8 qualified names, 5 nanosecond timestamps, 5 first-class type values, and one an unknown function at evaluation (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
 
 ### Divergences
 

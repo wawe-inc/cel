@@ -22,6 +22,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `s.reverse()`, `s.lastIndexOf(sub, offset)` and the negation of a duration.
 - cel-spec's two-variable comprehensions: `all`, `exists` and `existsOne` of an index and element or a key and value, `transformList` and `transformMap`.
 - `base64.encode` and `base64.decode`.
+- The escapes `\?`, `` \` `` and `\X` (an upper-case hex escape), and raw bytes written `br'…'` as well as `rb'…'`.
 - Field names in backticks, for a key no identifier can name: ``headers.`content-type` ``.
 - A plain object of the activation is a map to `[]`, `in`, `size()`, iteration and `==`, not only to field selection.
 - `decode()` checks every operand against what it refers to.
@@ -103,7 +104,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `filter` and `map` copied their result each pass, quadratic in time and in cost: a `map` over 2,000 elements exceeded a cost limit of 1,000,000. They append in place.
 - `int(timestamp)` before 1970 rounded toward zero; `(-9223372036854775807 - 1) % -1` was no overflow; `math.greatest` and `math.least` ordered NaN; `hasValue()` of no optional was `false`; `optional.ofNonZeroValue` kept a zero duration, the epoch and an empty object; `getMilliseconds(tz)` took any zone.
 - `has()` of a field of a scalar is `false` and `x.?f` of a scalar none, as in cel-go.
-- The ported cel-spec tests pass 1,238 of 1,288, where cel-vm passed 911 of 1,060; the strings extension's, the two-variable macros' and the encoders' are ported whole.
+- The ported cel-spec tests pass 1,577 of 1,726, where cel-vm passed 911 of 1,060; the parser's, the comparisons', the math and strings extensions', the two-variable macros', the optionals' and the encoders' are ported whole.
 
 ## [1.0.0] - 2026-04-09
 
