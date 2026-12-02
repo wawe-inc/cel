@@ -12,7 +12,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `env.check(src)` returns the type of an expression's result, such as `'bool'` or `'list<Order>'`.
 - `env.registerType(name, fields)` declares object types; `registerVariable` takes any CEL type string: `list<Order>`, `map<string, double>`, `optional<int>`.
 - `registerFunction` and `registerMethod` take a signature, `'clamp(double, double, double): double'` or `'Order.notional(double): double'`, with type parameters and overloads of one arity; a name may be qualified, as `fin.round2`.
-- `limits.maxCost` bounds one evaluation: a loop iteration costs 1, a string, list, bytes or map an operation builds or reads whole costs its size.
+- `limits.maxCost` bounds one evaluation: a loop's pass costs the instructions of its body, a string, list, bytes, map or object an operation builds or reads whole costs its size, and deep comparisons every element they compare; 1,000,000 is a few milliseconds of work.
 - The `library` option narrows the built-in functions, methods and macros expressions may call, by `include` or `exclude`.
 - Type identifiers are values: `type(x) == int`.
 - `map(x, pred, f)`, the three-argument map macro.
@@ -57,6 +57,14 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - A list or map literal holding an error was a value; it is the error. A map literal with a key twice is an error.
 - `int("")`, `int("0x10")` and `int(" 1")` were read; `int()` and `uint()` of a string out of range, and `uint(18446744073709551615.0)`, were not refused.
 - `math.round` rounded half up; it rounds half away from zero.
+- Map lookups and map literals with numeric keys scanned every key: a map literal of int keys took quadratic time, and `m[0.5]` read a whole map uncharged. A key of another numeric type is found in one step.
+- Indexing a string, comparing strings or bytes, and `size()` of a plain object were not charged for what they read.
+- `indexOf`, `lastIndexOf`, `contains`, `split` and `replace` could take time quadratic in a long pattern; a pattern of more than 32 characters is searched by KMP.
+- `duration()` backtracked cubically on long strings, and the time zone formatters it caches grew without bound; strings are 64 characters at most and the cache keeps 64 zones.
+- `[optional.of(1)]` unwrapped its element, as only `[?optional.of(1)]` should; `null.orValue(1)` gave `null`; the checker flattened optionals nested in optionals. Optionals nest as they are made now.
+- The uint flag of a stack slot survived what overwrote it, so `size([1u]) - size([1u, 2u])` reported a uint overflow; `uint()` results and `type()` of a uint are tracked now.
+- A `dyn` argument did not widen a type parameter bound before it, so `([1] + x)[1]` checked as `int` for an `x` of strings.
+- Hand-written bytecode could read the previous evaluation's values below its stack, or spin on a spent iterator without cost; decode verifies stack depths on every path, and every pass of a loop is charged.
 - 62 more cel-spec conformance tests pass, previously skipped.
 
 ## [1.0.0] - 2026-04-09

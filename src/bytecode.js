@@ -33,10 +33,78 @@ export const OP = {
   OPT_SELECT: 37, OPT_NONE: 38, OPT_OF: 39, OPT_OR_VALUE: 40, OPT_CHAIN: 41,
   LOGICAL_AND: 42, LOGICAL_OR: 43, OPT_INDEX: 44, OPT_HAS_VALUE: 45, OPT_OF_NON_ZERO: 46,
   ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
-  LOAD_VAR_OR_TYPE: 50,
+  LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
+
+// What each opcode pops and pushes; BUILD_LIST, BUILD_MAP and CALL pop as their operand says, and the
+// jumps' targets are reached at the depth their branch leaves (see verifyStack).
+const POPS = new Int8Array(MAX_OP + 1);
+const PUSHES = new Int8Array(MAX_OP + 1);
+for (const [ops, pops, pushes] of [
+  [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE], 0, 1],
+  [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE, OP.RETURN], 1, 0],
+  [[OP.JUMP], 0, 0],
+  [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT,
+    OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT], 1, 1],
+  [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
+    OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
+    OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT], 2, 1],
+  [[OP.ITER_NEXT], 1, 1],
+]) {
+  for (const op of ops) { POPS[op] = pops; PUSHES[op] = pushes; }
+}
+
+/**
+ * Walk every path of a program and check that the stack never runs below the depth an evaluation starts at,
+ * that two paths meet at one depth, and that every path ends in RETURN. A program that passes reads no slot
+ * it did not write, so nothing of an earlier evaluation. Returns the deepest the stack goes.
+ */
+function verifyStack(opcodes, operands) {
+  const n = opcodes.length;
+  const depthAt = new Int32Array(n).fill(-1);
+  const work = [];
+  let deepest = 0;
+  const reach = (i, depth) => {
+    if (i >= n) throw new BytecodeError('CEL bytecode runs past its end without RETURN');
+    if (depthAt[i] === -1) { depthAt[i] = depth; work.push(i); }
+    else if (depthAt[i] !== depth) throw new BytecodeError(`Stack depths ${depthAt[i]} and ${depth} meet at instruction ${i}`);
+  };
+  if (n === 0) throw new BytecodeError('CEL bytecode has no instructions');
+  reach(0, 0);
+  while (work.length > 0) {
+    const i = work.pop();
+    const op = opcodes[i];
+    const operand = operands[i];
+    const depth = depthAt[i];
+    let pops = POPS[op];
+    let pushes = PUSHES[op];
+    if (op === OP.BUILD_LIST) { pops = operand; pushes = 1; }
+    else if (op === OP.BUILD_MAP) { pops = operand * 2; pushes = 1; }
+    else if (op === OP.CALL) { pops = operand & 0xFFFF; pushes = 1; }
+    if (depth < pops) throw new BytecodeError(`Stack underflow at instruction ${i}`);
+    const after = depth - pops + pushes;
+    if (after > deepest) deepest = after;
+    switch (op) {
+      case OP.RETURN:
+        break;
+      case OP.JUMP:
+        reach(i + 1 + operand, after);
+        break;
+      case OP.ITER_NEXT:
+        // exhausted, it leaves the iterator and jumps; otherwise it pushes the next element over it
+        reach(i + 1 + operand, depth);
+        reach(i + 1, depth + 1);
+        if (depth + 1 > deepest) deepest = depth + 1;
+        break;
+      default:
+        if (SIGNED_OPERAND[op]) reach(i + 1 + operand, after);
+        reach(i + 1, after);
+    }
+  }
+  return deepest;
+}
 
 // ---------------------------------------------------------------------------
 // Builtin function IDs
@@ -339,7 +407,7 @@ export function encode(program) {
  * Every operand is checked against what it refers to, so a program that decodes cannot read past its pools or jump out of itself.
  *
  * @param {Uint8Array} bytes
- * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null }}
+ * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, maxStack: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null }}
  */
 export function decode(bytes) {
   try {
@@ -473,18 +541,25 @@ function decodeChecked(bytes) {
       case OP.LOAD_LOCAL: case OP.STORE_LOCAL:
         if (operand + 1 > localCount) localCount = operand + 1;
         break;
+      case OP.CALL:
+        if ((operand >>> 16) === BUILTIN.TO_UINT) hasUintConsts = true;
+        break;
       default:
         if (SIGNED_OPERAND[op]) {
           const target = i + 1 + operand;
           if (target < 0 || target > instrCount) throw new BytecodeError(`Jump out of the program at instruction ${i}`);
-          if (target <= i) backJumps.push([i, target]);
+          if (target <= i) {
+            if (op !== OP.JUMP) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
+            backJumps.push([i, target]);
+          }
         }
     }
   }
-  // the only loop the compiler makes goes back to an ITER_NEXT, which each pass advances: no other can loop for ever
+  // the only loop the compiler makes jumps back to an ITER_NEXT, which charges each pass: no other can loop
   for (const [i, target] of backJumps) {
     if (opcodes[target] !== OP.ITER_NEXT) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
   }
+  const maxStack = verifyStack(opcodes, instrOperands);
 
   // --- Debug info ---
   let debugInfo = null;
@@ -498,7 +573,7 @@ function decodeChecked(bytes) {
     }
   }
 
-  return { consts, constUintFlags, hasUintConsts, varTable, localCount, opcodes, operands: instrOperands, debugInfo };
+  return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo };
 }
 
 // ---------------------------------------------------------------------------

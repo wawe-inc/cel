@@ -11,7 +11,7 @@ It is a fork of [cel-vm](https://github.com/marvec/cel-vm) by Martin Večeřa, w
 What the fork adds:
 
 - **Type checking.** Declare variables, object types and functions with CEL types; every expression compiled in an `Environment` is checked against them, and `env.check()` gives the type of its result. A misspelt field, `double * int` or a method on the wrong receiver is refused before anything runs, wherever it hides in the expression.
-- **A cost limit.** `limits.maxCost` bounds one evaluation, so nested loops and values doubled in a loop stop within milliseconds.
+- **A cost limit.** `limits.maxCost` bounds one evaluation: a loop's pass costs its body's instructions and a value built or read whole its size, so nested loops, doubled values and deep comparisons stop within milliseconds.
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
 - **Fixes.** Nested comprehensions read the right variables, type names are values (`type(x) == int`), unbound variables are errors, and 62 more cel-spec conformance tests pass.
@@ -28,7 +28,7 @@ npm install @wawe-inc/cel
 import { Environment } from '@wawe-inc/cel'
 
 const env = new Environment({
-  limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 100_000 },
+  limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 },
   library: { exclude: ['matches', 'dyn'] },
 })
   .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double' })
@@ -162,7 +162,7 @@ Against cel-vm 1.0.6 on the same machine, evaluation is level within a few perce
 | Area | @wawe-inc/cel | cel-spec | Reason |
 |------|--------|----------|--------|
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
-| **uint at runtime** | `uint` and `int` are both `BigInt`; `type(1u)` is `int` | Distinct | The checker tells them apart; evaluation does not |
+| **uint at runtime** | `uint` and `int` are both `BigInt`; a uint literal or `uint()` result is tracked as one, a uint from the activation is not | Distinct | The checker tells them apart; arithmetic on a uint variable is checked against int64's range |
 | **Regex** | JS `RegExp` | RE2 | No native RE2 in JS; backtracking is not bounded, so leave `matches` out for untrusted expressions |
 | **Timestamps** | Millisecond precision | Nanosecond | Native `Date` |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |

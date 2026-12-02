@@ -152,9 +152,9 @@ export function isNumeric(t) {
   return t.kind === 'int' || t.kind === 'uint' || t.kind === 'double'
 }
 
-/** Whether null may stand for a value of `t`. */
+/** Whether null may stand for a value of `t`: an object's or dyn's, not an optional's, which null is no value of. */
 export function isNullable(t) {
-  return t.kind === 'null_type' || t.kind === 'object' || t.kind === 'optional' || t.kind === 'dyn'
+  return t.kind === 'null_type' || t.kind === 'object' || t.kind === 'dyn'
 }
 
 /** Every object type `t` refers to, however deep. */
@@ -237,9 +237,10 @@ export function widen(a, b) {
   }
 }
 
+// a dyn argument may hold anything where a parameter stands, whatever it was bound to before
 function bindDyn(t, bindings) {
   switch (t.kind) {
-    case 'param':    if (!bindings.has(t.name)) bindings.set(t.name, DYN); break
+    case 'param':    bindings.set(t.name, DYN); break
     case 'list':     bindDyn(t.elem, bindings); break
     case 'map':      bindDyn(t.key, bindings); bindDyn(t.value, bindings); break
     case 'optional': bindDyn(t.of, bindings); break

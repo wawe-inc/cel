@@ -467,7 +467,8 @@ export function compile(ast, options = {}) {
 
       case 'OptElement': {
         compileNode(node.expr)
-        // Result stays as optional on stack; BUILD_LIST filters optional.none()
+        // marks the optional as an element to unwrap, which BUILD_LIST drops where it is none
+        emit(OP.OPT_ELEMENT)
         break
       }
 

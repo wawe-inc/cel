@@ -78,7 +78,66 @@ function charge(n) {
   if ((spent += n) > budget) throw costExceeded(budgetMax, -1)
 }
 
+// A value as an error message may name it: a scalar as itself, anything else by its type, which no object of
+// the activation can make throw (one without a prototype has no toString)
+function show(v) {
+  const t = typeof v
+  if (t === 'string') return v.length > 64 ? v.slice(0, 64) + '…' : v
+  if (t === 'bigint' || t === 'number' || t === 'boolean' || v === null) return String(v)
+  return celTypeName(v)
+}
+
 const MISSING = Symbol('missing')
+
+// An element of a list literal written `?x`: an instance of a class no data can construct, so only such an
+// element is unwrapped (or dropped, for none), and an optional the list merely holds stays one.
+class OptElem {
+  constructor(value) { this.value = value }
+}
+
+// Searches for a pattern longer than this go by KMP, in time linear in what they read: native searches may take
+// time of the text's length times the pattern's.
+const LONG_PATTERN = 32
+
+function kmpSearch(s, p, from, last) {
+  const next = new Int32Array(p.length)
+  for (let i = 1, k = 0; i < p.length; i++) {
+    while (k > 0 && p.charCodeAt(i) !== p.charCodeAt(k)) k = next[k - 1]
+    if (p.charCodeAt(i) === p.charCodeAt(k)) k++
+    next[i] = k
+  }
+  let found = -1
+  for (let i = from, k = 0; i < s.length; i++) {
+    while (k > 0 && s.charCodeAt(i) !== p.charCodeAt(k)) k = next[k - 1]
+    if (s.charCodeAt(i) === p.charCodeAt(k)) k++
+    if (k === p.length) {
+      found = i - p.length + 1
+      if (!last) return found
+      k = next[k - 1]
+    }
+  }
+  return found
+}
+
+function findFirst(s, p, from = 0) {
+  return p.length <= LONG_PATTERN ? s.indexOf(p, from) : kmpSearch(s, p, from, false)
+}
+
+function findLast(s, p) {
+  return p.length <= LONG_PATTERN ? s.lastIndexOf(p) : kmpSearch(s, p, 0, true)
+}
+
+function splitBy(s, sep) {
+  if (sep.length <= LONG_PATTERN) return s.split(sep)
+  const parts = []
+  let from = 0
+  for (let i = findFirst(s, sep); i !== -1; i = findFirst(s, sep, from)) {
+    parts.push(s.slice(from, i))
+    from = i + sep.length
+  }
+  parts.push(s.slice(from))
+  return parts
+}
 const NONE = Object.freeze({ __celOptional: true, value: undefined })
 
 function structGet(o, key) {
@@ -91,11 +150,18 @@ function structKeys(o) {
   return Object.keys(o).filter(k => o[k] !== undefined)
 }
 
-// a key of another numeric type equal to one of the map's is found by a scan, as CEL's equality is
+// a key of another numeric type equal to one of the map's is found, as CEL's equality has them equal: an int or
+// a uint key is a BigInt, a double one a number, so each has one other spelling to try
 function mapGet(m, key) {
   if (m.has(key)) return m.get(key)
-  if (typeof key === 'number' || typeof key === 'bigint') {
-    for (const [k, v] of m) if (celEq(k, key) === true) return v
+  if (typeof key === 'number') {
+    if (Number.isInteger(key)) {
+      const k = BigInt(key)
+      if (m.has(k)) return m.get(k)
+    }
+  } else if (typeof key === 'bigint') {
+    const k = Number(key)
+    if (BigInt(k) === key && m.has(k)) return m.get(k)
   }
   return MISSING
 }
@@ -272,6 +338,7 @@ function celEq(a, b) {
   if (isBool(a) && isBool(b)) return a === b
   if (isBytes(a) && isBytes(b)) {
     if (a.length !== b.length) return false
+    charge(a.length)
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
     return true
   }
@@ -411,7 +478,7 @@ function celReplace(s, old, rep, limit) {
       if (i < s.length) at.push(i)
     }
   } else {
-    for (let i = s.indexOf(old); i !== -1 && at.length < limit; i = s.indexOf(old, i + old.length)) at.push(i)
+    for (let i = findFirst(s, old); i !== -1 && at.length < limit; i = findFirst(s, old, i + old.length)) at.push(i)
   }
   if (at.length === 0) return s
   charge(Math.max(0, s.length + at.length * (rep.length - old.length)))
@@ -489,7 +556,7 @@ function celIndex(obj, idx) {
   }
   if (isMap(obj) || isStruct(obj)) {
     const v = isMap(obj) ? mapGet(obj, idx) : structGet(obj, idx)
-    return v === MISSING ? celError(`no such key: '${idx}'`) : v
+    return v === MISSING ? celError(`no such key: '${show(idx)}'`) : v
   }
   if (isStr(obj)) {
     const i = listIndex(idx)
@@ -561,20 +628,20 @@ function callCustom(id, argc, stack, sp, functionTable) {
 // is the VM's, from a malformed program, and is reported as an EvaluationError
 const hostErrors = new WeakSet()
 
-// A list literal of an error is that error, and optional elements unwrap (none drops out)
+// A list literal of an error is that error, and its `?x` elements unwrap (none drops out)
 function buildList(list) {
   let hasOpt = false
   for (let i = 0; i < list.length; i++) {
     const el = list[i]
     if (el !== null && typeof el === 'object') {
       if (el.__celError === true) return el
-      if (el.__celOptional === true) hasOpt = true
+      if (el instanceof OptElem) hasOpt = true
     }
   }
   if (!hasOpt) return list
   const filtered = []
   for (const el of list) {
-    if (isOpt(el)) {
+    if (el instanceof OptElem) {
       if (el.value !== undefined) filtered.push(el.value)
     } else {
       filtered.push(el)
@@ -602,7 +669,7 @@ function callBuiltin(id, argc, stack, sp) {
       // argc=2: stack[sp-1]=receiver, stack[sp]=substr
       const sub = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(sub)) return celError('contains() requires strings')
-      return recv.includes(sub)
+      return findFirst(recv, sub) !== -1
     }
     case BUILTIN.STRING_STARTS_WITH: {
       const sub = stack[sp]; const recv = stack[sp - 1]
@@ -649,12 +716,12 @@ function callBuiltin(id, argc, stack, sp) {
           utf16Offset = i
           cpCount++
         }
-        const utf16Pos = recv.indexOf(sub, utf16Offset)
+        const utf16Pos = findFirst(recv, sub, utf16Offset)
         return utf16OffsetToCodePoint(recv, utf16Pos)
       }
       const sub = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(sub)) return celError('indexOf() requires strings')
-      return utf16OffsetToCodePoint(recv, recv.indexOf(sub))
+      return utf16OffsetToCodePoint(recv, findFirst(recv, sub))
     }
     case BUILTIN.STRING_SPLIT: {
       if (argc === 3) {
@@ -663,9 +730,9 @@ function callBuiltin(id, argc, stack, sp) {
         const lim = Number(limit)
         if (lim === 0) return []
         if (lim === 1) return [recv]
-        if (lim === -1) return recv.split(sep)
+        if (lim === -1) return splitBy(recv, sep)
         // CEL: limit means at most lim splits, so result has at most lim+1 elements
-        const parts = recv.split(sep)
+        const parts = splitBy(recv, sep)
         if (parts.length <= lim + 1) return parts
         const head = parts.slice(0, lim)
         const tail = parts.slice(lim).join(sep)
@@ -673,7 +740,7 @@ function callBuiltin(id, argc, stack, sp) {
       }
       const sep = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(sep)) return celError('split() requires strings')
-      return recv.split(sep)
+      return splitBy(recv, sep)
     }
     case BUILTIN.STRING_LOWER_ASCII: {
       const recv = stack[sp]
@@ -724,7 +791,7 @@ function callBuiltin(id, argc, stack, sp) {
     case BUILTIN.STRING_LAST_INDEX_OF: {
       const sub = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(sub)) return celError('lastIndexOf() requires strings')
-      return utf16OffsetToCodePoint(recv, recv.lastIndexOf(sub))
+      return utf16OffsetToCodePoint(recv, findLast(recv, sub))
     }
     case BUILTIN.STRINGS_QUOTE: {
       const v = stack[sp]
@@ -876,6 +943,7 @@ function callBuiltin(id, argc, stack, sp) {
         return { __celTimestamp: true, ms }
       }
       if (!isStr(v)) return celError('timestamp() requires string')
+      if (v.length > 64) return celError('timestamp() cannot parse a string that long')
       const d = new Date(v)
       if (isNaN(d.getTime())) return celError(`timestamp() cannot parse: '${v}'`)
       const tsMs = d.getTime()
@@ -886,11 +954,13 @@ function callBuiltin(id, argc, stack, sp) {
       const v = stack[sp]
       if (isDuration(v)) return v
       if (!isStr(v)) return celError('duration() requires string')
+      // no duration in range needs more; a longer string would only feed the pattern's backtracking
+      if (v.length > 64) return celError('duration() cannot parse a string that long')
       try {
         const ms = parseDuration(v)
         if (ms < MIN_DUR_MS || ms > MAX_DUR_MS) return celError('duration overflow')
         return { __celDuration: true, ms }
-      } catch { return celError(`duration() cannot parse: '${v}'`) }
+      } catch { return celError(`duration() cannot parse: '${show(v)}'`) }
     }
     case BUILTIN.GET_FULL_YEAR: {
       if (argc === 2) {
@@ -1206,6 +1276,8 @@ function getTimezoneComponents(ms, tz) {
       hour: '2-digit', minute: '2-digit', second: '2-digit',
       hourCycle: 'h23',
     })
+    // spellings of zones are many (case varies): the cache keeps the latest
+    if (_tzFmtCache.size >= 64) _tzFmtCache.delete(_tzFmtCache.keys().next().value)
     _tzFmtCache.set(tz, fmt)
   }
 
@@ -1300,6 +1372,16 @@ let _lastHw = -1
 // ---------------------------------------------------------------------------
 
 const NO_LOCALS = []
+
+// Instructions that leave a value of their own at the top of the stack, whose uint flag is then 0: the flag of
+// what the slot held before would otherwise stay with it. CALL sets its own (a uint() result is a uint).
+const WRITES_FRESH = new Uint8Array(64)
+for (const op of [
+  OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.NOT, OP.XOR,
+  OP.BUILD_LIST, OP.BUILD_MAP, OP.INDEX, OP.IN, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_NEXT,
+  OP.OPT_NONE, OP.OPT_OF, OP.OPT_OR_VALUE, OP.OPT_SELECT, OP.OPT_INDEX, OP.OPT_OF_NON_ZERO, OP.OPT_HAS_VALUE,
+  OP.LOGICAL_AND, OP.LOGICAL_OR, OP.POW, OP.OPT_ELEMENT,
+]) WRITES_FRESH[op] = 1
 
 /**
  * Evaluate encoded bytecode against an activation object.
@@ -1441,8 +1523,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
   // record on every touch).
   let maxSp = -1
 
-  // a loop iteration costs 1, and a value an instruction makes or reads whole costs its size (see sizeOf);
-  // code that does not loop runs once, so it needs no count
+  // a loop's pass costs the instructions of its body, and a value an instruction makes or reads whole costs its
+  // size (see sizeOf); code that does not loop runs once, so it needs no count
   let cost = 0
 
   while (pc < len) {
@@ -1647,6 +1729,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           stack[sp] = celEq(a, b)
           cost += spent; budget = Infinity
         } else {
+          if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celEq(a, b)
         }
         break
@@ -1659,6 +1742,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           r = celEq(a, b)
           cost += spent; budget = Infinity
         } else {
+          if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           r = celEq(a, b)
         }
         stack[sp] = isError(r) ? r : !r
@@ -1666,21 +1750,25 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
       case OP.LT: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(a, b)
         break
       }
       case OP.LE: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(a, b)
         break
       }
       case OP.GT: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(b, a)
         break
       }
       case OP.GE: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(b, a)
         break
       }
@@ -1720,7 +1808,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           const k = stack[base + i * 2]; const v = stack[base + i * 2 + 1]
           if (isError(k)) error = k
           else if (isError(v)) error = v
-          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${k}'`)
+          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${show(k)}'`)
           else map.set(k, v)
         }
         sp = base
@@ -1733,6 +1821,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
           const i = Number(idx)
           stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
         } else {
+          if (typeof obj === 'string' && (cost += obj.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
         }
         break
@@ -1765,6 +1854,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         let result
         if (builtinId >= 128) {
           result = callCustom(builtinId, argc, stack, sp, customFunctionTable)
+        } else if (builtinId === BUILTIN.TYPE_OF && uintFlags[sp] === 1 && isInt(stack[sp])) {
+          result = 'uint'
         } else {
           budget = maxCost - cost; spent = 0; budgetMax = maxCost
           result = callBuiltin(builtinId, argc, stack, sp)
@@ -1773,12 +1864,14 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         if ((cost += sizeOf(result)) > maxCost) throw costExceeded(maxCost, pc - 1)
         sp -= argc - 1
         stack[sp] = result
+        uintFlags[sp] = builtinId === BUILTIN.TO_UINT && isInt(result) ? 1 : 0
         break
       }
 
       case OP.SIZE: {
-        if (typeof stack[sp] === 'string' && (cost += stack[sp].length) > maxCost) throw costExceeded(maxCost, pc - 1)
-        stack[sp] = celSize(stack[sp])
+        const v = stack[sp]
+        if ((typeof v === 'string' || isStruct(v)) && (cost += sizeOf(v)) > maxCost) throw costExceeded(maxCost, pc - 1)
+        stack[sp] = celSize(v)
         break
       }
 
@@ -1799,10 +1892,11 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.ITER_NEXT: {
         const offset = operand
         const iter = stack[sp]
+        // a pass costs the instructions of the loop's body, which its exit jumps over
+        if ((cost += 1 + offset) > maxCost) throw costExceeded(maxCost, pc - 1)
         if (iter.idx >= iter.items.length) {
           pc += offset
         } else {
-          if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[++sp] = iter.items[iter.idx++]
         }
         break
@@ -1828,14 +1922,19 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         const opt = stack[sp]
         if (isOpt(opt)) {
           stack[sp] = opt.value === undefined ? def : opt.value
-        } else {
-          // Not an optional — just return as-is (already a concrete value)
-          stack[sp] = opt
+        } else if (!isError(opt)) {
+          stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
         }
         break
       }
       case OP.OPT_SELECT: {
         stack[sp] = celOptSelect(stack[sp], consts[operand])
+        break
+      }
+      case OP.OPT_ELEMENT: {
+        const v = stack[sp]
+        if (isOpt(v)) stack[sp] = new OptElem(v.value)
+        else if (!isError(v)) stack[sp] = celError(`an optional element requires optional, got ${celTypeName(v)}`)
         break
       }
       case OP.OPT_CHAIN: {
@@ -1901,6 +2000,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       default:
         throw new EvaluationError(`unknown opcode: ${op}`, pc - 1)
     }
+    if (WRITES_FRESH[op] === 1 && sp >= 0) uintFlags[sp] = 0
     // Tag fresh errors with their originating instruction index (for debug source mapping)
     if (sp >= 0 && isError(stack[sp]) && stack[sp]._instrIndex < 0) {
       stack[sp]._instrIndex = pc - 1
@@ -1930,8 +2030,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
   let pc = 0
   let maxSp = -1
 
-  // a loop iteration costs 1, and a value an instruction makes or reads whole costs its size (see sizeOf);
-  // code that does not loop runs once, so it needs no count
+  // a loop's pass costs the instructions of its body, and a value an instruction makes or reads whole costs its
+  // size (see sizeOf); code that does not loop runs once, so it needs no count
   let cost = 0
 
   while (pc < len) {
@@ -2084,6 +2184,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           stack[sp] = celEq(a, b)
           cost += spent; budget = Infinity
         } else {
+          if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celEq(a, b)
         }
         break
@@ -2096,6 +2197,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           r = celEq(a, b)
           cost += spent; budget = Infinity
         } else {
+          if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           r = celEq(a, b)
         }
         stack[sp] = isError(r) ? r : !r
@@ -2103,21 +2205,25 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
       case OP.LT: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(a, b)
         break
       }
       case OP.LE: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(a, b)
         break
       }
       case OP.GT: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(b, a)
         break
       }
       case OP.GE: {
         const b = stack[sp--]; const a = stack[sp]
+        if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(b, a)
         break
       }
@@ -2156,7 +2262,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           const k = stack[base + i * 2]; const v = stack[base + i * 2 + 1]
           if (isError(k)) error = k
           else if (isError(v)) error = v
-          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${k}'`)
+          else if (mapGet(map, k) !== MISSING) error = celError(`repeated key: '${show(k)}'`)
           else map.set(k, v)
         }
         sp = base
@@ -2169,6 +2275,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
           const i = Number(idx)
           stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
         } else {
+          if (typeof obj === 'string' && (cost += obj.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
         }
         break
@@ -2213,8 +2320,9 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       case OP.SIZE: {
-        if (typeof stack[sp] === 'string' && (cost += stack[sp].length) > maxCost) throw costExceeded(maxCost, pc - 1)
-        stack[sp] = celSize(stack[sp])
+        const v = stack[sp]
+        if ((typeof v === 'string' || isStruct(v)) && (cost += sizeOf(v)) > maxCost) throw costExceeded(maxCost, pc - 1)
+        stack[sp] = celSize(v)
         break
       }
 
@@ -2234,10 +2342,11 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       case OP.ITER_NEXT: {
         const offset = operand
         const iter = stack[sp]
+        // a pass costs the instructions of the loop's body, which its exit jumps over
+        if ((cost += 1 + offset) > maxCost) throw costExceeded(maxCost, pc - 1)
         if (iter.idx >= iter.items.length) {
           pc += offset
         } else {
-          if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[++sp] = iter.items[iter.idx++]
         }
         break
@@ -2263,13 +2372,19 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         const opt = stack[sp]
         if (isOpt(opt)) {
           stack[sp] = opt.value === undefined ? def : opt.value
-        } else {
-          stack[sp] = opt
+        } else if (!isError(opt)) {
+          stack[sp] = celError(`orValue() requires optional, got ${celTypeName(opt)}`)
         }
         break
       }
       case OP.OPT_SELECT: {
         stack[sp] = celOptSelect(stack[sp], consts[operand])
+        break
+      }
+      case OP.OPT_ELEMENT: {
+        const v = stack[sp]
+        if (isOpt(v)) stack[sp] = new OptElem(v.value)
+        else if (!isError(v)) stack[sp] = celError(`an optional element requires optional, got ${celTypeName(v)}`)
         break
       }
       case OP.OPT_CHAIN: {

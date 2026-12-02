@@ -330,9 +330,9 @@ export function check(ast, config = null) {
       case 'OptSelect': {
         if (DANGEROUS_FIELDS.has(node.field)) fail(node, `field name '${node.field}' is not allowed`)
         const object = walk(node.object, scope)
+        // an optional receiver chains: its value is selected from, and a field that is itself optional nests
         const target = object.type.kind === 'optional' ? object.type.of : object.type
-        const field = fieldType(node, target, node.field)
-        return { node: { ...node, object: object.node }, type: field.kind === 'optional' ? field : optional(field) }
+        return { node: { ...node, object: object.node }, type: optional(fieldType(node, target, node.field)) }
       }
 
       case 'Index':
@@ -343,7 +343,7 @@ export function check(ast, config = null) {
         const target = opt && object.type.kind === 'optional' ? object.type.of : object.type
         const r = resolve(null, LIBRARY.operators.get('_[_]'), [target, index.type])
         let type = r ? r.type : mistyped(node, `cannot index ${format(target)} by ${format(index.type)}`)
-        if (opt && type.kind !== 'optional') type = optional(type)
+        if (opt) type = optional(type)
         return { node: { ...node, object: object.node, index: index.node }, type }
       }
 
@@ -413,10 +413,8 @@ export function check(ast, config = null) {
         if (!fields.has(field)) return mistyped(node, `no field '${field}' on ${type.name}`)
         return fields.get(field)
       }
-      case 'optional': {
-        const inner = fieldType(node, type.of, field)
-        return inner.kind === 'optional' ? inner : optional(inner)
-      }
+      case 'optional':
+        return optional(fieldType(node, type.of, field))
       default:
         return mistyped(node, `cannot select field '${field}' from ${format(type)}`)
     }

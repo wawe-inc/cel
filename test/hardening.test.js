@@ -121,9 +121,35 @@ describe('bytecode written by hand', () => {
   const prog = (instrs, consts = [], varTable = []) => encode({ consts, varTable, instrs, debugInfo: null })
   const ret = { op: OP.RETURN, operands: [] }
 
-  it('a malformed program fails as an EvaluationError', () => {
-    assert.throws(() => env.evaluate(prog([{ op: OP.ITER_NEXT, operands: [0] }, ret])), /malformed program/)
-    assert.throws(() => env.evaluate(prog([{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ITER_NEXT, operands: [0] }, ret], [{ tag: 5, value: 'x' }])), /malformed program/)
+  it('a program that runs its stack below where it starts does not decode', () => {
+    assert.throws(() => env.evaluate(prog([{ op: OP.ITER_NEXT, operands: [0] }, ret])), (e) => e instanceof BytecodeError && /underflow/.test(e.message))
+    // it would read what the evaluation before it left below its stack
+    const leak = prog([{ op: OP.STORE_LOCAL, operands: [0] }, { op: OP.LOAD_VAR, operands: [0] }, { op: OP.LOAD_LOCAL, operands: [0] }, ret], [], ['x'])
+    assert.throws(() => env.evaluate(leak, { x: 1n }), /underflow/)
+  })
+
+  it('paths that meet at different depths, or run off the end, do not decode', () => {
+    const one = { op: OP.PUSH_CONST, operands: [0] }
+    const consts = [{ tag: 1, value: true }]
+    assert.throws(() => evaluate(prog([one, { op: OP.JUMP_IF_FALSE, operands: [1] }, one, ret], consts), {}), /meet/)
+    assert.throws(() => evaluate(prog([one], consts), {}), /without RETURN/)
+  })
+
+  it('a malformed program that decodes fails as an EvaluationError', () => {
+    // ITER_NEXT over a string: the depths agree, the kind of value does not
+    const bc = prog([{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ITER_NEXT, operands: [1] }, ret, ret], [{ tag: 5, value: 'x' }])
+    assert.throws(() => env.evaluate(bc), /malformed program/)
+  })
+
+  it('a loop whose iterator is spent still costs each pass', () => {
+    const spin = prog([
+      { op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] },
+      { op: OP.ITER_NEXT, operands: [2] }, { op: OP.POP, operands: [] }, { op: OP.JUMP, operands: [-3] },
+      { op: OP.JUMP, operands: [-4] },
+    ])
+    assert.throws(() => env.evaluate(spin, {}), /cost limit exceeded/)
+    const self = prog([{ op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.ITER_NEXT, operands: [-1] }, ret])
+    assert.throws(() => evaluate(self, {}), /Jump back to no loop/)
   })
 
   it('a custom call without a function table is an error', () => {
@@ -192,5 +218,89 @@ describe('conversions', () => {
     assert.equal(run('math.round(-2.5)'), -3)
     assert.equal(run('math.round(2.5)'), 3)
     assert.equal(run('math.round(-1.4)'), -1)
+  })
+})
+
+describe('reads that grew with their input, uncharged', () => {
+  const big = new Environment({ limits: { maxCost: 1_000_000 } })
+  const many = Array.from({ length: 16_384 }, (_, i) => i)
+
+  it('a map literal of int keys is built in linear time', () => {
+    const literal = `{${Array.from({ length: 20_000 }, (_, i) => `${i}: 0`).join(', ')}}`
+    const start = performance.now()
+    assert.equal(run(`size(${literal})`), 20_000n)
+    assert.ok(performance.now() - start < 1_000)
+  })
+
+  it('a lookup by a key of another numeric type takes one step', () => {
+    const m = new Map(Array.from({ length: 100_000 }, (_, i) => [BigInt(i), 0n]))
+    const start = performance.now()
+    for (let i = 0; i < 1_000; i++) assert.throws(() => run('m[0.5]', { m }), /no such key/)
+    assert.equal(run('m[7.0]', { m }), 0n)
+    assert.ok(performance.now() - start < 1_000)
+  })
+
+  it('indexing a string, comparing strings or bytes, and size() of an object are charged', () => {
+    const s = 'a'.repeat(1_000_000)
+    for (const src of ['l.all(i, s[0] == "a")', 'l.all(i, s == t)', 'l.all(i, s < t)', 'l.all(i, size(o) > 0)']) {
+      assert.throws(() => big.run(src, { l: many, s, t: s, o: Object.fromEntries(many.map((i) => [`k${i}`, i])) }), /cost limit exceeded/, src)
+    }
+  })
+
+  it('a search for a long pattern is linear', () => {
+    const start = performance.now()
+    const s = 'a'.repeat(600_000)
+    const p = 'a'.repeat(299_999) + 'b'
+    assert.equal(run('s.lastIndexOf(p)', { s, p }), -1n)
+    assert.equal(run('s.indexOf(p)', { s, p }), -1n)
+    assert.equal(run('s.contains(p)', { s, p }), false)
+    assert.deepEqual(run('(s + p + s).split(p).size()', { s, p }), 2n)
+    assert.ok(performance.now() - start < 1_000)
+  })
+
+  it('duration() and timestamp() refuse strings no value needs', () => {
+    assert.throws(() => run(`duration("${'1'.repeat(2_000)}")`), /that long/)
+    assert.throws(() => run(`timestamp("${'1'.repeat(2_000)}")`), /that long/)
+    assert.equal(run('duration("1h30m") == duration("90m")'), true)
+  })
+})
+
+describe('optionals nest as they are made', () => {
+  it('only an element marked ? is unwrapped', () => {
+    assert.deepEqual(run('[?optional.none(), ?optional.of(2)]'), [2n])
+    assert.equal(run('size([optional.none()])'), 1n)
+    assert.equal(run('[optional.of(1)][0].value()'), 1n)
+    assert.throws(() => run('[?1]'), /optional element requires optional/)
+  })
+
+  it('an optional field holding an optional is one in another', () => {
+    assert.equal(new Environment().check('{"a": optional.of(1)}.?a'), 'optional<optional<int>>')
+    assert.equal(run('{"a": optional.of(1)}.?a.value().value()'), 1n)
+  })
+
+  it('null is no optional', () => {
+    assert.throws(() => new Environment().check('null.orValue(1)'), CheckError)
+    assert.throws(() => run('null.orValue(1)'), /orValue\(\) requires optional/)
+  })
+})
+
+describe('uint flags', () => {
+  it('do not outlive what overwrote them', () => {
+    assert.equal(run('size([1u]) - size([1u, 2u])'), -1n)
+    assert.equal(run('-int(5u)'), -5n)
+  })
+
+  it('follow uint() and type()', () => {
+    assert.throws(() => run('uint(1) - uint(2)'), /unsigned integer overflow/)
+    assert.equal(run('type(1u) == uint'), true)
+    assert.equal(run('type(uint(1)) == uint'), true)
+  })
+})
+
+describe('a dyn argument widens a type parameter', () => {
+  it('bound before it', () => {
+    const typed = new Environment().registerVariable('x', 'dyn')
+    assert.equal(typed.check('([1] + x)[1]'), 'dyn')
+    assert.equal(typed.run('([1] + x)[1]', { x: ['a'] }), 'a')
   })
 })

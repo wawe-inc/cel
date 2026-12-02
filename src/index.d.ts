@@ -52,8 +52,9 @@ export interface ParserLimits {
 /** Limits of parsing and of evaluation. */
 export interface Limits extends ParserLimits {
   /**
-   * The most one evaluation may cost: a loop iteration costs 1, and a string, list, bytes or map that an
-   * operation builds or reads whole costs its length. Exceeding it throws EvaluationError. Unlimited when left out.
+   * The most one evaluation may cost: a loop's pass costs the instructions of its body, and a string, list, bytes or
+   * map that an operation builds or reads whole costs its length. 1,000,000 is a few milliseconds of work. Exceeding
+   * it throws EvaluationError. Unlimited when left out.
    */
   maxCost?: number;
 }

@@ -76,8 +76,8 @@ export class Environment {
    * @param {number} [options.limits.maxListElements]   — max list literal elements
    * @param {number} [options.limits.maxMapEntries]     — max map literal entries
    * @param {number} [options.limits.maxCallArguments]  — max function call arguments
-   * @param {number} [options.limits.maxCost]           — max cost of one evaluation: an instruction is 1, and a
-   *   string, list or bytes value an instruction makes adds its length; exceeding it throws EvaluationError
+   * @param {number} [options.limits.maxCost]           — max cost of one evaluation: a loop's pass costs its body's
+   *   instructions, and a value an instruction builds or reads whole its size; exceeding it throws EvaluationError
    * @param {object} [options.library] — the part of the standard library expressions may call
    * @param {string[]} [options.library.include] — only these functions, methods and macros
    * @param {string[]} [options.library.exclude] — all but these

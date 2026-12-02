@@ -15,7 +15,7 @@ function exceeds(env, src, activation = { orders, s: 'x' }) {
 }
 
 describe('maxCost', () => {
-  const env = limited(100_000)
+  const env = limited(1_000_000)
 
   it('stops nested loops before they run away', () => {
     let nested = 'true'
@@ -48,8 +48,17 @@ describe('maxCost', () => {
     assert.equal(env.run('orders.all(a, orders.exists(b, b.id == a.id))', { orders, s: '' }), true)
   })
 
+  it('charges a pass the instructions of its loop\'s body', () => {
+    const big = `{${Array.from({ length: 300 }, (_, i) => `${i}: 0`).join(', ')}}`
+    let src = `orders.all(i, size(${big}) == 300)`
+    for (let i = 0; i < 3; i++) src = `orders.all(o${i}, ${src})`
+    exceeds(limited(1_000_000), src)
+    assert.equal(limited(1_000_000).run(`size(${big})`, { orders, s: '' }), 300n)
+  })
+
   it('counts each evaluation on its own', () => {
-    const tight = limited(150)
+    // one costs about 1,600: two would pass the limit together
+    const tight = limited(3_000)
     for (let i = 0; i < 5; i++) assert.equal(tight.run('orders.exists(o, o.qty > 98.0)', { orders, s: '' }), true)
   })
 

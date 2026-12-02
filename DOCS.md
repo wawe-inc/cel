@@ -101,7 +101,7 @@ const env = new Environment({
     maxListElements: 100,     // max elements in a list literal (default: no limit)
     maxMapEntries: 100,       // max entries in a map literal (default: no limit)
     maxCallArguments: 8,      // max function call arguments (default: no limit)
-    maxCost: 100_000,         // max cost of one evaluation (default: no limit)
+    maxCost: 1_000_000,       // max cost of one evaluation, a few milliseconds of work (default: no limit)
   },
   library: { exclude: ['matches'] },  // or { include: [...] }
 })
@@ -269,7 +269,7 @@ const result = evaluate(bytecode, { x: 1n }, config.functionTable)
 ```js
 import { Environment } from '@wawe-inc/cel'
 
-const env = new Environment({ limits: { maxAstNodes: 500, maxCost: 100_000 }, library: { exclude: ['matches'] } })
+const env = new Environment({ limits: { maxAstNodes: 500, maxCost: 1_000_000 }, library: { exclude: ['matches'] } })
   .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double' })
   .registerVariable('orders', 'list<Order>')
   .registerVariable('start', 'double')
@@ -326,12 +326,12 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A loop iteration costs 1, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
 new Environment({
-  limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 100_000 },
+  limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 },
   library: { exclude: ['matches', 'dyn'] },
 })
 ```
@@ -340,7 +340,7 @@ The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bo
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
-**Bytecode** is checked as it decodes: every operand against what it refers to, and every jump back must return to a loop's head. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Bytecode from a source you do not trust should still be evaluated with a cost limit.
+**Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head (only `JUMP` may go back). A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
 
 ---
 
@@ -403,8 +403,8 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `timestamp(s)` | Parse an ISO 8601 string to a timestamp |
-| `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`) |
+| `timestamp(s)` | Parse an ISO 8601 string to a timestamp (64 characters at most) |
+| `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`; 64 characters at most) |
 | `size(x)` | Returns length of string (code points), bytes, list, or map |
 
 ### Optional Types
@@ -418,6 +418,9 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 | `.value()` | Returns the value; an error for `optional.none()` |
 | `.orValue(default)` | Returns the value if present, otherwise `default` |
 | `.or(other)` | Returns the optional if it has a value, otherwise `other` |
+| `[?x, …]` | A list element of an optional: its value where it has one, nothing where it is none |
+
+`hasValue`, `value`, `orValue` and `or` take an optional; `null` is none. `[optional.of(1)]` is a list holding an optional; only an element marked `?` is unwrapped.
 
 ---
 
