@@ -14,7 +14,7 @@ What the fork adds:
 - **A cost limit.** `limits.maxCost` bounds one evaluation: a loop's pass costs its body's instructions and a value built or read whole its size, so nested loops, doubled values and deep comparisons stop within milliseconds.
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
-- **The rest of CEL.** Optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), every `format` clause, base64, quoted field names, and cel-spec's precedence and string order.
+- **The rest of CEL.** Optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order.
 - **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,577 of the 1,726 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
@@ -126,11 +126,12 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 - **Operators:** `+ - * / % **`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
 - **Functions:** `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
 - **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
+- **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
 - **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`captured.all(k, v, v >= 0.0)`)
 - **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
 - **Field names:** an identifier, or any name in backticks: ``headers.`content-type` ``
 - **Timestamps and durations:** arithmetic, comparisons, `getFullYear`, `getMonth`, `getDayOfMonth`, `getDate`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, with time zones
-- **Math:** `math.greatest`, `math.least`, `math.max`, `math.min`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.bit*`
+- **Math:** `math.greatest`, `math.least`, `math.max`, `math.min`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.sqrt`, `math.bit*`
 
 See [DOCS.md](DOCS.md#built-in-functions) for every signature.
 

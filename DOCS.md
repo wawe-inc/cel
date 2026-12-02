@@ -340,7 +340,7 @@ new Environment({
 })
 ```
 
-The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
@@ -493,10 +493,32 @@ A field whose name is no identifier is quoted in backticks: ``headers.`content-t
 | `e.transformList(i, v, expr)` / `e.transformList(i, v, pred, expr)` | A list of `expr` for each index and element, or key and value, that satisfies `pred` |
 | `e.transformMap(k, v, expr)` / `e.transformMap(k, v, pred, expr)` | A map from each key (a list's index) to `expr`, for those that satisfy `pred` |
 | `has(obj.field)` | Returns `true` if the field exists (no error on missing) |
+| `list.sortBy(x, key)` | The list sorted by `key` of each element, a comparable value; equal keys keep their order |
 | `opt.optMap(x, expr)` / `opt.optFlatMap(x, expr)` | See [Optional Types](#optional-types) |
 | `cel.bind(x, val, body)` | Binds `x` to `val` and evaluates `body` |
 
 A macro of one variable over a map iterates its keys; one of two takes each key with its value, as `captured.all(k, v, v >= 0.0)`. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
+
+---
+
+## List and Set Functions
+
+cel-go's lists and sets extensions.
+
+| Function | Description |
+|----------|-------------|
+| `list.sort()` | The list in ascending order; its elements must be of one comparable kind (int, uint, double, bool, string, bytes, timestamp, duration), a NaN last |
+| `list.sortBy(x, key)` | See [Macros](#macros) |
+| `list.slice(start, end)` | The elements from `start` up to `end`; `0 <= start <= end <= size` |
+| `list.reverse()` | The elements in reverse order |
+| `list.distinct()` | The elements without those equal to one before them: `[1, 1.0, 1u, 2].distinct()` is `[1, 2]` |
+| `list.flatten()` / `list.flatten(depth)` | The elements of nested lists in place of the lists, one level deep or `depth` levels |
+| `lists.range(n)` | `[0, 1, …, n - 1]`, for an `n` of 1,000,000 at most |
+| `sets.contains(a, b)` | Whether every element of `b` equals one of `a` |
+| `sets.equivalent(a, b)` | Whether each contains the other |
+| `sets.intersects(a, b)` | Whether an element of `b` equals one of `a` |
+
+A sort is charged for its comparisons, a set function for every pair it may compare, and `lists.range` and `flatten` for every element they make, before they run.
 
 ---
 
@@ -573,6 +595,7 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 |----------|-------------|
 | `math.abs(x)` | Absolute value (int/uint/double). Note: `math.abs(-2^63)` returns an overflow error |
 | `math.sign(x)` | Returns -1, 0, or 1 (same type as input) |
+| `math.sqrt(x)` | Square root as a double (int/uint/double); `NaN` of a negative number |
 
 ### Testing
 

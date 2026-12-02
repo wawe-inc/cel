@@ -87,6 +87,13 @@ const FUNCTIONS = [
   'string.indexOf(string): int', 'string.indexOf(string, int): int',
   'string.lastIndexOf(string): int', 'string.lastIndexOf(string, int): int',
   'string.reverse(): string',
+
+  // cel-go's lists extension; sortBy is a macro over the internal @sortByKeys
+  'list<A>.reverse(): list<A>', 'list<A>.slice(int, int): list<A>', 'list<A>.sort(): list<A>',
+  'list<A>.distinct(): list<A>', 'list<A>.flatten(): list<dyn>', 'list<A>.flatten(int): list<dyn>',
+  'lists.range(int): list<int>',
+  'sets.contains(list<A>, list<A>): bool', 'sets.equivalent(list<A>, list<A>): bool',
+  'sets.intersects(list<A>, list<A>): bool',
   'string.split(string): list<string>', 'string.split(string, int): list<string>',
   'string.lowerAscii(): string', 'string.upperAscii(): string',
   'string.toLowerCase(): string', 'string.toUpperCase(): string',
@@ -110,6 +117,7 @@ const FUNCTIONS = [
   'math.ceil(double): double', 'math.floor(double): double',
   'math.round(double): double', 'math.trunc(double): double',
   'math.isNaN(double): bool', 'math.isInf(double): bool', 'math.isFinite(double): bool',
+  ...each(NUMERIC, t => `math.sqrt(${t}): double`),
   'math.bitAnd(int, int): int', 'math.bitAnd(uint, uint): uint',
   'math.bitOr(int, int): int', 'math.bitOr(uint, uint): uint',
   'math.bitXor(int, int): int', 'math.bitXor(uint, uint): uint',
@@ -137,7 +145,7 @@ export const VARIADIC_NUMERIC = new Set(['math.greatest', 'math.least'])
 /** Macros, by the name an expression calls them by. */
 export const MACROS = new Set([
   'has', 'all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap',
-  'optMap', 'optFlatMap', 'cel.bind',
+  'sortBy', 'optMap', 'optFlatMap', 'cel.bind',
 ])
 
 function group(signatures, operator = false) {

@@ -1122,8 +1122,65 @@ function callBuiltin(id, argc, stack, sp) {
     }
     case BUILTIN.STRING_REVERSE: {
       const recv = stack[sp]
-      if (!isStr(recv)) return celError('reverse() requires string')
+      if (isList(recv)) return [...recv].reverse()
+      if (!isStr(recv)) return celError('reverse() requires a string or a list')
       return [...recv].reverse().join('')
+    }
+    case BUILTIN.MATH_SQRT: {
+      const v = stack[sp]
+      if (isInt(v)) return Math.sqrt(Number(v))
+      return isNum(v) ? Math.sqrt(v) : celError('math.sqrt() requires a number')
+    }
+    case BUILTIN.LIST_SLICE: {
+      const end = stack[sp]; const start = stack[sp - 1]; const recv = stack[sp - 2]
+      if (!isList(recv) || !isInt(start) || !isInt(end)) return celError('slice() requires a list and two ints')
+      if (start < 0n || end < 0n) return celError(`cannot slice(${start}, ${end}), negative indexes not supported`)
+      if (start > end) return celError(`cannot slice(${start}, ${end}), start index must be less than or equal to end index`)
+      if (end > BigInt(recv.length)) return celError(`cannot slice(${start}, ${end}), list is length ${recv.length}`)
+      return recv.slice(Number(start), Number(end))
+    }
+    case BUILTIN.LIST_SORT: {
+      const recv = stack[sp]
+      if (!isList(recv)) return celError('sort() requires a list')
+      return sortOrder(recv) ?? [...recv].sort(compareSortable)
+    }
+    case BUILTIN.SORT_BY_KEYS: {
+      const keys = stack[sp]; const list = stack[sp - 1]
+      if (!isList(list) || !isList(keys) || list.length !== keys.length) return celError('malformed program: sortBy keys')
+      const refused = sortOrder(keys)
+      if (refused !== null) return refused
+      const order = keys.map((_, i) => i).sort((i, j) => compareSortable(keys[i], keys[j]))
+      return order.map(i => list[i])
+    }
+    case BUILTIN.LIST_DISTINCT: {
+      const recv = stack[sp]
+      return isList(recv) ? distinct(recv) : celError('distinct() requires a list')
+    }
+    case BUILTIN.LIST_FLATTEN: {
+      const recv = stack[sp - argc + 1]
+      const depth = argc === 2 ? stack[sp] : 1n
+      if (!isList(recv) || !isInt(depth)) return celError('flatten() requires a list and an int')
+      if (depth < 0n) return celError('level must be non-negative')
+      return flatten(recv, depth > 1_000_000n ? 1_000_000 : Number(depth), [])
+    }
+    case BUILTIN.LISTS_RANGE: {
+      const n = stack[sp]
+      if (!isInt(n)) return celError('lists.range() requires an int')
+      if (n < 0n) return celError(`lists.range: size must be non-negative, got ${n}`)
+      if (n > 1_000_000n) return celError(`lists.range: size ${n} exceeds maximum allowed (1000000)`)
+      // a BigInt made costs as much as two values read
+      charge(2 * Number(n))
+      return Array.from({ length: Number(n) }, (_, i) => BigInt(i))
+    }
+    case BUILTIN.SETS_CONTAINS:
+    case BUILTIN.SETS_EQUIVALENT:
+    case BUILTIN.SETS_INTERSECTS: {
+      const b = stack[sp]; const a = stack[sp - 1]
+      if (!isList(a) || !isList(b)) return celError('sets functions require lists')
+      if (id === BUILTIN.SETS_CONTAINS) return containsAll(a, b)
+      if (id === BUILTIN.SETS_EQUIVALENT) return containsAll(a, b) && containsAll(b, a)
+      charge(a.length * b.length)
+      return b.some(e => a.some(x => celEq(x, e) === true))
     }
     case BUILTIN.BASE64_ENCODE: {
       const v = stack[sp]
@@ -1809,6 +1866,93 @@ function inCharged(val, container, left, max) {
   const r = celIn(val, container)
   budget = Infinity
   return r
+}
+
+// The lists and sets extensions, as cel-go has them. Each charges its work before it does it: a sort its
+// comparisons, a set function every pair it may compare, a range or a flattening every element it makes.
+
+// sort() and sortBy() order values of one comparable kind; a NaN goes last, as in cel-go
+function sortKind(v) {
+  switch (typeof v) {
+    case 'bigint': return 'int'
+    case 'number': return 'double'
+    case 'boolean': return 'bool'
+    case 'string': return 'string'
+  }
+  if (isBytes(v)) return 'bytes'
+  if (isTimestamp(v)) return 'timestamp'
+  if (isDuration(v)) return 'duration'
+  return null
+}
+
+function compareSortable(a, b) {
+  switch (typeof a) {
+    case 'string': return compareStrings(a, b)
+    case 'bigint': return a < b ? -1 : a > b ? 1 : 0
+    case 'boolean': return (a ? 1 : 0) - (b ? 1 : 0)
+    case 'number':
+      if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) - Number.isNaN(b)
+      return a < b ? -1 : a > b ? 1 : 0
+  }
+  if (isBytes(a)) {
+    for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] - b[i]
+    return a.length - b.length
+  }
+  return a.ms - b.ms
+}
+
+function sortOrder(items) {
+  if (items.length === 0) return null
+  const kind = sortKind(items[0])
+  for (const v of items) {
+    const k = sortKind(v)
+    if (k === null || kind === null) return celError('list elements must be comparable')
+    if (k !== kind) return celError('list elements must have the same type')
+  }
+  charge(items.length * Math.ceil(Math.log2(items.length + 1)))
+  return null
+}
+
+// distinct() finds a scalar among those kept by a Set of its kind, under a key equal values share (1, 1u and
+// 1.0 alike), and compares any other value with those of its kind kept so far
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER)
+
+function distinct(list) {
+  charge(list.length)
+  const scalars = new Set(); const strings = new Set(); const instants = new Set(); const spans = new Set()
+  const others = []
+  const out = []
+  for (const v of list) {
+    let set = scalars; let key = v
+    if (typeof v === 'string') set = strings
+    else if (typeof v === 'bigint') key = v >= -SAFE && v <= SAFE ? Number(v) : v
+    else if (typeof v === 'number') key = Number.isNaN(v) ? undefined : Number.isSafeInteger(v) || !Number.isInteger(v) ? v + 0 : BigInt(v)
+    else if (isTimestamp(v)) { set = instants; key = v.ms }
+    else if (isDuration(v)) { set = spans; key = v.ms }
+    else if (typeof v !== 'boolean' && v !== null) key = undefined
+    if (key !== undefined) {
+      if (!set.has(key)) { set.add(key); out.push(v) }
+    } else {
+      charge(others.length)
+      if (!others.some(o => celEq(o, v) === true)) { others.push(v); out.push(v) }
+    }
+  }
+  return out
+}
+
+function flatten(list, depth, out) {
+  for (const v of list) {
+    charge(1)
+    if (depth > 0 && isList(v)) flatten(v, depth - 1, out)
+    else out.push(v)
+  }
+  return out
+}
+
+// whether every element of b equals one of a
+function containsAll(a, b) {
+  charge(a.length * b.length)
+  return b.every(e => a.some(x => celEq(x, e) === true))
 }
 
 // A map literal's entries from the stack: an error among them is the literal, a {?k: v} of none is left out

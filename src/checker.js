@@ -206,6 +206,9 @@ const COMPREHENSION_ARITY = {
 }
 const OPTIONAL_MACROS = new Set(['optMap', 'optFlatMap'])
 
+// the kinds of value sort() and sortBy() order
+const SORTABLE = new Set(['int', 'uint', 'double', 'bool', 'string', 'bytes', 'timestamp', 'duration', 'dyn'])
+
 // ---------------------------------------------------------------------------
 // Checker
 // ---------------------------------------------------------------------------
@@ -557,6 +560,11 @@ export function check(ast, config = null) {
       return walkOptMap(node, scope)
     }
 
+    if (method === 'sortBy') {
+      requireAvailable(node, method)
+      return walkSortBy(node, scope)
+    }
+
     // a qualified function: math.abs(x), strings.quote(s), optional.of(v) or a custom fin.clamp(...)
     const qualified = qualifiedName(receiver)
     if (qualified !== null && !isValue(scope, rootName(receiver))) {
@@ -615,6 +623,28 @@ export function check(ast, config = null) {
     const init = walk(initNode, scope)
     const body = walk(bodyNode, bind(scope, new Map([[nameNode.name, init.type]])))
     return { node: expandBind(nameNode.name, init.node, body.node, node), type: body.type }
+  }
+
+  // l.sortBy(x, key): the list bound once, its keys made by map, and the two sorted together by @sortByKeys
+  function walkSortBy(node, scope) {
+    const { receiver, args } = node
+    if (args.length !== 2) fail(node, `macro 'sortBy' takes 2 arguments, got ${args.length}`)
+    if (args[0].type !== 'Ident') fail(args[0], `the first argument of macro 'sortBy' must be the name of a variable`)
+    const name = args[0].name
+    if (RESERVED.has(name)) fail(args[0], `'${name}' is a reserved word and cannot be used as an identifier`)
+    const range = walk(receiver, scope)
+    let elem
+    switch (range.type.kind) {
+      case 'list': elem = range.type.elem; break
+      case 'dyn':  elem = DYN; break
+      default:     elem = mistyped(receiver, `sortBy takes a list, got ${format(range.type)}`)
+    }
+    const key = walk(args[1], bind(scope, new Map([[name, elem]])))
+    if (!SORTABLE.has(key.type.kind)) mistyped(args[1], `a key of sortBy must be comparable, got ${format(key.type)}`)
+    const list = Ident('@sortBy')
+    const keys = expandMap(list, name, null, key.node, node)
+    const sorted = { type: 'Call', name: '@sortByKeys', args: [list, keys] }
+    return { node: expandBind('@sortBy', range.node, sorted, node), type: range.type.kind === 'list' ? range.type : DYN }
   }
 
   function walkOptMap(node, scope) {

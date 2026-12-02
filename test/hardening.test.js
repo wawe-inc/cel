@@ -666,6 +666,38 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     for (const s of ['Y', 'a$b=', 'YR==', 'YQ===']) assert.throws(() => run(`base64.decode("${s}")`), /cannot read/, s)
   })
 
+  it('the lists and sets extensions and math.sqrt, as cel-go has them', () => {
+    assert.deepEqual(run('[3, 1, 2].sort()'), [1n, 2n, 3n])
+    assert.deepEqual(run('["b", "a", "é"].sort()'), ['a', 'b', 'é'])
+    assert.throws(() => run('[1, 2.0].sort()'), /same type/)
+    assert.throws(() => run('[[1]].sort()'), /comparable/)
+    assert.deepEqual(run('[3, 1, 2].sortBy(x, -x)'), [3n, 2n, 1n])
+    assert.deepEqual(run('[1, 1.0, 1u, 2].distinct()'), [1n, 2n])
+    assert.deepEqual(run('[1, [2, [3, 4]]].flatten()'), [1n, 2n, [3n, 4n]])
+    assert.throws(() => run('[1].flatten(-1)'), /non-negative/)
+    assert.deepEqual(run('[1, 2, 3, 4].slice(1, 3)'), [2n, 3n])
+    assert.throws(() => run('[1, 2, 3].slice(0, 4)'), /list is length 3/)
+    assert.deepEqual(run('[1, 2].reverse()'), [2n, 1n])
+    assert.deepEqual(run('lists.range(3)'), [0n, 1n, 2n])
+    assert.throws(() => run('lists.range(1000001)'), /exceeds maximum/)
+    assert.equal(run('sets.contains([1, 2.0, 3u], [1.0, 2u, 3])'), true)
+    assert.equal(run('sets.equivalent([1], [1u, 1.0])'), true)
+    assert.equal(run('sets.intersects([[1], [2, 3]], [[1, 2], [2, 3.0]])'), true)
+    assert.equal(run('math.sqrt(81)'), 9)
+    assert.ok(Number.isNaN(run('math.sqrt(-15)')))
+    const env = new Environment().registerType('Order', { qty: 'double', at: 'timestamp' }).registerVariable('orders', 'list<Order>')
+    assert.equal(env.check('orders.sortBy(o, o.at).map(o, o.qty)'), 'list<double>')
+    assert.throws(() => env.check('orders.sortBy(o, o)'), /must be comparable/)
+  })
+
+  it('a sort, a range, a set product or a distinct is charged before it runs', () => {
+    const big = Array.from({ length: 200_000 }, (_, i) => i / 7)
+    costs('l.sort().size() > 0', { l: big })
+    costs('sets.intersects(l, l)', { l: big.slice(0, 5_000) })
+    costs('lists.range(1000000).size() > 0')
+    costs('l.distinct().size() > 0', { l: big })
+  })
+
   it('a variable or a constant is named by an identifier', () => {
     assert.throws(() => new Environment().registerVariable('a.b', 'int'), /cannot name a variable/)
     assert.throws(() => new Environment().registerConstant('a-b', 'int', 1n), /cannot name a constant/)

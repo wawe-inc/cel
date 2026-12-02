@@ -22,6 +22,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `s.reverse()`, `s.lastIndexOf(sub, offset)` and the negation of a duration.
 - cel-spec's two-variable comprehensions: `all`, `exists` and `existsOne` of an index and element or a key and value, `transformList` and `transformMap`.
 - `base64.encode` and `base64.decode`.
+- cel-go's lists and sets extensions: `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`; and `math.sqrt`.
 - The escapes `\?`, `` \` `` and `\X` (an upper-case hex escape), and raw bytes written `br'…'` as well as `rb'…'`.
 - Field names in backticks, for a key no identifier can name: ``headers.`content-type` ``.
 - A plain object of the activation is a map to `[]`, `in`, `size()`, iteration and `==`, not only to field selection.
