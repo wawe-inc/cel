@@ -28,6 +28,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - **Breaking:** an unbound variable is an evaluation error instead of `undefined`.
 - **Breaking:** bytecode format version 2; version 1 bytecode does not decode and must be compiled again.
 - **Breaking:** only own properties of an object of the activation are read; `toString`, `constructor` or a list's `length` are no fields.
+- **Breaking:** Node 20 or later; CI runs the tests on Node 20, 22, 24 and 26 and on Bun.
 - `has()` of a field of what is no map or object is an error instead of `false`.
 - The compile caches keep the last 1024 expressions instead of every one.
 - An expression nested deeper than the call stack throws `ParseError` instead of `RangeError`.

@@ -1,0 +1,21 @@
+name: security
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    permissions:
+      contents: read
+      issues: write
+    uses: wawe-inc/.github/.github/workflows/security.yml@v1

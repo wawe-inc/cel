@@ -1,0 +1,41 @@
+name: release
+
+# publishes to npm through trusted publishing: npmjs.com must list this repository and workflow
+# as a trusted publisher of @wawe-inc/cel, and no token is stored
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: the tag is the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+      # trusted publishing takes npm 11.5.1 or later
+      - name: npm version
+        run: |
+          npm --version
+          npx --yes semver@7.7.2 --range '>=11.5.1' "$(npm --version)"
+      - run: npm publish --provenance --access public

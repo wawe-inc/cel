@@ -1,0 +1,33 @@
+name: Bug
+description: an expression checked or evaluated other than the docs or cel-spec say
+labels: [bug]
+body:
+  - type: textarea
+    id: expression
+    attributes:
+      label: What you ran
+      description: The environment's declarations, the expression and the activation, as JavaScript. They are the whole reproduction.
+      render: js
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What it did
+      description: The type, the value or the error you got.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: With the line of DOCS.md or of cel-spec it follows from, where there is one.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version of @wawe-inc/cel, and the runtime (Node, Bun or a browser) with its version.
+    validations:
+      required: true

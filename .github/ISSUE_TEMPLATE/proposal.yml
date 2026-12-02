@@ -1,0 +1,21 @@
+name: Proposal
+description: a function, a check or a change to how expressions are checked or run
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What is needed
+      description: What an expression or a host cannot do today, or does wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: What cel-spec says
+      description: The part of cel-spec or of cel-go it follows, or why it diverges.
+  - type: textarea
+    id: safety
+    attributes:
+      label: Cost and safety
+      description: What it lets an expression do that it could not, and how maxCost and the library subset bound it.
