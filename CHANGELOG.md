@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [2.0.1] - 2026-12-02
 
+The first version on npm, published with provenance; 2.0.0 was withdrawn from it.
+
 ### Fixed
 
 - `require('@wawe-inc/cel')` works where Node can require an ES module (20.19, 22.12 and later): the package exports its entry as `default`, not only `import`.
