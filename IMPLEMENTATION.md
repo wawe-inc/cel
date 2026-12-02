@@ -6,7 +6,7 @@
 
 The fundamental problem with tree-walking is that it re-traverses the parsed AST on every evaluation. In use-cases like policy engines, rule engines, or analytics pipelines, the same expression is evaluated thousands or millions of times against different inputs. A tree-walker pays the full traversal cost every time. CEL-VM pays it once — at compile time — and subsequent evaluations run a tight dispatch loop over a flat array of instructions.
 
-The target is **5–25× faster repeated evaluation** compared to tree-walking implementations, with zero runtime dependencies. On top of it, the fork checks expressions statically against typed declarations and bounds what one evaluation may cost, so expressions written by someone else can be accepted, refused or stopped before they do harm.
+cel-vm set out to be 5–25× faster than tree-walking implementations. Against marcbachmann/cel-js 8, a tree-walker that binds each node's evaluation as it parses, it is faster on arithmetic and comparisons and slower on literals, field access and comprehensions (see the README's Benchmarks). What the fork adds is that it checks expressions statically against typed declarations and bounds what one evaluation may cost, so expressions written by someone else can be accepted, refused or stopped before they do harm. It has no runtime dependencies.
 
 ---
 
