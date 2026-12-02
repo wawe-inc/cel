@@ -1,12 +1,12 @@
-# CEL-VM: Implementation
+# @wawe-inc/cel: Implementation
 
 ## Motivation
 
-CEL-VM implements the [Common Expression Language](https://github.com/google/cel-spec) (CEL) using a **bytecode virtual machine** rather than the conventional tree-walking interpreter.
+@wawe-inc/cel, a fork of [cel-vm](https://github.com/marvec/cel-vm), implements the [Common Expression Language](https://github.com/google/cel-spec) (CEL) using a **bytecode virtual machine** rather than the conventional tree-walking interpreter.
 
 The fundamental problem with tree-walking is that it re-traverses the parsed AST on every evaluation. In use-cases like policy engines, rule engines, or analytics pipelines, the same expression is evaluated thousands or millions of times against different inputs. A tree-walker pays the full traversal cost every time. CEL-VM pays it once — at compile time — and subsequent evaluations run a tight dispatch loop over a flat array of instructions.
 
-The target is **5–25× faster repeated evaluation** compared to tree-walking implementations, with zero runtime dependencies.
+The target is **5–25× faster repeated evaluation** compared to tree-walking implementations, with zero runtime dependencies. On top of it, the fork checks expressions statically against typed declarations and bounds what one evaluation may cost, so expressions written by someone else can be accepted, refused or stopped before they do harm.
 
 ---
 
@@ -27,7 +27,7 @@ Source String
      │  AST
      ▼
  ┌─────────┐
- │ Checker │   macro expansion, security validation
+ │ Checker │   macro expansion, name resolution, type inference
  └─────────┘
      │  checked AST
      ▼
@@ -98,11 +98,21 @@ Reserved words (`if`, `else`, `for`, `var`, `package`, `as`, `import`) are rejec
 
 ---
 
+### Types and the library (`src/types.js`, `src/library.js`)
+
+A type is a frozen plain object with a `kind`: the primitives (`int`, `uint`, `double`, `bool`, `string`, `bytes`, `null_type`, `timestamp`, `duration`, `type`, `dyn`) and the composites `list` (`elem`), `map` (`key`, `value`), `optional` (`of`), `object` (`name`, a type registered on the environment) and `param` (`name`, a type parameter of a signature). `parseType` reads the strings users write (`list<Order>`, `map<string, double>`); `parseSignature` reads `[receiver.]name(params): result`, where what stands before the last dot is a receiver only if it parses as a type.
+
+`isAssignable(to, from, bindings)` is the one relation the checker needs. `dyn` fits anything either way; `null_type` fits an object, an optional or `dyn`; composites compare part by part; a type parameter binds on first use, and a later argument that does not fit its binding widens it where the binding fits the argument, so `(A, A)` takes `null_type, Order` as `Order`. `substitute` replaces bound parameters in a result, unbound ones by `dyn`. `join` gives the element type of a list or map literal: the common type, or `dyn`.
+
+`library.js` declares every overload the VM implements as a signature string: operators under internal names (`_+_`, `_[_]`, `@in`, `_?_:_`), functions, methods and qualified functions (`math.abs`) under the names expressions call them by. Cross-type numeric comparisons and `in` are listed explicitly; arithmetic is not, so `double * int` has no overload. `math.greatest` and `math.least` take any number of arguments and are special-cased. `LIBRARY_NAMES` lists what an environment's `library` option may include or exclude.
+
+---
+
 ### Checker (`src/checker.js`)
 
-The checker walks the AST and performs two jobs: security validation and macro expansion.
+The checker walks the AST once, and for every node returns the rewritten node and its type. It does four jobs.
 
-**Security validation** blocks access to JavaScript prototype-chain properties (`__proto__`, `constructor`, `prototype`) to prevent prototype pollution.
+**Security validation** blocks the field names `__proto__`, `constructor` and `prototype`, and reserved words as identifiers.
 
 **Macro expansion** desugars high-level CEL constructs into `Comprehension` nodes that the compiler knows how to emit:
 
@@ -111,10 +121,18 @@ The checker walks the AST and performs two jobs: security validation and macro e
 | `list.exists(x, pred)` | comprehension that short-circuits on first `true` |
 | `list.all(x, pred)` | comprehension that short-circuits on first `false` |
 | `list.filter(x, pred)` | comprehension that builds a filtered list |
-| `list.map(x, f)` | comprehension that builds a transformed list |
+| `list.map(x, f)`, `list.map(x, pred, f)` | comprehension that builds a transformed list, of the elements `pred` holds for |
 | `list.exists_one(x, pred)` | comprehension that counts truthy predicates |
-| `cel.bind(x, val, body)` | binds a name to a value, evaluates body |
+| `cel.bind(x, val, body)` | comprehension over an empty list whose accumulator is `x`, initialised to `val`, with `body` as its result (as cel-go does) |
 | `has(obj.field)` | field-existence check (no error on missing) |
+
+A macro's accumulator is named `@result`, which no identifier can spell, so no expression reads it. The parts of a macro are type-checked before the expansion is built from them: the predicate with the loop variable bound to the element type of the range (the key type of a map), the result typed from the macro (`list<T>` for `map`, `bool` for `all`).
+
+**Name resolution.** `math.abs(x)`, `strings.quote(s)`, `optional.of(v)` and a custom `fin.clamp(...)` parse as method calls on an identifier; when that identifier is not a bound value and the qualified name is a function, the checker rewrites the node to a call of the qualified name. A type name (`int`, `list`…) not bound as a variable becomes a `TypeLit`, compiled to the string `type()` gives a value of that type. In permissive mode (no declared variables) the checker cannot know whether such a name is a variable of the activation, so it marks the identifier `orType` and the compiler emits `LOAD_VAR_OR_TYPE`, which reads the variable where it is bound and the type name otherwise. A call that resolves to a custom overload carries its `overloadId`.
+
+**Type inference.** Literals have their types; a variable has its declared type (`dyn` in permissive mode); a loop variable has the element type of its range; a field of an object type has its declared type, and a field it has not is a `CheckError`. Operators, calls and methods are resolved against overloads with `isAssignable`: custom overloads first, then the library's. Where several built-in overloads take the arguments (arguments of `dyn`), their results are joined; where several custom ones of different ids do, the call is ambiguous and refused.
+
+Without an environment (the standalone `compile()`), the checker still expands macros and resolves names, but a type error yields `dyn` instead of throwing, so ill-typed expressions are left to evaluation as before. With an environment, it throws `CheckError` with the line and column of the node.
 
 After the checker, the AST contains no macro nodes — only primitives the compiler can handle directly.
 
@@ -146,7 +164,7 @@ The compiler converts the checked AST to a program structure:
 
 The compiler internally uses `{op, operands}` objects for ergonomic emit/patch, but `decode()` produces parallel typed arrays. CALL's two operands (builtinId u16 + argc u8) are bit-packed into a single Int32: `(builtinId << 16) | argc`.
 
-**Tagless const pool.** The wire format still carries a type-tag byte per constant, but `decode()` drops the `{tag, value}` wrapper and produces a raw values array. The only piece of runtime type information the VM needs is *is this a uint64?* — that bit is lifted into a parallel `Uint8Array`. `PUSH_CONST` becomes two indexed reads (`stack[++sp] = consts[operand]; uintFlags[sp] = constUintFlags[operand]`) with no property access, no tag compare, no branch. Field-name reads (`SELECT`, `HAS_FIELD`, `OPT_SELECT`) and the const-init arm of `ACCUM_PUSH` read directly from the tagless array. The binary format is unchanged.
+**Tagless const pool.** The wire format still carries a type-tag byte per constant, but `decode()` drops the `{tag, value}` wrapper and produces a raw values array. The only piece of runtime type information the VM needs is *is this a uint64?* — that bit is lifted into a parallel `Uint8Array`. `PUSH_CONST` becomes two indexed reads (`stack[++sp] = consts[operand]; uintFlags[sp] = constUintFlags[operand]`) with no property access, no tag compare, no branch. Field-name reads (`SELECT`, `HAS_FIELD`, `OPT_SELECT`) read directly from the tagless array. The binary format is unchanged.
 
 **Variable pre-resolution.** Before compiling, the compiler walks the entire AST and collects all external variable names (excluding comprehension-bound names). It sorts them alphabetically and assigns each an integer index. At compile time every `LOAD_VAR` instruction carries that index. At runtime, variable access is `vars[i]` — a single array lookup with no string comparison.
 
@@ -156,30 +174,37 @@ The compiler internally uses `{op, operands}` objects for ergonomic emit/patch, 
 
 **Ternary and comprehension jumps** use a two-pass technique: emit a placeholder jump instruction, compile the body, then patch the jump offset once the target address is known.
 
-**Comprehension emission** follows a fixed loop shape:
+**Comprehension emission** follows a fixed loop shape. The range and the initial accumulator are compiled in the enclosing scope; the loop variable and the accumulator live in two local slots of their own, `2·depth` and `2·depth + 1`, so a loop nested in another never reads its variables (cel-vm kept both in one pair of VM registers, which nested loops overwrote).
 
 ```
-PUSH_CONST   <accuInit>
-ITER_INIT    <range>
+  <range>
+  ITER_INIT       →end      a range that is no list or map is the result
+  <accuInit>
+  STORE_LOCAL     accu
 loop:
-  ITER_NEXT  →exit
-  <loop condition with K variant>
+  ITER_NEXT       →done     pushes the next element
+  STORE_LOCAL     iter
+  <loop condition>
+  JUMP_IF_FALSE_K →exit
   POP
   <loop step>
-  ACCUM_SET
-  JUMP       →loop
+  STORE_LOCAL     accu
+  JUMP            →loop
 exit:
+  POP
+done:
   ITER_POP
   <result expression>
+end:
 ```
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is currently 47 opcodes (capped at ~50 for V8 branch predictor effectiveness):
+**Opcode set** is currently 49 opcodes (capped at ~50 for V8 branch predictor effectiveness):
 
 | Category | Opcodes |
 |----------|---------|
-| Stack | `PUSH_CONST`, `LOAD_VAR`, `POP`, `RETURN` |
+| Stack | `PUSH_CONST`, `LOAD_VAR`, `LOAD_VAR_OR_TYPE`, `POP`, `RETURN` |
 | Jumps | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_TRUE`, `JUMP_IF_FALSE_K`, `JUMP_IF_TRUE_K` |
 | Arithmetic | `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `POW`, `NEG` |
 | Comparison | `EQ`, `NEQ`, `LT`, `LE`, `GT`, `GE` |
@@ -187,7 +212,7 @@ The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) t
 | Collections | `BUILD_LIST`, `BUILD_MAP`, `INDEX`, `IN` |
 | Field access | `SELECT`, `HAS_FIELD`, `OPT_SELECT` |
 | Functions | `CALL`, `SIZE` |
-| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `ACCUM_PUSH`, `ACCUM_SET` |
+| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL` |
 | Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO` |
 
 `LOGICAL_AND` and `LOGICAL_OR` implement CEL's commutative error semantics: `error && false = false`, `error || true = true`. They combine two values on the stack with proper error propagation, replacing the earlier `JUMP → POP` pattern that discarded left-side errors.
@@ -201,7 +226,7 @@ Turns the program object into a portable binary `Uint8Array` and back.
 **Binary layout:**
 
 ```
-[Magic: 0x4345 (2B)] [Version: 1 (1B)] [Flags (1B)]
+[Magic: 0x4345 (2B)] [Version: 2 (1B)] [Flags (1B)]
 [Const pool: count (u16), then entries]
 [Var table: count (u16), then length-prefixed UTF-8 strings]
 [Instructions: count (u32), then opcode (1B) + up to 2 operands]
@@ -221,7 +246,7 @@ Each const pool entry starts with a type tag:
 | 5 | string | u32 length + UTF-8 bytes |
 | 6 | bytes | u32 length + raw bytes |
 
-The Adler-32 checksum covers all preceding bytes. Decoding verifies magic, version, and checksum before reconstructing the program object.
+The Adler-32 checksum covers all preceding bytes. Decoding verifies magic, version, and checksum before reconstructing the program object, then checks every operand against what it refers to: an opcode it knows, a constant or variable within its pool, a field name that is a string constant, a jump that lands inside the program. It counts the local slots the program uses, so the VM can size them. Version 2 (local slots, `LOAD_VAR_OR_TYPE`, the jump of `ITER_INIT`) does not read version 1 bytecode.
 
 **Base64 transport:** `toBase64` / `fromBase64` convert between `Uint8Array` and a Base64 string suitable for JSON, databases, or `localStorage`. Encoding is done in chunks to avoid stack overflow on large programs.
 
@@ -244,15 +269,19 @@ The VM is a **plain function** (not a class) containing a single `while (pc < le
 | string | `string` |
 | bytes | `Uint8Array` |
 | list | `Array` |
-| map | `Map` |
+| map | `Map`, or any other object of the activation (a struct) |
 | timestamp | `{ __celTimestamp: true, ms }` |
 | duration | `{ __celDuration: true, ms }` |
 | optional | `{ __celOptional: true, value }` |
 | error | `{ __celError: true, message }` |
 
-**Error propagation** is value-based, not exception-based. Operations that receive an error value propagate it as their result. Only `RETURN` throws if the final value is an error. This keeps the hot path free of `try/catch` overhead.
+**Error propagation** is value-based, not exception-based. Operations that receive an error value propagate it as their result. Only `RETURN` throws if the final value is an error. This keeps the hot path free of `try/catch` overhead. An unbound variable (`undefined` in the activation) loads as an error value, so `x || true` is still `true`.
 
-**Comprehension registers.** Two VM-level registers — `accu` (accumulator) and `iterElem` (current element) — hold comprehension state. `ACCUM_PUSH` initialises `accu`; `ACCUM_SET` updates it; `ITER_NEXT` advances the iterator and writes `iterElem`.
+**Structs.** An object of the activation that is no list, `Map`, bytes or internal tagged value is a struct: a map keyed by its own properties. `SELECT`, `HAS_FIELD`, `INDEX`, `IN`, `SIZE`, iteration and equality read it through `Object.hasOwn`, so nothing of its prototype is reachable. A `Map` is read through its own `has` and `get` (a key of another numeric type equal to one of its keys is found by a scan), so a subclass may give keys it does not hold a value.
+
+**Locals.** `evaluate()` allocates an array of `program.localCount` slots for comprehension variables; `LOAD_LOCAL` and `STORE_LOCAL` read and write them.
+
+**Cost.** `evaluate()` takes a `maxCost` (`Infinity` unless an environment sets one). The dispatch loop keeps a local `cost`: `ITER_NEXT` adds 1 for each iteration, and the instructions that build or read a value whole add its size (`sizeOf`: the length of a string, list or bytes, the size of a map) — `ADD` its result, `CALL` its arguments and its result, `IN` and `EQ`/`NEQ` the container, `SIZE` a string, `ITER_INIT` the keys of a map. Code that does not loop runs once, so straight-line instructions are not counted and the loop header stays as it was. Exceeding the limit throws `EvaluationError` at once rather than as an error value, which `||` could otherwise absorb.
 
 **Built-in dispatch.** `CALL` carries a BUILTIN integer ID. The handler switches on this ID to call the appropriate implementation (string methods, type conversions, timestamp/duration accessors, math functions). No string lookup at runtime. String operations use Unicode code-point semantics per cel-spec: `size()`, `charAt()`, `indexOf()`, `lastIndexOf()`, `substring()`, and string indexing (`s[i]`) all count and index by code points, not UTF-16 code units. Zero-allocation helpers (`codePointLen`, `codePointCharAt`) avoid array spreading on the hot path; `indexOf`/`lastIndexOf` use native JS search then convert the UTF-16 offset to a code-point offset. String extensions also include `strings.quote`, `join()` (0 or 1 args on list receivers), and `format()` (string formatting with `%s`, `%d`, `%%` placeholders; BUILTIN ID 65). `toLowerCase`/`toUpperCase` are aliases for `lowerAscii`/`upperAscii` (mapped to the same BUILTIN IDs in the compiler). Math extensions include `math.greatest` and `math.least` (variable-arity, support 1-N args or a single list arg). Namespace-qualified functions (`math.*`, `strings.*`) are resolved in the compiler via dedicated lookup tables. Full math extensions: `math.ceil`, `math.floor`, `math.round`, `math.trunc` (double → double rounding), `math.abs` (int/uint/double, with int64 min overflow detection), `math.sign` (int/uint/double → same type), `math.isNaN`, `math.isInf`, `math.isFinite` (double → bool), and bitwise operations `math.bitAnd`, `math.bitOr`, `math.bitXor`, `math.bitNot`, `math.bitShiftLeft`, `math.bitShiftRight` (BigInt operands). Note: `bitNot` on uint values returns a signed result because int/uint are indistinguishable at runtime (both BigInt).
 
@@ -342,11 +371,11 @@ const bytecode2 = fromBase64(b64);
 
 ## Environment & Custom Functions
 
-The `Environment` class (`src/environment.js`) lets users extend cel-vm with custom functions, constants, and variable declarations.
+The `Environment` class (`src/environment.js`) holds custom functions, constants, object types, typed variable declarations, the library subset and the limits. Its compile and the standalone `compile()` share one pipeline (`src/pipeline.js`), which turns a `RangeError` from a pass recursing past the call stack into a `ParseError`.
 
 ### Custom Function ID Scheme
 
-Built-in functions use BUILTIN IDs 0–65 (66 total, including `STRING_FORMAT` at ID 65). Custom functions are assigned IDs starting at **128**, leaving room for future builtins. IDs are assigned sequentially in registration order. Functions and methods share the same ID space.
+Built-in functions use BUILTIN IDs 0–67 (`OPT_VALUE` and `OPT_OR` the last). Custom functions are assigned IDs starting at **128**, leaving room for future builtins. IDs are assigned sequentially in registration order. Functions and methods share the same ID space.
 
 ### Split-Dispatch Strategy
 
@@ -362,13 +391,17 @@ This preserves V8's JIT profile for built-in function dispatch. The `id >= 128` 
 
 `callCustom()` uses arity-specific fast paths for 1–3 arguments (direct call, zero allocation). Only 4+ arguments require array allocation.
 
-### Arity-Based Overloads
+### Overloads
 
-Functions and methods support arity-based overloads: the same name can be registered with different argument counts. Internally, `_functions` and `_methods` store `Map<name, [{id, impl, arity}]>` (array of overloads per name). The compiler resolves overloads at compile time by matching the call-site argument count against registered arities.
+A function or method is registered either by signature (`clamp(double, double, double): double`, `Order.notional(double): double`) or by name and arity, which types every parameter, the receiver and the result `dyn`. Internally, `_functions` and `_methods` store `Map<name, [{id, impl, arity, receiver, params, result, untyped}]>`. Two overloads clash when their arities match and either is untyped or their receivers and parameters are equal. The checker resolves a call against them by type and records the chosen `overloadId` on the node; the compiler emits `CALL` with it. A custom function of a built-in's name is tried before the built-in.
+
+### Object Types and Lazy Resolution
+
+`registerType()` and `registerVariable()` parse their type strings when called, so a malformed one fails at once, but object names are only checked to be registered in `toConfig()`, so types may refer to one another in any order of registration.
 
 ### Environment Caching
 
-`Environment.compile()` caches bytecode by source string (same strategy as the global `compile()`). The cache is invalidated when any registration method is called. `toConfig()` is also cached and invalidated on registration changes.
+`Environment.compile()` caches bytecode, with the checked type `check()` returns, by source string, up to 1024 entries (the global `compile()` keeps as many). The cache is invalidated when any registration method is called. `toConfig()` is also cached and invalidated on registration changes.
 
 ### Constants as Compile-Time Substitutions
 
@@ -376,11 +409,15 @@ When the compiler encounters an `Ident` node whose name is in the constant regis
 
 ### Strict Variable Mode
 
-If any variables are declared via `registerVariable()`, the compiler validates that the expression only references declared variables or constants. If no variables are declared, the current permissive behavior is preserved.
+If any variables are declared via `registerVariable()`, the compiler validates that the expression only references declared variables or constants, and the checker types each by its declaration. If no variables are declared, any name is accepted and typed `dyn`.
 
 ### Function Table
 
 The `Environment.toConfig()` method produces a `functionTable` array indexed by `id - 128`. This array is passed to `evaluate()` alongside the activation. The bytecode itself is portable (same binary format), but evaluation requires the matching function table.
+
+### Library Subset
+
+The `library` option resolves to a set of allowed names (or `null` for all). The checker refuses a call of a built-in function, method or macro outside it, and leaves it out of overload resolution, so a custom overload of the same name cannot fall back to it. Operators and custom functions are always allowed.
 
 ## Debug Source Mapping
 

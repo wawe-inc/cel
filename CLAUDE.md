@@ -4,76 +4,65 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-CEL-VM is a high-performance Common Expression Language (CEL) evaluator in JavaScript using a bytecode VM. No runtime dependencies. Target: 5–15× faster than tree-walker interpreters on repeated evaluation.
+`@wawe-inc/cel` is a Common Expression Language (CEL) implementation in JavaScript: a static type checker, a bytecode VM with a cost limit, and a standard library an environment may narrow. It is a fork of cel-vm, and its purpose is to run expressions written by someone else safely. No runtime dependencies.
 
 ## Rules of Thumb
 
 - If we diverge from cel-spec, document that in README.md
 - Any changes in the implementation/architecture must be reflected in IMPLEMENTATION.md
-- Any changes to usage must be documented in DOCS.md
-- **Performance analysis required:** When planning or implementing changes, always analyse impact on both **compile-time** (lexer → parser → checker → compiler → bytecode encoding) and **run-time** (VM dispatch loop, `evaluate()` hot path). The project's core value proposition is ~24× faster repeated evaluation — changes that degrade the hot path must be justified. Run `bun run bench/compare.js` before and after to verify.
-
-## Workflow
-
-This project uses **git flow**: `main` is release, `develop` is integration, features go in `feature/*` branches.
+- Any changes to usage must be documented in DOCS.md and in `src/index.d.ts` (checked by `bun run typecheck`)
+- Any user-visible change goes in CHANGELOG.md under the next version
+- A built-in the VM implements must have its signatures in `src/library.js`, or a typed environment refuses it
+- **Safety is a feature:** nothing an expression can do may read a prototype, run unbounded under `maxCost`, or crash the VM. Add a test for every such path.
+- **Performance analysis required:** analyse impact on compile-time (lexer → parser → checker → compiler → bytecode) and run-time (the VM dispatch loops, `evaluate()`). Changes that slow the hot path must be justified. Run `bun run bench` before and after.
 
 ## Commands
 
 ```bash
-# Run all tests
-bun test
-
-# Run a single test file
-bun test test/lexer.test.js
-
-# Run tests matching a pattern
+bun test                                     # all tests
+bun test test/checker.test.js                # a single file
 bun test --test-name-pattern "string literals"
-
-# Benchmark vs marcbachmann/cel-js
-bun run bench/compare.js
+bun run test:node                            # the same tests under Node
+bun run typecheck                            # src/index.d.ts against test/types.check.ts
+bun run bench                                # benchmark against cel-js
 ```
 
-Bun is the build system/task runner; the output runs on Node. Check `package.json` for defined scripts.
+## Commits
+
+Conventional commits (`feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `ci`, `chore`), lower-case subject, header of 100 characters at most, `!` for a breaking change. No attribution lines.
 
 ## Architecture
 
-The pipeline is strictly sequential: source string → Lexer → Parser → Checker → Compiler → VM.
+The pipeline is strictly sequential: source string → Lexer → Parser → Checker → Compiler → Bytecode → VM.
 
 ```
-src/lexer.js     — hand-written tokeniser; no parser generators
-src/parser.js    — recursive-descent, returns plain-object AST nodes
-src/checker.js   — type inference + CEL macro expansion
-src/compiler.js  — AST → bytecode; constant folding, short-circuit jumps
-src/bytecode.js  — binary encode/decode (DataView over ArrayBuffer), Base64 ser/deser
-src/vm.js        — plain while/switch dispatch loop (not a class, for V8 JIT)
-src/index.js     — public API: compile(src), evaluate(bytecode, activation), toBase64/fromBase64
+src/lexer.js       — hand-written tokeniser
+src/parser.js      — recursive-descent, returns plain-object AST nodes
+src/types.js       — type model: parse type strings and signatures, assignability, substitution
+src/library.js     — every overload of the standard library, as signature strings
+src/checker.js     — macro expansion, name resolution, type inference; throws CheckError in an environment
+src/compiler.js    — checked AST → bytecode; constant folding, short-circuit jumps, local slots for loops
+src/bytecode.js    — binary encode/decode with operand checks, Base64 ser/deser
+src/vm.js          — plain while/switch dispatch loops (not a class, for JIT), cost counter
+src/pipeline.js    — source to bytecode, shared by compile() and Environment
+src/environment.js — declarations, library subset, limits
+src/index.js       — public API
 ```
 
-Tests live in `test/cel-spec/` (ported from google/cel-spec conformance suite) and `test/marcbachmann/` (ported from marcbachmann/cel-js). Use Node's built-in `node:test` — no external test framework.
+Tests live in `test/`: `cel-spec.test.js` (ported from google/cel-spec, test data in `docs/cel-spec-testdata/`), `marcbachmann/` (ported from marcbachmann/cel-js), and the fork's own. Use Node's built-in `node:test`. `assertCel` in `test/helpers.js` also holds the checker to every value the suite evaluates.
 
 ## Key Design Decisions
 
-**VM is a plain function, not a class** — `while(pc < len) switch(opcode)` — helps V8 JIT.
+**Checked only in an environment.** `Environment` compiles type-checked; the standalone `compile()` runs the same checker with every type error yielding `dyn`, so it stays dynamic.
+
+**Names are resolved by the checker.** Qualified functions, type names and custom overloads reach the compiler resolved, so the compiler keeps no scope beyond its comprehension slots.
+
+**Comprehension variables live in local slots**, two a nesting level, never in shared registers.
+
+**VM is a plain function, not a class** — `while (pc < len) switch (opcode)` — helps the JIT.
 
 **Variables are pre-resolved to integer indices** into the activation array at compile time; no string lookups during evaluation.
 
-**Value representation** avoids boxing: flat `Uint32Array` pool with `[type: u8, lo: u32, hi: u32]` per value. Heap-allocate only for lists, maps, and long strings.
+**Cost is counted where work can grow:** a loop iteration, and the size of a value an instruction builds or reads whole. Straight-line code runs once and is not counted, which keeps the counter off the hot path.
 
-**Opcode set is capped at ~30–50 opcodes** to keep V8's branch predictor effective. Short-circuit `&&`/`||` uses `JUMP_IF_FALSE`/`JUMP_IF_TRUE`. Constant folding collapses literals at compile time (e.g. `1 + 2` → `PUSH_CONST 3`).
-
-**Bytecode binary format:** `[magic 2B][version 1B][const pool][instructions][debug info][checksum]`. Each instruction: `opcode (1B)` + up to 2 operands (`u16`/`u32`). Serialised with `DataView`; Base64 via `btoa(String.fromCharCode(...bytes))`.
-
-**Cache:** `Map<string, Uint8Array>` keyed on source expression. Base64 form is designed for JSON/DB/localStorage transport.
-
-## Build Order
-
-Per the project spec, implementation follows this sequence:
-1. Port test suites (red-to-green approach)
-2. Lexer
-3. Parser
-4. Checker
-5. Compiler
-6. VM
-7. Bytecode serialiser
-8. Public API
-9. Benchmark
+**Bytecode binary format:** `[magic 2B][version 1B][flags 1B][const pool][var table][instructions][debug info][checksum]`. Version 2.

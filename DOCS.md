@@ -1,4 +1,4 @@
-# CEL-VM API Reference
+# @wawe-inc/cel API Reference
 
 ## Core API
 
@@ -7,7 +7,7 @@
 Compile a CEL source string to bytecode.
 
 ```js
-import { compile } from 'cel-vm'
+import { compile } from '@wawe-inc/cel'
 
 const bytecode = compile('x > 0 && y < 100')
 ```
@@ -25,7 +25,7 @@ const bytecode = compile('x > 0 && y < 100')
 Evaluate compiled bytecode against an activation map.
 
 ```js
-import { compile, evaluate } from 'cel-vm'
+import { compile, evaluate } from '@wawe-inc/cel'
 
 const bytecode = compile('x + y')
 evaluate(bytecode, { x: 10n, y: 5n })  // → 15n
@@ -41,7 +41,7 @@ evaluate(bytecode, { x: 10n, y: 5n })  // → 15n
 Compile a CEL expression and return a callable function. The returned function accepts an activation object and evaluates the expression. Compiles and decodes once at call time — subsequent invocations of the returned function run the VM directly with no decode overhead. **This is the recommended API for repeated evaluation** (e.g. evaluating the same expression in a loop against different activations).
 
 ```js
-import { program } from 'cel-vm'
+import { program } from '@wawe-inc/cel'
 
 const check = program('age >= 18')
 check({ age: 25n })  // → true
@@ -59,7 +59,7 @@ check({ age: 12n })  // → false
 Convenience: compile + evaluate in one call, with caching.
 
 ```js
-import { run } from 'cel-vm'
+import { run } from '@wawe-inc/cel'
 
 run('age >= 18', { age: 25n })  // → true
 ```
@@ -74,7 +74,7 @@ run('age >= 18', { age: 25n })  // → true
 Serialise bytecode to Base64 and deserialise it back.
 
 ```js
-import { compile, toBase64, fromBase64, evaluate } from 'cel-vm'
+import { compile, toBase64, fromBase64, evaluate } from '@wawe-inc/cel'
 
 const b64 = toBase64(compile('x > 10'))
 const bytecode = fromBase64(b64)
@@ -85,35 +85,97 @@ evaluate(bytecode, { x: 42n })  // → true
 
 ## Environment API
 
-The `Environment` class lets you register custom functions, constants, and variable declarations. It provides a fluent builder pattern compatible with the cel-js developer experience.
+An `Environment` holds the declarations expressions are checked and evaluated against: variables, object types, constants, custom functions and methods, the part of the standard library expressions may call, and the limits of parsing and evaluation.
+
+Every expression compiled in an environment is **type-checked**. The standalone `compile()`, `program()` and `run()` are not: they leave types to evaluation.
 
 ### Creating an Environment
 
 ```js
-import { Environment } from 'cel-vm'
+import { Environment } from '@wawe-inc/cel'
 
-const env = new Environment()
-```
-
-### Constructor Options
-
-The constructor accepts an optional configuration object:
-
-```js
 const env = new Environment({
   limits: {
-    maxAstNodes: 100_000,     // max AST nodes (default: no limit)
-    maxDepth: 250,            // max nesting depth (default: no limit)
-    maxListElements: 1_000,   // max elements in a list literal (default: no limit)
-    maxMapEntries: 1_000,     // max entries in a map literal (default: no limit)
-    maxCallArguments: 32,     // max function call arguments (default: no limit)
-  }
+    maxAstNodes: 1_000,       // max AST nodes (default: no limit)
+    maxDepth: 32,             // max nesting of parentheses, lists and maps (default: no limit)
+    maxListElements: 100,     // max elements in a list literal (default: no limit)
+    maxMapEntries: 100,       // max entries in a map literal (default: no limit)
+    maxCallArguments: 8,      // max function call arguments (default: no limit)
+    maxCost: 100_000,         // max cost of one evaluation (default: no limit)
+  },
+  library: { exclude: ['matches'] },  // or { include: [...] }
 })
 ```
 
-Limits are enforced at **parse time** — they prevent pathologically large or deeply nested expressions from consuming resources. They have zero run-time overhead. When no limits are configured, behaviour is identical to previous versions.
+The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost` is enforced at evaluation and throws `EvaluationError` (see [Limits](#limits-and-untrusted-expressions)).
 
-All limit violations throw `ParseError`.
+### `env.registerVariable(name, type)`
+
+Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`.
+
+```js
+env.registerVariable('equity', 'double')
+env.registerVariable('orders', 'list<Order>')
+env.registerVariable('captured', 'map<string, double>')
+env.registerVariable('anything', 'dyn')
+```
+
+A type is written as a string (see [Types](#types)). An expression may only do with a variable what its type allows: `equity * 2.0` checks, `equity * 2` and `equity.contains("1")` throw `CheckError`. Values are not checked against their declared types at evaluation: a value of another type makes the operations on it fail there.
+
+If no variable is declared (permissive mode), any name is accepted and has type `dyn`.
+
+### `env.registerType(name, fields)`
+
+Register an object type: a value of the activation (a plain object or a `Map`) with these fields, each of the type its string names.
+
+```js
+env
+  .registerType('Order', { id: 'string', qty: 'double', status: 'string', legs: 'list<Leg>' })
+  .registerType('Leg', { price: 'double' })
+  .registerVariable('orders', 'list<Order>')
+
+env.check('orders.exists(o, o.legs[0].price > 1.0)')  // → 'bool'
+env.check('orders[0].qtty')                            // throws CheckError: no field 'qtty' on Order
+```
+
+A field may name a type registered later, or the type itself. A type no declaration names may be left unregistered until a compile needs it; a declaration that names an unregistered type throws `EnvironmentError` at compile time. `int`, `list` and the other built-in names cannot be registered, nor a single capital letter, which names a type parameter.
+
+### `env.registerFunction(signature, impl)`
+
+Register a custom function typed by its signature: `name(params): result`, or `receiver.name(params): result` for a method.
+
+```js
+env.registerFunction('clamp(double, double, double): double', (v, lo, hi) => Math.min(Math.max(v, lo), hi))
+env.registerFunction('Order.notional(double): double', (order, price) => order.qty * price)
+env.registerFunction('fin.round2(double): double', (v) => Math.round(v * 100) / 100)
+env.registerFunction('firstOr(list<A>, A): A', (list, fallback) => (list.length ? list[0] : fallback))
+```
+
+- A name may be qualified, as `fin.round2`, and is called that way: `fin.round2(x)`.
+- What stands before the last dot is a receiver only where it is a type, so register an object type before the methods it receives.
+- A single capital letter is a type parameter: `firstOr([1, 2], 0)` is an `int`, `firstOr([1], "a")` throws `CheckError`.
+- Several overloads may share a name if their parameters differ. The checker picks the one the arguments take; where arguments of `dyn` leave several, the call throws `CheckError`, and converting the arguments picks one.
+- A custom function of a built-in's name extends it: its overloads are tried first, the built-in's after.
+- A method's implementation takes its receiver first.
+
+### `env.registerFunction(name, arity, impl)`
+
+Register a custom global function whose arguments and result are `dyn`. Functions can be overloaded by arity.
+
+```js
+env.registerFunction('isAdult', 1, (age) => age >= 18n)
+env.registerFunction('fmt', 1, (s) => `[${s}]`)
+env.registerFunction('fmt', 2, (s, n) => `[${s}:${n}]`)
+```
+
+### `env.registerMethod(signature, impl)` / `env.registerMethod(name, arity, impl)`
+
+Register a custom method, typed by its signature as above (`'string.title(): string'`), or by name and arity, on a receiver of any type with arguments and a result of `dyn`.
+
+```js
+env.registerMethod('reverse', 0, (receiver) => [...receiver].reverse().join(''))
+env.registerMethod('string.shout(): string', (s) => s.toUpperCase() + '!')
+```
 
 ### `env.registerConstant(name, type, value)`
 
@@ -122,74 +184,18 @@ Register a compile-time constant. Constants are substituted directly into byteco
 ```js
 env.registerConstant('maxRetries', 'int', 3n)
 env.registerConstant('apiUrl', 'string', 'https://api.example.com')
-env.registerConstant('debug', 'bool', false)
 ```
 
-**Supported types:** `int`, `uint`, `double`, `string`, `bool`, `bytes`, `null`
+**Supported types:** `int`, `uint`, `double`, `string`, `bool`, `bytes`, `null`. Constants take precedence over activation variables with the same name.
 
-Constants take precedence over activation variables with the same name.
+### `env.check(src)`
 
-### `env.registerFunction(name, arity, impl)`
-
-Register a custom global function callable from CEL expressions. Functions can be overloaded by arity (same name, different argument count).
+Check an expression and return the type of its result as a string: `'bool'`, `'double'`, `'list<Order>'`, or `'dyn'` where the checker cannot know it. Throws what `env.compile()` throws. The compiled bytecode is cached with the type, so a later `env.compile()` of the same source is free.
 
 ```js
-env.registerFunction('isAdult', 1, (age) => age >= 18n)
-env.registerFunction('clamp', 3, (val, lo, hi) => {
-  if (val < lo) return lo
-  if (val > hi) return hi
-  return val
-})
+env.check('orders.filter(o, o.qty > 1.0)')  // → 'list<Order>'
+env.check('size(orders) > 0')                // → 'bool'
 ```
-
-**Parameters:**
-- `name` — function name as used in CEL expressions
-- `arity` — number of arguments
-- `impl` — JavaScript implementation function
-
-**Note:** Custom function names must not conflict with built-in functions (`int`, `uint`, `double`, `string`, `bool`, `type`, `size`, `timestamp`, `duration`).
-
-**Overloads:** Register the same name with different arities:
-
-```js
-env.registerFunction('format', 1, (s) => String(s))
-env.registerFunction('format', 2, (s, fmt) => `${fmt}: ${s}`)
-// format("hi") → "[hi]", format("hi", 42) → "[hi:42]"
-```
-
-### `env.registerMethod(name, arity, impl)`
-
-Register a custom method callable on any receiver value. Methods can be overloaded by arity.
-
-```js
-env.registerMethod('reverse', 0, (receiver) => {
-  return [...receiver].reverse().join('')
-})
-
-env.registerMethod('repeat', 1, (receiver, n) => {
-  return receiver.repeat(Number(n))
-})
-```
-
-**Parameters:**
-- `name` — method name as used in CEL expressions
-- `arity` — number of arguments **excluding** the receiver
-- `impl` — `(receiver, ...args) => result`
-
-Custom methods are checked after built-in methods, so built-ins always take priority.
-
-### `env.registerVariable(name, type)`
-
-Declare a variable. Calling this at least once enables **strict mode**: the compiler will reject references to undeclared variables.
-
-```js
-env.registerVariable('user', 'map')
-env.registerVariable('request', 'map')
-
-// Now 'env.compile("unknownVar")' will throw CompileError
-```
-
-If no variables are declared (permissive mode), any variable name is accepted.
 
 ### `env.compile(src, options?)`
 
@@ -201,11 +207,11 @@ const bytecode = env.compile('isAdult(user.age)')
 
 **Options:**
 - `options.debugInfo` — include line/column debug info (default: `false`)
-- `options.cache` — use compilation cache (default: `true`). Cache is invalidated when any registration method is called.
+- `options.cache` — use compilation cache (default: `true`). The cache keeps the last 1024 expressions and is cleared when any registration method is called.
 
 ### `env.evaluate(bytecode, activation?)`
 
-Evaluate bytecode compiled within this environment.
+Evaluate bytecode compiled within this environment, within its cost limit.
 
 ```js
 const result = env.evaluate(bytecode, { user: { age: 25n } })
@@ -213,26 +219,19 @@ const result = env.evaluate(bytecode, { user: { age: 25n } })
 
 ### `env.program(src, options?)`
 
-Compile a CEL expression within this environment and return a callable function. Decodes the bytecode once at call time — subsequent invocations run the VM directly with no decode overhead. **Recommended for repeated evaluation.**
+Compile a CEL expression within this environment and return a callable function. Decodes the bytecode once — subsequent invocations run the VM directly. **Recommended for repeated evaluation.**
 
 ```js
 const check = env.program('user.age >= minAge')
 check({ user: { age: 25n } })  // → true
-check({ user: { age: 12n } })  // → false
 ```
-
-**Parameters:**
-- `src` — CEL expression string
-- `options` — same options as `env.compile()`
-
-**Returns:** `(activation?: object) => *` — callable that evaluates the compiled expression
 
 ### `env.run(src, activation?)`
 
 Convenience: compile + evaluate in one call.
 
 ```js
-env.run('clamp(score, 0, 100)', { score: 150n })  // → 100n
+env.run('clamp(score, 0.0, 100.0)', { score: 150 })  // → 100
 ```
 
 ### `env.enableDebug()`
@@ -251,60 +250,95 @@ try {
 }
 ```
 
-Debug mode is off by default with zero runtime cost when disabled. The production `evaluate()` function is not modified — debug evaluation uses a separate code path.
-
-**Cross-flow behavior:**
-- Debug bytecode evaluated without debug mode: debug info is ignored, works normally
-- Non-debug bytecode evaluated with debug mode: errors have no source positions (graceful fallback)
+Debug mode is off by default with zero runtime cost when disabled.
 
 ### `env.toConfig()`
 
-Produce a plain config object for low-level use with `compile()` and `evaluate()`.
+Produce a plain config object for low-level use with `compile()` and `evaluate()`. Throws `EnvironmentError` where a declaration names an unregistered type.
 
 ```js
 const config = env.toConfig()
-const bytecode = compile('myFn(x)', { env: config })
+const bytecode = compile('myFn(x)', { env: config })   // checked against config
 const result = evaluate(bytecode, { x: 1n }, config.functionTable)
 ```
 
-**Returns:**
-```js
-{
-  constants: Map<string, {tag, value}>,
-  customFunctions: Map<string, [{id, impl, arity}]>,  // array of overloads
-  customMethods: Map<string, [{id, impl, arity}]>,    // array of overloads
-  declaredVars: Map<string, string> | null,
-  functionTable: Function[],
-}
-```
+`evaluate()` with a function table applies no cost limit; `env.evaluate()` does.
 
 ### Complete Example
 
 ```js
-import { Environment } from 'cel-vm'
+import { Environment } from '@wawe-inc/cel'
 
-const env = new Environment()
-  .registerVariable('user', 'map')
-  .registerConstant('minAge', 'int', 18n)
-  .registerFunction('hasRole', 2, (user, role) => {
-    return Array.isArray(user.roles) && user.roles.includes(role)
-  })
-  .registerMethod('titleCase', 0, (s) => {
-    return s.replace(/\b\w/g, c => c.toUpperCase())
-  })
+const env = new Environment({ limits: { maxAstNodes: 500, maxCost: 100_000 }, library: { exclude: ['matches'] } })
+  .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double' })
+  .registerVariable('orders', 'list<Order>')
+  .registerVariable('start', 'double')
 
-// Compile to a callable — recommended for repeated evaluation
-const policy = env.program('user.age >= minAge && hasRole(user, "admin")')
-policy({ user: { age: 25n, roles: ['admin'] } })  // → true
-policy({ user: { age: 16n, roles: ['user'] } })   // → false
+env.check('orders.exists(o, o.submittedAt >= start && o.type == "STOP")')  // → 'bool'
 
-// Or use run() for one-off evaluation
-env.run('"hello world".titleCase()')  // → "Hello World"
+const placedSince = env.program('orders.filter(o, o.submittedAt >= start).size()')
+placedSince({
+  start: 100,
+  orders: [{ id: 'a', type: 'STOP', status: 'NEW', qty: 1, submittedAt: 120 }],
+})  // → 1n
 ```
 
 ### Bytecode Portability
 
-Bytecode compiled with custom functions references function IDs that only make sense with the same environment. The bytecode format is unchanged, but evaluation requires passing the matching function table. Use `env.evaluate()` or pass `config.functionTable` to `evaluate()`.
+Bytecode compiled with custom functions references function IDs that only make sense with the same environment. Use `env.evaluate()` or pass `config.functionTable` to `evaluate()`. Bytecode of version 1 (cel-vm 1.x) does not decode: compile the source again.
+
+---
+
+## Types
+
+A type is written as a string:
+
+| Type | Values |
+|------|--------|
+| `int`, `uint` | `BigInt` |
+| `double` | `number` |
+| `bool`, `string` | `boolean`, `string` |
+| `bytes` | `Uint8Array` |
+| `null_type` | `null` |
+| `timestamp`, `duration` | values of `timestamp()` and `duration()` |
+| `list<T>` | `Array` of T; `list` alone is `list<dyn>` |
+| `map<K, V>` | `Map`, or a plain object for string keys; `map` alone is `map<dyn, dyn>` |
+| `optional<T>` | values of `optional.of()` and the `?.` / `[?…]` operators |
+| `type` | a type, as `int` or `type(x)` |
+| `dyn` | anything: what is done with it is checked at evaluation |
+| `Order` | an object type registered with `registerType()` |
+
+The checker follows CEL's standard overloads:
+
+- Arithmetic takes two operands of one numeric type: `double * int` is refused, `double * 2.0` is not. Comparisons take any two numbers: `equity > 3` checks.
+- The two branches of `?:` are of one type; `null` stands for an object, an optional or `dyn`.
+- A list or map literal of mixed elements is a `list<dyn>` or `map<…, dyn>`.
+- `has(x.f)` takes a field of a map, an object type (which must have the field) or `dyn`.
+- A macro's loop variable takes the element type of a list, or the key type of a map.
+- Type names are values: `type(x) == double`. In permissive mode, a variable of the activation of a type's name (`list`, `map`, `int`…) is read where it is bound.
+
+A `CheckError` names the node it is about: `err.line` and `err.col`, and the message ends with `at line:col`.
+
+---
+
+## Limits and untrusted expressions
+
+An expression written by someone else may try to take the process down. Three things bound what it can do:
+
+1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
+2. **`maxCost`** bounds one evaluation. A loop iteration costs 1, and a string, list, bytes or map an operation builds or reads whole costs its length: a concatenation its result, a call its arguments and its result, `in` and `==` the container. Code that does not loop runs once and is not counted. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops and values doubled in a loop stop within the limit, whatever they would have reached.
+3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
+
+```js
+new Environment({
+  limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 100_000 },
+  library: { exclude: ['matches', 'dyn'] },
+})
+```
+
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `filter`, `map`, `cel.bind`). Operators are always there, and so are custom functions.
+
+Only own properties of an object of the activation are read: nothing of its prototype (`toString`, `constructor`, a list's `length`) is reachable from an expression.
 
 ---
 
@@ -314,15 +348,17 @@ Bytecode compiled with custom functions references function IDs that only make s
 import {
   LexError,           // tokenization failures
   ParseError,         // syntax errors
-  CheckError,         // type/semantic errors
+  CheckError,         // type errors, unknown functions, misused macros
   CompileError,       // compilation errors (undeclared vars, unknown functions)
   EvaluationError,    // runtime errors
   EnvironmentError,   // environment configuration errors (duplicate registrations, invalid types)
   BytecodeError,      // bytecode encode/decode errors (corrupt data, bad magic, checksum mismatch)
-} from 'cel-vm'
+} from '@wawe-inc/cel'
 ```
 
-All errors extend `Error` and set `err.name` to their class name. `LexError` and `ParseError` also include `.line` and `.col` properties for source location. `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`.
+All errors extend `Error` and set `err.name` to their class name. `LexError`, `ParseError` and `CheckError` include `.line` and `.col` for source location (a `ParseError` for an expression nested too deeply has none). `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`; it is also what the cost limit throws.
+
+An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown.
 
 ---
 
@@ -339,6 +375,9 @@ Pass variables as a plain object. Use the correct JavaScript types:
 | `null` | `null` | `null` |
 | `list` | `Array` | `[1n, 2n, 3n]` |
 | `map` | `Map` or plain object | `new Map([['a', 1n]])` |
+| object type | plain object or `Map` | `{ qty: 1.5 }` |
+
+A plain object is read by its own properties only, and is a map to `[]`, `in`, `size()`, iteration and `==` alike. A `Map` is read by its own `has()` and `get()`, so a subclass may give keys it does not hold a value. A variable missing from the activation (`undefined`) is an error where it is read.
 | `bytes` | `Uint8Array` | `new Uint8Array([0x48])` |
 
 ---
@@ -355,7 +394,7 @@ Pass variables as a plain object. Use the correct JavaScript types:
 | `string(x)` | Convert to string (timestamp → ISO 8601, duration → Go format) |
 | `bool(x)` | Convert to bool (from string `"true"`/`"false"`) |
 | `bytes(x)` | Convert to bytes (from string → UTF-8 encoded) |
-| `type(x)` | Returns the type name as a string |
+| `type(x)` | Returns the type of `x`, which equals a type name: `type(1) == int` |
 | `dyn(x)` | Dynamic type wrapper — passes value through unchanged |
 
 ### Constructors
@@ -374,7 +413,9 @@ Pass variables as a plain object. Use the correct JavaScript types:
 | `optional.none()` | Create an empty optional |
 | `optional.ofNonZero(x)` / `optional.ofNonZeroValue(x)` | Wrap value if non-zero/non-empty, else `optional.none()` |
 | `.hasValue()` | Returns `true` if the optional contains a value |
+| `.value()` | Returns the value; an error for `optional.none()` |
 | `.orValue(default)` | Returns the value if present, otherwise `default` |
+| `.or(other)` | Returns the optional if it has a value, otherwise `other` |
 
 ---
 
@@ -411,9 +452,12 @@ All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 c
 | `list.all(x, pred)` | Returns `true` if all elements satisfy `pred` (short-circuits) |
 | `list.filter(x, pred)` | Returns a new list with elements satisfying `pred` |
 | `list.map(x, expr)` | Returns a new list with `expr` applied to each element |
+| `list.map(x, pred, expr)` | The same, for the elements satisfying `pred` only |
 | `list.exists_one(x, pred)` | Returns `true` if exactly one element satisfies `pred` |
 | `has(obj.field)` | Returns `true` if the field exists (no error on missing) |
 | `cel.bind(x, val, body)` | Binds `x` to `val` and evaluates `body` |
+
+A macro over a map iterates its keys. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
 
 ---
 
