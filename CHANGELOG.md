@@ -44,6 +44,19 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - A macro's accumulator, `__result__`, could be read and shadowed by an expression.
 - `map(x, pred, f)` ignored `f`.
 - `x?.f` and `x[?k]` of an error gave `optional.none()` instead of the error.
+- A variable named after a prototype member (`constructor`, `toString`, `__proto__`) read the activation's prototype in permissive mode; the activation is read by its own properties only.
+- Comparing or searching structures that share their parts (`cel.bind(a, [x, x], …)` repeated) took time exponential in what was charged; every element compared is charged now. So is every key of a plain object.
+- `format`, `join` and `math.max`/`math.min` stringified nested lists through JavaScript, unboundedly; they take only what CEL defines them for.
+- `join`, `replace` and `format` built their result before it was charged; they charge it first.
+- `replace` with a limit was quadratic, and with an empty pattern and a large limit never ended.
+- `math.bitShiftLeft` and `**` worked out integers of any size before refusing them, and `2 ** -1` threw a `RangeError`.
+- An evaluation that threw left uint flags in the pooled stack for the next one, which could then report a false overflow; and uint tracking was lost past 256 stack slots.
+- A timestamp or duration forged in the activation's data took date functions out of range (`RangeError`).
+- Hand-written bytecode could hang (a jump back to no loop), or throw `TypeError` or `RangeError`; it fails to decode, or with `EvaluationError`.
+- The checker bound a type parameter to the first argument's type even where a later one held `dyn`, so `(false ? [1] : [1, "a"])[1]` checked as `int`.
+- A list or map literal holding an error was a value; it is the error. A map literal with a key twice is an error.
+- `int("")`, `int("0x10")` and `int(" 1")` were read; `int()` and `uint()` of a string out of range, and `uint(18446744073709551615.0)`, were not refused.
+- `math.round` rounded half up; it rounds half away from zero.
 - 62 more cel-spec conformance tests pass, previously skipped.
 
 ## [1.0.0] - 2026-04-09

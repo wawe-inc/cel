@@ -654,7 +654,10 @@ export function compile(ast, options = {}) {
           if (r === 0n) return null
           return { tag: TAG_INT64, value: l % r }  // mod can't overflow if inputs are in range
         }
-        case '**': return foldInt(l ** r)
+        case '**':
+          // a negative exponent, or one past 64 over a base beyond -1..1, is the runtime's to refuse
+          if (r < 0n || (r > 64n && (l > 1n || l < -1n))) return null
+          return foldInt(l ** r)
         case '==': return { tag: TAG_BOOL, value: l === r }
         case '!=': return { tag: TAG_BOOL, value: l !== r }
         case '<':  return { tag: TAG_BOOL, value: l < r }

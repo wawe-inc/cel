@@ -342,6 +342,16 @@ export function encode(program) {
  * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null }}
  */
 export function decode(bytes) {
+  try {
+    return decodeChecked(bytes);
+  } catch (e) {
+    // a body that ends before its counts say: the DataView reads past it
+    if (e instanceof RangeError) throw new BytecodeError(`CEL bytecode is truncated: ${e.message}`);
+    throw e;
+  }
+}
+
+function decodeChecked(bytes) {
   // Verify checksum
   const bodyLen = bytes.length - 4;
   if (bodyLen < 4) throw new BytecodeError('CEL bytecode too short');
@@ -434,6 +444,7 @@ export function decode(bytes) {
   const opcodes = new Uint8Array(instrCount);
   const instrOperands = new Int32Array(instrCount);
   let localCount = 0;
+  const backJumps = [];
   for (let i = 0; i < instrCount; i++) {
     const op = readU8();
     if (op > MAX_OP) throw new BytecodeError(`Unknown opcode ${op} at instruction ${i}`);
@@ -466,8 +477,13 @@ export function decode(bytes) {
         if (SIGNED_OPERAND[op]) {
           const target = i + 1 + operand;
           if (target < 0 || target > instrCount) throw new BytecodeError(`Jump out of the program at instruction ${i}`);
+          if (target <= i) backJumps.push([i, target]);
         }
     }
+  }
+  // the only loop the compiler makes goes back to an ITER_NEXT, which each pass advances: no other can loop for ever
+  for (const [i, target] of backJumps) {
+    if (opcodes[target] !== OP.ITER_NEXT) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
   }
 
   // --- Debug info ---

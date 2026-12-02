@@ -188,12 +188,11 @@ export function isAssignable(to, from, bindings) {
       bindings.set(to.name, from)
       return true
     }
-    if (isAssignable(bound, from, bindings)) return true
-    if (isAssignable(from, bound, new Map(bindings))) {
-      bindings.set(to.name, from)
-      return true
-    }
-    return false
+    // a parameter takes what fits both: list<int> and list<dyn> make it list<dyn>, or its result would claim int
+    const wider = widen(bound, from)
+    if (wider === null) return false
+    bindings.set(to.name, wider)
+    return true
   }
   if (to.kind === 'dyn' || from.kind === 'dyn') {
     bindDyn(to, bindings)
@@ -207,6 +206,34 @@ export function isAssignable(to, from, bindings) {
     case 'optional': return isAssignable(to.of, from.of, bindings)
     case 'object':   return to.name === from.name
     default:         return true
+  }
+}
+
+/** The least type both `a` and `b` fit, part by part, `dyn` where a part is; null where they do not fit one another. */
+export function widen(a, b) {
+  if (a.kind === 'dyn' || b.kind === 'dyn') return DYN
+  if (a.kind === 'null_type' && isNullable(b)) return b
+  if (b.kind === 'null_type' && isNullable(a)) return a
+  if (a.kind !== b.kind) return null
+  switch (a.kind) {
+    case 'list': {
+      const elem = widen(a.elem, b.elem)
+      return elem === null ? null : list(elem)
+    }
+    case 'map': {
+      const key = widen(a.key, b.key)
+      const value = widen(a.value, b.value)
+      return key === null || value === null ? null : map(key, value)
+    }
+    case 'optional': {
+      const of = widen(a.of, b.of)
+      return of === null ? null : optional(of)
+    }
+    case 'object':
+    case 'param':
+      return a.name === b.name ? a : null
+    default:
+      return a
   }
 }
 

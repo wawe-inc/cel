@@ -326,7 +326,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A loop iteration costs 1, and a string, list, bytes or map an operation builds or reads whole costs its length: a concatenation its result, a call its arguments and its result, `in` and `==` the container. Code that does not loop runs once and is not counted. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops and values doubled in a loop stop within the limit, whatever they would have reached.
+2. **`maxCost`** bounds one evaluation. A loop iteration costs 1, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -338,7 +338,9 @@ new Environment({
 
 The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `filter`, `map`, `cel.bind`). Operators are always there, and so are custom functions.
 
-Only own properties of an object of the activation are read: nothing of its prototype (`toString`, `constructor`, a list's `length`) is reachable from an expression.
+Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
+
+**Bytecode** is checked as it decodes: every operand against what it refers to, and every jump back must return to a loop's head. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Bytecode from a source you do not trust should still be evaluated with a cost limit.
 
 ---
 
@@ -388,8 +390,8 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `int(x)` | Convert to int (from uint, double, string, timestamp → Unix seconds) |
-| `uint(x)` | Convert to uint |
+| `int(x)` | Convert to int (from uint, double, a string of decimal digits, timestamp → Unix seconds); out of range is an error |
+| `uint(x)` | Convert to uint (from int, double, a string of decimal digits); out of range is an error |
 | `double(x)` | Convert to double |
 | `string(x)` | Convert to string (timestamp → ISO 8601, duration → Go format) |
 | `bool(x)` | Convert to bool (from string `"true"`/`"false"`) |
@@ -437,8 +439,8 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 | `s.lastIndexOf(sub)` | Returns last code-point index of `sub`, or `-1` |
 | `s.charAt(i)` | Returns the character at code-point index `i` |
 | `s.replace(old, new)` / `s.replace(old, new, limit)` | Replaces occurrences. `limit`: `-1` = all (default), `0` = none, `n` = first n |
-| `list.join()` / `list.join(sep)` | Joins list elements into a string. Without separator, uses empty string |
-| `s.format(args...)` | String formatting with `%s` (string), `%d` (integer), `%%` (literal `%`) |
+| `list.join()` / `list.join(sep)` | Joins a list of strings into a string. Without separator, uses empty string |
+| `s.format(list)` | String formatting with `%s` (a string, number, bool or null), `%d` (a number), `%%` (literal `%`) |
 
 All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 code units).
 
@@ -524,7 +526,7 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 |----------|-------------|
 | `math.ceil(x)` | Ceiling (double → double) |
 | `math.floor(x)` | Floor (double → double) |
-| `math.round(x)` | Round to nearest (double → double) |
+| `math.round(x)` | Round to nearest, half away from zero (double → double) |
 | `math.trunc(x)` | Truncate toward zero (double → double) |
 
 ### Numeric
@@ -550,8 +552,8 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 | `math.bitOr(a, b)` | Bitwise OR |
 | `math.bitXor(a, b)` | Bitwise XOR |
 | `math.bitNot(a)` | Bitwise NOT. Note: on uint values, returns a signed result |
-| `math.bitShiftLeft(a, n)` | Left shift |
-| `math.bitShiftRight(a, n)` | Right shift |
+| `math.bitShiftLeft(a, n)` | Left shift of a 64-bit word: `n` of 64 or more gives 0, a negative `n` is an error |
+| `math.bitShiftRight(a, n)` | Logical right shift of a 64-bit word, as cel-go's |
 
 ---
 
