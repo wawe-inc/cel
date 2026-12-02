@@ -14,7 +14,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "cel": "./bin/cel.js"
+    "cel": "bin/cel.js"
   },
   "files": [
     "src/",
