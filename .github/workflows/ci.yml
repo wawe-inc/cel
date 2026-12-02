@@ -47,7 +47,6 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm run test:node
 
-  # the one required check: a matrix job reports under its expanded names only
   passed:
     needs: [bun, node]
     if: always()
