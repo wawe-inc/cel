@@ -10,9 +10,8 @@
 //     debugInfo: Array<{line, col}> | null
 //   }
 //
-// Comprehension variables (iterVar, accuVar) use special LOAD_VAR sentinel indices:
-//   0xFFFE = load current iterator element (top of stack, non-destructive)
-//   0xFFFF = load accumulator (maintained by ACCUM_PUSH / ACCUM_SET)
+// Comprehension variables (iterVar, accuVar) live in local slots, two a level of nesting:
+// LOAD_LOCAL and STORE_LOCAL read and write them, so an inner loop never sees an outer one's.
 
 import { OP, BUILTIN } from './bytecode.js'
 
@@ -27,13 +26,6 @@ const TAG_UINT64 = 3
 const TAG_DOUBLE = 4
 const TAG_STRING = 5
 const TAG_BYTES  = 6
-
-// ---------------------------------------------------------------------------
-// Special LOAD_VAR sentinel indices for comprehension variables
-// ---------------------------------------------------------------------------
-
-const IDX_ITER_ELEM = 0xFFFE  // current element (pushed by ITER_NEXT, DUP to read)
-const IDX_ACCU      = 0xFFFF  // accumulator (managed by ACCUM_PUSH / ACCUM_SET)
 
 // ---------------------------------------------------------------------------
 // Map method names to BUILTIN ids
@@ -68,6 +60,9 @@ const METHOD_BUILTINS = {
   getHours:       BUILTIN.GET_HOURS,
   getMinutes:     BUILTIN.GET_MINUTES,
   getSeconds:     BUILTIN.GET_SECONDS,
+  // Optional methods
+  value:          BUILTIN.OPT_VALUE,
+  or:             BUILTIN.OPT_OR,
 }
 
 // ---------------------------------------------------------------------------
@@ -87,32 +82,28 @@ const CALL_BUILTINS = {
   dyn:       BUILTIN.DYN,
 }
 
-// String namespace extensions (strings.quote, etc.)
-const STRINGS_BUILTINS = {
-  strings_quote: BUILTIN.STRINGS_QUOTE,
-}
-
-// Math extensions
-const MATH_BUILTINS = {
-  math_max: BUILTIN.MATH_MAX,
-  math_min: BUILTIN.MATH_MIN,
-  math_abs: BUILTIN.MATH_ABS,
-  math_greatest: BUILTIN.MATH_GREATEST,
-  math_least: BUILTIN.MATH_LEAST,
-  math_ceil: BUILTIN.MATH_CEIL,
-  math_floor: BUILTIN.MATH_FLOOR,
-  math_round: BUILTIN.MATH_ROUND,
-  math_trunc: BUILTIN.MATH_TRUNC,
-  math_sign: BUILTIN.MATH_SIGN,
-  math_isNaN: BUILTIN.MATH_IS_NAN,
-  math_isInf: BUILTIN.MATH_IS_INF,
-  math_isFinite: BUILTIN.MATH_IS_FINITE,
-  math_bitAnd: BUILTIN.MATH_BIT_AND,
-  math_bitOr: BUILTIN.MATH_BIT_OR,
-  math_bitXor: BUILTIN.MATH_BIT_XOR,
-  math_bitNot: BUILTIN.MATH_BIT_NOT,
-  math_bitShiftLeft: BUILTIN.MATH_BIT_SHIFT_LEFT,
-  math_bitShiftRight: BUILTIN.MATH_BIT_SHIFT_RIGHT,
+// Qualified functions, as the checker names them
+const QUALIFIED_BUILTINS = {
+  'strings.quote': BUILTIN.STRINGS_QUOTE,
+  'math.max': BUILTIN.MATH_MAX,
+  'math.min': BUILTIN.MATH_MIN,
+  'math.abs': BUILTIN.MATH_ABS,
+  'math.greatest': BUILTIN.MATH_GREATEST,
+  'math.least': BUILTIN.MATH_LEAST,
+  'math.ceil': BUILTIN.MATH_CEIL,
+  'math.floor': BUILTIN.MATH_FLOOR,
+  'math.round': BUILTIN.MATH_ROUND,
+  'math.trunc': BUILTIN.MATH_TRUNC,
+  'math.sign': BUILTIN.MATH_SIGN,
+  'math.isNaN': BUILTIN.MATH_IS_NAN,
+  'math.isInf': BUILTIN.MATH_IS_INF,
+  'math.isFinite': BUILTIN.MATH_IS_FINITE,
+  'math.bitAnd': BUILTIN.MATH_BIT_AND,
+  'math.bitOr': BUILTIN.MATH_BIT_OR,
+  'math.bitXor': BUILTIN.MATH_BIT_XOR,
+  'math.bitNot': BUILTIN.MATH_BIT_NOT,
+  'math.bitShiftLeft': BUILTIN.MATH_BIT_SHIFT_LEFT,
+  'math.bitShiftRight': BUILTIN.MATH_BIT_SHIFT_RIGHT,
 }
 
 // ---------------------------------------------------------------------------
@@ -139,19 +130,18 @@ function collectVarNames(node, boundNames, out) {
   switch (node.type) {
     case 'Ident': {
       const { name } = node
-      if (!boundNames.has(name) && name !== '__result__' && name !== '__unused__') {
+      if (!boundNames.has(name)) {
         out.add(name)
       }
       break
     }
     case 'Comprehension': {
-      // Collect vars from iterRange (uses outer scope)
+      // the range and the initial accumulator are of the enclosing scope
       collectVarNames(node.iterRange, boundNames, out)
-      // The iterVar and accuVar are bound inside the comprehension body
+      collectVarNames(node.accuInit,  boundNames, out)
       const inner = new Set(boundNames)
       inner.add(node.iterVar)
       inner.add(node.accuVar)
-      collectVarNames(node.accuInit,      inner, out)
       collectVarNames(node.loopCondition, inner, out)
       collectVarNames(node.loopStep,      inner, out)
       collectVarNames(node.result,        inner, out)
@@ -287,10 +277,9 @@ export function compile(ast, options = {}) {
   }
 
   // ── 4. Compilation scope for comprehension variables ──────────────────────
-  // compScope is a stack of Maps: name → {kind: 'iter'|'accu'}
-  // When inside a comprehension, iterVar references use IDX_ITER_ELEM
-  // and accuVar references use IDX_ACCU.
+  // compScopeStack holds a Map of name → local slot for each enclosing comprehension.
   const compScopeStack = []
+  let localCount = 0
 
   // Numeric result-type cache for specialized arithmetic opcode emission.
   // Keyed by Binary AST node; populated after emission (or constant folding)
@@ -382,16 +371,18 @@ export function compile(ast, options = {}) {
         break
       }
 
+      // a type is the name type() gives a value of it
+      case 'TypeLit': {
+        emit(OP.PUSH_CONST, addConst(TAG_STRING, node.name))
+        break
+      }
+
       case 'Ident': {
         const { name } = node
         // Check comprehension scope first
-        const comp = lookupCompVar(name)
-        if (comp !== null) {
-          if (comp.kind === 'iter') {
-            emit(OP.LOAD_VAR, IDX_ITER_ELEM)
-          } else {
-            emit(OP.LOAD_VAR, IDX_ACCU)
-          }
+        const slot = lookupCompVar(name)
+        if (slot !== null) {
+          emit(OP.LOAD_LOCAL, slot)
         } else if (env && env.constants.has(name)) {
           // Compile-time constant substitution
           const { tag, value } = env.constants.get(name)
@@ -402,7 +393,8 @@ export function compile(ast, options = {}) {
           if (idx === undefined) {
             throw new CompileError(`Unknown variable: '${name}'`)
           }
-          emit(OP.LOAD_VAR, idx)
+          // a type's name is the type where the activation binds no variable of it, which type() names alike
+          emit(node.orType !== undefined ? OP.LOAD_VAR_OR_TYPE : OP.LOAD_VAR, idx)
         }
         break
       }
@@ -738,9 +730,16 @@ export function compile(ast, options = {}) {
   }
 
   // ── Global function call compilation ──────────────────────────────────────
+  // The checker names a call: a qualified one by its whole name, a custom one by the id of its overload.
 
   function compileCall(node) {
     const { name, args } = node
+
+    if (node.overloadId !== undefined) {
+      for (const a of args) compileNode(a)
+      emit(OP.CALL, node.overloadId, args.length)
+      return
+    }
 
     // size(x) → SIZE opcode
     if (name === 'size' && args.length === 1) {
@@ -749,32 +748,25 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // Built-in type conversions / type() / timestamp() / duration()
-    const builtinId = CALL_BUILTINS[name]
+    if (name === 'optional.none' && args.length === 0) {
+      emit(OP.OPT_NONE)
+      return
+    }
+    if (name === 'optional.of' && args.length === 1) {
+      compileNode(args[0])
+      emit(OP.OPT_OF)
+      return
+    }
+    if ((name === 'optional.ofNonZero' || name === 'optional.ofNonZeroValue') && args.length === 1) {
+      compileNode(args[0])
+      emit(OP.OPT_OF_NON_ZERO)
+      return
+    }
+
+    const builtinId = CALL_BUILTINS[name] ?? QUALIFIED_BUILTINS[name]
     if (builtinId !== undefined) {
       for (const a of args) compileNode(a)
       emit(OP.CALL, builtinId, args.length)
-      return
-    }
-
-    // Math extensions: math.max(), math.min(), math.abs()
-    const mathId = MATH_BUILTINS[name]
-    if (mathId !== undefined) {
-      for (const a of args) compileNode(a)
-      emit(OP.CALL, mathId, args.length)
-      return
-    }
-
-    // Custom functions from environment (supports arity-based overloads)
-    if (env && env.customFunctions.has(name)) {
-      const overloads = env.customFunctions.get(name)
-      const match = overloads.find(o => o.arity === args.length)
-      if (!match) {
-        const arities = overloads.map(o => o.arity).join(', ')
-        throw new CompileError(`no overload of '${name}' accepts ${args.length} argument(s) (available: ${arities})`)
-      }
-      for (const a of args) compileNode(a)
-      emit(OP.CALL, match.id, args.length)
       return
     }
 
@@ -786,45 +778,17 @@ export function compile(ast, options = {}) {
   function compileRCall(node) {
     const { receiver, method, args } = node
 
+    if (node.overloadId !== undefined) {
+      compileNode(receiver)
+      for (const a of args) compileNode(a)
+      emit(OP.CALL, node.overloadId, args.length + 1)
+      return
+    }
+
     // size() as method: list.size() / string.size() / map.size()
     if (method === 'size' && args.length === 0) {
       compileNode(receiver)
       emit(OP.SIZE)
-      return
-    }
-
-    // optional.none() — push OPT_NONE
-    if (
-      method === 'none' &&
-      args.length === 0 &&
-      receiver.type === 'Ident' &&
-      receiver.name === 'optional'
-    ) {
-      emit(OP.OPT_NONE)
-      return
-    }
-
-    // optional.of(v)
-    if (
-      method === 'of' &&
-      args.length === 1 &&
-      receiver.type === 'Ident' &&
-      receiver.name === 'optional'
-    ) {
-      compileNode(args[0])
-      emit(OP.OPT_OF)
-      return
-    }
-
-    // optional.ofNonZero(v) / optional.ofNonZeroValue(v)
-    if (
-      (method === 'ofNonZero' || method === 'ofNonZeroValue') &&
-      args.length === 1 &&
-      receiver.type === 'Ident' &&
-      receiver.name === 'optional'
-    ) {
-      compileNode(args[0])
-      emit(OP.OPT_OF_NON_ZERO)
       return
     }
 
@@ -843,27 +807,6 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // math.max(a, b) / math.min(a, b) / math.abs(x) as method calls on math namespace
-    if (receiver.type === 'Ident' && receiver.name === 'math') {
-      const mathId = MATH_BUILTINS[`math_${method}`]
-      if (mathId !== undefined) {
-        for (const a of args) compileNode(a)
-        emit(OP.CALL, mathId, args.length)
-        return
-      }
-    }
-
-    // strings.quote(x) as method call on strings namespace
-    if (receiver.type === 'Ident' && receiver.name === 'strings') {
-      const strId = STRINGS_BUILTINS[`strings_${method}`]
-      if (strId !== undefined) {
-        for (const a of args) compileNode(a)
-        emit(OP.CALL, strId, args.length)
-        return
-      }
-    }
-
-    // String methods and others
     const builtinId = METHOD_BUILTINS[method]
     if (builtinId !== undefined) {
       compileNode(receiver)
@@ -872,208 +815,63 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // Custom methods from environment (supports arity-based overloads)
-    if (env && env.customMethods.has(method)) {
-      const overloads = env.customMethods.get(method)
-      const match = overloads.find(o => o.arity === args.length)
-      if (!match) {
-        const arities = overloads.map(o => o.arity).join(', ')
-        throw new CompileError(`no overload of method '${method}' accepts ${args.length} argument(s) (available: ${arities})`)
-      }
-      compileNode(receiver)
-      for (const a of args) compileNode(a)
-      emit(OP.CALL, match.id, args.length + 1) // +1 for receiver
-      return
-    }
-
     throw new CompileError(`Unknown method: '${method}'`)
   }
 
   // ── Comprehension compilation ──────────────────────────────────────────────
   //
-  // Stack layout during iteration:
-  //   [ ... | iterator | accumulator ]  ← accuVar = IDX_ACCU (managed by ACCUM_PUSH/ACCUM_SET)
-  //   After ITER_NEXT pushes element:
-  //   [ ... | iterator | accumulator | element ]  ← iterVar = IDX_ITER_ELEM (TOS)
-  //
-  // IDX_ITER_ELEM compiles as DUP (non-destructive peek at TOS)
-  // IDX_ACCU compiles as "load accumulator" in VM (separate register)
-  //
-  // Loop pattern:
-  //   compile(iterRange)
-  //   ITER_INIT
-  //   ACCUM_PUSH  accuInit_const   OR  compile(accuInit) + ACCUM_PUSH_STACK variant
-  //   loop_start:
-  //   ITER_NEXT   done_offset
-  //   compile(loopCondition)   [iterVar = TOS-1 via DUP, accuVar = ACCU]
-  //   JUMP_IF_FALSE  exit_loop  [early-exit if condition false]
-  //   POP                       [discard loopCondition result]
-  //   compile(loopStep)         [push new accumulator value]
-  //   ACCUM_SET                 [update accumulator, pop new value and element]
-  //   POP                       [discard element from ITER_NEXT]
-  //   JUMP   loop_start
-  //   exit_loop:
-  //   POP                       [discard element]
+  //   compile(iterRange)          [enclosing scope]
+  //   ITER_INIT   end             [a range that is no list or map jumps to end as the result]
+  //   compile(accuInit)           [enclosing scope]
+  //   STORE_LOCAL accu
+  //   loop:
+  //   ITER_NEXT   done            [pushes the next element]
+  //   STORE_LOCAL iter
+  //   compile(loopCondition)
+  //   JUMP_IF_FALSE_K exit
+  //   POP
+  //   compile(loopStep)
+  //   STORE_LOCAL accu
+  //   JUMP loop
+  //   exit:
+  //   POP                         [the kept false]
   //   done:
-  //   ITER_POP                  [discard iterator]
-  //   compile(result)           [accuVar = ACCU]
-  //
-  // Note: ACCUM_PUSH takes a const index operand OR we can compile accuInit
-  //       and use a special form. For non-const accuInit (e.g. List([])),
-  //       we need an ACCUM_PUSH_STACK variant. Since ACCUM_PUSH only takes
-  //       a const index, we add the accuInit to consts if it's a list/map.
-  //       For simple cases (BoolLit, IntLit), it IS a const.
-  //       For List([]) → we add a const entry for empty list? Not supported
-  //       in the const pool (no list tag).
-  //
-  //       Solution: if accuInit is not a simple const-pool-able literal,
-  //       compile it first, then the VM's ACCUM_PUSH handles TOS as the
-  //       initial value. We use ACCUM_PUSH with operand 0xFFFF to mean
-  //       "pop TOS and use as initial accumulator".
-  //
-  //       Wait — bytecode.js says ACCUM_PUSH has u16 operand = init_idx.
-  //       Let's use 0xFFFF as sentinel meaning "use TOS".
-
-  const ACCUM_PUSH_FROM_STACK = 0xFFFF
-
-  // Check if an AST subtree directly references a given identifier name
-  // (only at the top level of Ident nodes that are bound to this comprehension scope).
-  function subtreeReferencesIdent(node, name) {
-    if (!node) return false
-    switch (node.type) {
-      case 'Ident': return node.name === name
-      case 'Binary': return subtreeReferencesIdent(node.left, name) || subtreeReferencesIdent(node.right, name)
-      case 'Unary': return subtreeReferencesIdent(node.operand, name)
-      case 'Ternary':
-        return subtreeReferencesIdent(node.cond, name) ||
-               subtreeReferencesIdent(node.then, name) ||
-               subtreeReferencesIdent(node.else, name)
-      case 'Select':
-      case 'OptSelect': return subtreeReferencesIdent(node.object, name)
-      case 'Index':
-      case 'OptIndex': return subtreeReferencesIdent(node.object, name) || subtreeReferencesIdent(node.index, name)
-      case 'OptElement': return subtreeReferencesIdent(node.expr, name)
-      case 'Call': return node.args.some(a => subtreeReferencesIdent(a, name))
-      case 'RCall':
-        return subtreeReferencesIdent(node.receiver, name) ||
-               node.args.some(a => subtreeReferencesIdent(a, name))
-      case 'List': return node.elements.some(e => subtreeReferencesIdent(e, name))
-      case 'Map': return node.entries.some(({key, value}) =>
-        subtreeReferencesIdent(key, name) || subtreeReferencesIdent(value, name))
-      case 'HasMacro': return subtreeReferencesIdent(node.expr, name)
-      case 'Comprehension':
-        // Don't descend into nested comprehensions that rebind the same name
-        if (node.iterVar === name || node.accuVar === name) return false
-        return subtreeReferencesIdent(node.result, name) ||
-               subtreeReferencesIdent(node.loopCondition, name) ||
-               subtreeReferencesIdent(node.loopStep, name) ||
-               subtreeReferencesIdent(node.iterRange, name) ||
-               subtreeReferencesIdent(node.accuInit, name)
-      default: return false
-    }
-  }
+  //   ITER_POP
+  //   compile(result)
+  //   end:
 
   function compileComprehension(node) {
     const { iterVar, iterRange, accuVar, accuInit, loopCondition, loopStep, result } = node
 
-    // Detect if iterVar is used in the result expression.
-    // If so, we must save the element to the accumulator on early exit and when
-    // the loop completes normally, so that result can access it via IDX_ACCU.
-    // This is needed for cel.bind(x, val, body) where body references x.
-    const iterVarInResult = iterVar !== accuVar && subtreeReferencesIdent(result, iterVar)
+    compileNode(iterRange)
+    const iterInit = emitJump(OP.ITER_INIT)
+    compileNode(accuInit)
 
-    // Push comprehension scope
-    const scope = new Map()
-    // iterVar binds first (as 'iter' kind = IDX_ITER_ELEM during loop body)
-    scope.set(iterVar, { kind: 'iter' })
-    // accuVar binds second (as 'accu' kind = IDX_ACCU)
-    // If iterVar === accuVar, this overwrites to 'accu' which is fine
-    // (same name, same VM slot effectively)
-    scope.set(accuVar, { kind: 'accu' })
+    const iterSlot = compScopeStack.length * 2
+    const accuSlot = iterSlot + 1
+    if (accuSlot + 1 > localCount) localCount = accuSlot + 1
+    // the accumulator binds last, so a loop whose two variables share a name reads the accumulator
+    const scope = new Map([[iterVar, iterSlot], [accuVar, accuSlot]])
     compScopeStack.push(scope)
 
-    // 1. Compile the range
-    compileNode(iterRange)
-    emit(OP.ITER_INIT)
-
-    // 2. Set up accumulator
-    const accuConstIdx = tryGetConstIdx(accuInit)
-    if (accuConstIdx !== null) {
-      emit(OP.ACCUM_PUSH, accuConstIdx)
-    } else {
-      // Compile accuInit (e.g. List([])), then use ACCUM_PUSH with sentinel
-      compileNode(accuInit)
-      emit(OP.ACCUM_PUSH, ACCUM_PUSH_FROM_STACK)
-    }
-
-    // 3. Loop start
+    emit(OP.STORE_LOCAL, accuSlot)
     const loopStart = instrs.length
-
-    // 4. ITER_NEXT — jump to done if exhausted
-    const iterNext = emitJump(OP.ITER_NEXT)  // operand will be patched
-
-    // 5. Compile loop condition
-    // Use JUMP_IF_FALSE_K (peek/keep): keeps condition on stack so the fall-through
-    // POP can discard it cleanly, and the early-exit path knows to pop it too.
+    const iterNext = emitJump(OP.ITER_NEXT)
+    emit(OP.STORE_LOCAL, iterSlot)
     compileNode(loopCondition)
-    const jumpExitEarly = emitJump(OP.JUMP_IF_FALSE_K)
-    // condition was true — K variant kept it on stack; discard it now
+    const jumpExit = emitJump(OP.JUMP_IF_FALSE_K)
     emit(OP.POP)
-    // stack is now: [iter, elem]
-
-    // 6. Compile loop step (produces new accumulator value)
     compileNode(loopStep)
-    // stack: [iter, elem, new_accu]
-
-    // 7. Update accumulator and pop element
-    emit(OP.ACCUM_SET)  // pops new_accu into accu register; stack: [iter, elem]
-    emit(OP.POP)        // discard elem; stack: [iter]
-
-    // 8. Jump back to loop start
-    const jumpBack = emitJump(OP.JUMP)
-    patchJump(jumpBack, loopStart)
-
-    // 9. Exit early path: condition was false
-    //    K variant kept 'false' on stack: [iter, elem, false]
-    patchJump(jumpExitEarly, instrs.length)
-    emit(OP.POP)  // discard the kept 'false'; stack: [iter, elem]
-    if (iterVarInResult) {
-      // Save element to accumulator so result can access it via IDX_ACCU
-      emit(OP.ACCUM_SET)  // pops elem, saves to accumulator; stack: [iter]
-    } else {
-      emit(OP.POP)  // discard elem; stack: [iter]
-    }
-
-    // 10. Done label — patch ITER_NEXT jump here (iterator exhausted)
+    emit(OP.STORE_LOCAL, accuSlot)
+    patchJump(emitJump(OP.JUMP), loopStart)
+    patchJump(jumpExit, instrs.length)
+    emit(OP.POP)
     patchJump(iterNext, instrs.length)
-
-    // 11. Pop iterator
     emit(OP.ITER_POP)
-
-    // 12. For result, if iterVar is used there, remap it to 'accu'
-    if (iterVarInResult) {
-      scope.set(iterVar, { kind: 'accu' })
-    }
-
-    // 13. Compile result expression
     compileNode(result)
+    patchJump(iterInit, instrs.length)
 
-    // Pop comprehension scope
     compScopeStack.pop()
-  }
-
-  // Try to get a const pool index for a simple literal node.
-  // Returns index or null if not directly const-pool-able.
-  function tryGetConstIdx(node) {
-    switch (node.type) {
-      case 'NullLit':   return addConst(TAG_NULL,   null)
-      case 'BoolLit':   return addConst(TAG_BOOL,   node.value)
-      case 'IntLit':    return addConst(TAG_INT64,  node.value)
-      case 'UintLit':   return addConst(TAG_UINT64, node.value)
-      case 'FloatLit':  return addConst(TAG_DOUBLE, node.value)
-      case 'StringLit': return addConst(TAG_STRING, node.value)
-      default:          return null
-    }
   }
 
   // ── 6. Compile root node + emit RETURN ────────────────────────────────────
@@ -1084,6 +882,7 @@ export function compile(ast, options = {}) {
   return {
     consts,
     varTable,
+    localCount,
     instrs,
     debugInfo: emitDebug ? debugEntries : null,
   }

@@ -1,5 +1,5 @@
 // Type-level smoke test — verifies .d.ts accuracy.
-// Run: bun x tsc --noEmit --strict --moduleResolution nodenext --module nodenext --target esnext test/types.test.ts
+// Run: bun run typecheck
 
 import {
   compile, evaluate, run, fromBase64, toBase64,
@@ -43,10 +43,12 @@ const _line: number = lexErr.line
 const _col: number = lexErr.col
 
 const parseErr = new ParseError('bad', 1, 1)
-const _pline: number = parseErr.line
-const _pcol: number = parseErr.col
+const _pline: number | undefined = parseErr.line
+const _pcol: number | undefined = parseErr.col
 
 const _checkErr: CheckError = new CheckError('bad')
+const _checkAt: CheckError = new CheckError('bad', 1, 5)
+const _checkLine: number | undefined = _checkAt.line
 const _compErr: CompileError = new CompileError('bad')
 const _evalErr: EvaluationError = new EvaluationError('bad')
 
@@ -55,3 +57,20 @@ const _bcErr: BytecodeError = new BytecodeError('bad')
 
 // All errors extend Error
 const errors: Error[] = [lexErr, parseErr, _checkErr, _compErr, _evalErr, _envErr, _bcErr]
+
+// --- Typed environment ---
+
+const typed = new Environment({
+  limits: { maxAstNodes: 500, maxCost: 100_000 },
+  library: { exclude: ['matches'] },
+})
+  .registerType('Order', { qty: 'double', status: 'string' })
+  .registerVariable('orders', 'list<Order>')
+  .registerVariable('captured', 'map<string, double>')
+  .registerFunction('clamp(double, double, double): double', (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi))
+  .registerFunction('Order.notional(double): double', (o: { qty: number }, price: number) => o.qty * price)
+  .registerMethod('string.shout(): string', (s: string) => s.toUpperCase())
+
+const resultType: string = typed.check('orders.exists(o, o.qty > 1.0)')
+const call: (activation?: Record<string, unknown>) => unknown = typed.program('size(orders)')
+const narrowed = new Environment({ library: { include: ['size', 'exists'] } })

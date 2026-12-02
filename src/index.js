@@ -7,11 +7,8 @@
 //   fromBase64(b64)                                → Uint8Array  (decode Base64 → bytecode; throws BytecodeError)
 //   toBase64(bytecode)                             → string      (encode bytecode → Base64)
 
-import { tokenize } from './lexer.js'
-import { parse }    from './parser.js'
-import { check }    from './checker.js'
-import { compile as compileAst } from './compiler.js'
-import { encode, decode, toBase64, fromBase64 } from './bytecode.js'
+import { build } from './pipeline.js'
+import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram } from './vm.js'
 
 // Re-export error types for user convenience
@@ -24,7 +21,8 @@ export { EnvironmentError }  from './environment.js'
 export { BytecodeError }     from './bytecode.js'
 export { Environment } from './environment.js'
 
-// Compiled bytecode cache: source string → Uint8Array
+// Compiled bytecode cache: source string → Uint8Array, the oldest dropped past CACHE_LIMIT
+const CACHE_LIMIT = 1024
 const cache = new Map()
 
 // Decoded program cache: Uint8Array reference → decoded program object
@@ -55,17 +53,12 @@ export function compile(src, options = {}) {
   const useCache = options.cache !== false
   if (useCache && !options.env && cache.has(src)) return cache.get(src)
 
-  const tokens  = tokenize(src)
-  const limits  = options.env && options.env.limits ? options.env.limits : undefined
-  const ast     = parse(tokens, limits)
-  const checked = check(ast)
-  const program = compileAst(checked, {
-    debugInfo: options.debugInfo || false,
-    env: options.env || null,
-  })
-  const bytes   = encode(program)
+  const { bytes } = build(src, options.env || null, options.debugInfo || false)
 
-  if (useCache && !options.env) cache.set(src, bytes)
+  if (useCache && !options.env) {
+    if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value)
+    cache.set(src, bytes)
+  }
   return bytes
 }
 

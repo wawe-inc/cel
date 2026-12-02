@@ -1,7 +1,8 @@
-// Environment — declaration builder for CEL-VM
+// Environment — declarations an expression is checked and evaluated against
 //
-// Collects custom function, constant, and variable declarations.
-// Produces a plain config object consumed by compiler and VM.
+// Collects constants, object types, variables, custom functions and methods, the subset of the
+// standard library an expression may call, and the limits of parsing and evaluation. Produces a plain
+// config object consumed by the checker, the compiler and the VM.
 
 export class EnvironmentError extends Error {
   constructor(msg) {
@@ -10,12 +11,13 @@ export class EnvironmentError extends Error {
   }
 }
 
-import { tokenize } from './lexer.js'
-import { parse } from './parser.js'
-import { check } from './checker.js'
-import { compile as compileAst } from './compiler.js'
-import { encode, decode } from './bytecode.js'
+import { build } from './pipeline.js'
+import { decode } from './bytecode.js'
 import { evaluate as evalProgram, evaluateDebug as evalProgramDebug } from './vm.js'
+import { LIBRARY_NAMES } from './library.js'
+import {
+  DYN, parseType, parseSignature, equals, objectNames, isReservedTypeName,
+} from './types.js'
 
 // Decoded program cache: Uint8Array reference → decoded program object
 const decodeCache = new WeakMap()
@@ -38,6 +40,9 @@ const TAG_DOUBLE = 4
 const TAG_STRING = 5
 const TAG_BYTES  = 6
 
+// Compiled expressions an environment keeps, the oldest dropped first
+const CACHE_LIMIT = 1024
+
 // First custom function BUILTIN ID (0–127 reserved for builtins)
 const CUSTOM_ID_BASE = 128
 
@@ -51,27 +56,50 @@ const TYPE_TAGS = {
   null:   TAG_NULL,
 }
 
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+const TYPE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+function typeOf(src, what) {
+  try {
+    return parseType(src)
+  } catch (e) {
+    throw new EnvironmentError(`${what}: ${e.message}`)
+  }
+}
+
 export class Environment {
   /**
    * @param {object} [options]
-   * @param {object} [options.limits] — parser limits for DoS protection
+   * @param {object} [options.limits] — limits of parsing, and of evaluation
    * @param {number} [options.limits.maxAstNodes]      — max AST nodes
    * @param {number} [options.limits.maxDepth]          — max nesting depth
    * @param {number} [options.limits.maxListElements]   — max list literal elements
    * @param {number} [options.limits.maxMapEntries]     — max map literal entries
    * @param {number} [options.limits.maxCallArguments]  — max function call arguments
+   * @param {number} [options.limits.maxCost]           — max cost of one evaluation: an instruction is 1, and a
+   *   string, list or bytes value an instruction makes adds its length; exceeding it throws EvaluationError
+   * @param {object} [options.library] — the part of the standard library expressions may call
+   * @param {string[]} [options.library.include] — only these functions, methods and macros
+   * @param {string[]} [options.library.exclude] — all but these
    */
   constructor(options = {}) {
     this._constants = new Map()       // name → {tag, value}
-    this._functions = new Map()       // name → [{id, impl, arity}]  (overloads)
-    this._methods = new Map()         // name → [{id, impl, arity}]  (overloads)
-    this._declaredVars = null         // null = permissive; Map = strict
+    this._functions = new Map()       // name → [{id, impl, arity, receiver, params, result}]  (overloads)
+    this._methods = new Map()         // name → [{id, impl, arity, receiver, params, result}]  (overloads)
+    this._types = new Map()           // object type name → { field: type string }
+    this._declaredVars = null         // null = permissive; Map name → type string = strict
     this._nextCustomId = CUSTOM_ID_BASE
     this._debug = false
     this._limits = options.limits || null
-    this._cache = new Map()           // source string → Uint8Array
+    this._library = resolveLibrary(options.library)
+    this._cache = new Map()           // source string → { bytes, type }
     this._configDirty = true          // invalidate cache on registration
     this._cachedConfig = null
+    const maxCost = this._limits && this._limits.maxCost
+    if (maxCost !== undefined && maxCost !== null && !(typeof maxCost === 'number' && maxCost > 0)) {
+      throw new EnvironmentError(`limits.maxCost must be a number above 0`)
+    }
+    this._maxCost = maxCost ?? Infinity
   }
 
   /**
@@ -102,54 +130,123 @@ export class Environment {
   }
 
   /**
-   * Register a custom global function.
-   * @param {string} name     - function name as used in expressions
-   * @param {number} arity    - number of arguments
-   * @param {Function} impl   - JavaScript implementation
+   * Register an object type: a value with these fields, each of the type its string names. A variable,
+   * a field or a function may then name the type. Fields may name types registered later.
+   *
+   * @param {string} name - such as 'Order', or a qualified 'trading.Order'
+   * @param {Record<string, string>} fields - field name → type string, such as { qty: 'double', legs: 'list<Order>' }
    * @returns {this}
    */
-  registerFunction(name, arity, impl) {
-    if (typeof impl !== 'function') throw new EnvironmentError(`impl for '${name}' must be a function`)
-    if (this._constants.has(name)) {
-      throw new EnvironmentError(`'${name}' is already registered as a constant`)
+  registerType(name, fields) {
+    if (!TYPE_NAME.test(name) || /^[A-Z]$/.test(name)) throw new EnvironmentError(`'${name}' cannot name a type`)
+    if (isReservedTypeName(name)) throw new EnvironmentError(`'${name}' is a built-in type`)
+    if (this._types.has(name)) throw new EnvironmentError(`type '${name}' is already registered`)
+    if (fields === null || typeof fields !== 'object') throw new EnvironmentError(`fields of type '${name}' must be an object`)
+    for (const [field, type] of Object.entries(fields)) {
+      if (!IDENT.test(field)) throw new EnvironmentError(`'${field}' cannot name a field of '${name}'`)
+      typeOf(type, `field '${field}' of '${name}'`)
     }
-    const overloads = this._functions.get(name) || []
-    if (overloads.some(o => o.arity === arity)) {
-      throw new EnvironmentError(`'${name}' with arity ${arity} is already registered`)
-    }
-    const id = this._nextCustomId++
-    overloads.push({ id, impl, arity })
-    this._functions.set(name, overloads)
+    this._types.set(name, { ...fields })
     this._invalidate()
     return this
   }
 
   /**
-   * Register a custom method (called on a receiver).
-   * @param {string} name     - method name as used in expressions (e.g. 'double')
-   * @param {number} arity    - number of arguments EXCLUDING the receiver
-   * @param {Function} impl   - (receiver, ...args) => result
+   * Register a custom global function, in either of two forms:
+   *
+   *   registerFunction('clamp(double, double, double): double', impl)  — typed by its signature
+   *   registerFunction('clamp', 3, impl)                               — arguments and result of dyn
+   *
+   * A signature with a receiver, as 'string.title(): string', registers a method. A name may be
+   * qualified, as 'fin.clamp'. Several overloads may share a name, as long as their parameters differ.
+   *
+   * @param {string} nameOrSignature
+   * @param {number|Function} arityOrImpl
+   * @param {Function} [impl]
    * @returns {this}
    */
-  registerMethod(name, arity, impl) {
-    if (typeof impl !== 'function') throw new EnvironmentError(`impl for '${name}' must be a function`)
-    const overloads = this._methods.get(name) || []
-    if (overloads.some(o => o.arity === arity)) {
-      throw new EnvironmentError(`method '${name}' with arity ${arity} is already registered`)
+  registerFunction(nameOrSignature, arityOrImpl, impl) {
+    const overload = this._overload(nameOrSignature, arityOrImpl, impl, false)
+    const into = overload.receiver ? this._methods : this._functions
+    if (!overload.receiver && this._constants.has(overload.name)) {
+      throw new EnvironmentError(`'${overload.name}' is already registered as a constant`)
     }
-    const id = this._nextCustomId++
-    overloads.push({ id, impl, arity })
-    this._methods.set(name, overloads)
-    this._invalidate()
+    this._add(into, overload)
     return this
   }
 
   /**
-   * Declare a variable that must exist in the activation at evaluation time.
-   * Calling this at least once enables "strict mode": the compiler will reject
-   * references to undeclared variables.
+   * Register a custom method (called on a receiver), in either of two forms:
+   *
+   *   registerMethod('string.title(): string', impl)  — typed by its signature
+   *   registerMethod('title', 0, impl)                — any receiver, arguments and result of dyn
+   *
+   * The implementation takes the receiver first: (receiver, ...args) => result.
+   *
+   * @param {string} nameOrSignature
+   * @param {number|Function} arityOrImpl - number of arguments EXCLUDING the receiver
+   * @param {Function} [impl]
+   * @returns {this}
+   */
+  registerMethod(nameOrSignature, arityOrImpl, impl) {
+    const overload = this._overload(nameOrSignature, arityOrImpl, impl, true)
+    if (!overload.receiver) throw new EnvironmentError(`a method needs a receiver: '${nameOrSignature}'`)
+    this._add(this._methods, overload)
+    return this
+  }
+
+  /** @private */
+  _overload(nameOrSignature, arityOrImpl, impl, method) {
+    if (typeof arityOrImpl === 'number') {
+      const name = nameOrSignature
+      if (typeof impl !== 'function') throw new EnvironmentError(`impl for '${name}' must be a function`)
+      if (!Number.isInteger(arityOrImpl) || arityOrImpl < 0) throw new EnvironmentError(`arity of '${name}' must be a whole number`)
+      return {
+        name,
+        impl,
+        arity: arityOrImpl,
+        receiver: method ? DYN : null,
+        params: Array(arityOrImpl).fill(DYN),
+        result: DYN,
+        untyped: true,
+      }
+    }
+    if (typeof arityOrImpl !== 'function') {
+      throw new EnvironmentError(`impl for '${nameOrSignature}' must be a function`)
+    }
+    let sig
+    try {
+      sig = parseSignature(nameOrSignature, (name) => this._types.has(name))
+    } catch (e) {
+      throw new EnvironmentError(`signature '${nameOrSignature}': ${e.message}`)
+    }
+    return { ...sig, impl: arityOrImpl, arity: sig.params.length, untyped: false }
+  }
+
+  /** @private */
+  _add(into, overload) {
+    const overloads = into.get(overload.name) || []
+    const clash = overloads.find(o =>
+      o.arity === overload.arity && (o.untyped || overload.untyped || (
+        equals(o.receiver ?? DYN, overload.receiver ?? DYN) && o.params.every((p, i) => equals(p, overload.params[i]))
+      )))
+    if (clash) {
+      const what = overload.receiver ? 'method' : 'function'
+      throw new EnvironmentError(`${what} '${overload.name}' with arity ${overload.arity} is already registered`)
+    }
+    const id = this._nextCustomId++
+    overloads.push({ ...overload, id })
+    into.set(overload.name, overloads)
+    this._invalidate()
+  }
+
+  /**
+   * Declare a variable that must exist in the activation at evaluation time, of the type its string names:
+   * 'double', 'list<Order>', 'map<string, double>', a registered object type, or 'dyn' for anything.
+   * Calling this at least once enables "strict mode": the compiler rejects references to undeclared variables.
+   *
    * @param {string} name
-   * @param {string} type - CEL type name (informational; no runtime enforcement yet)
+   * @param {string} type
    * @returns {this}
    */
   registerVariable(name, type) {
@@ -157,6 +254,7 @@ export class Environment {
     if (this._declaredVars.has(name)) {
       throw new EnvironmentError(`variable '${name}' is already registered`)
     }
+    typeOf(type, `variable '${name}'`)
     this._declaredVars.set(name, type)
     this._invalidate()
     return this
@@ -169,6 +267,30 @@ export class Environment {
     this._cachedConfig = null
   }
 
+  /** @private Compile and check, cached by source. */
+  _compiled(src, options = {}) {
+    const useCache = options.cache !== false
+    if (useCache && this._cache.has(src)) return this._cache.get(src)
+
+    const entry = build(src, this.toConfig(), this._debug || options.debugInfo || false)
+
+    if (useCache) {
+      if (this._cache.size >= CACHE_LIMIT) this._cache.delete(this._cache.keys().next().value)
+      this._cache.set(src, entry)
+    }
+    return entry
+  }
+
+  /**
+   * Check a CEL expression and return the type of its result, such as 'bool', 'double' or 'list<Order>'.
+   * 'dyn' is a result the checker cannot know. Throws what compile() throws.
+   * @param {string} src
+   * @returns {string}
+   */
+  check(src) {
+    return this._compiled(src).type
+  }
+
   /**
    * Compile a CEL expression within this environment.
    * @param {string} src
@@ -176,21 +298,7 @@ export class Environment {
    * @returns {Uint8Array}
    */
   compile(src, options = {}) {
-    const useCache = options.cache !== false
-    if (useCache && this._cache.has(src)) return this._cache.get(src)
-
-    const config = this.toConfig()
-    const tokens  = tokenize(src)
-    const ast     = parse(tokens, this._limits)
-    const checked = check(ast)
-    const program = compileAst(checked, {
-      debugInfo: this._debug || options.debugInfo || false,
-      env: config,
-    })
-    const bytes = encode(program)
-
-    if (useCache) this._cache.set(src, bytes)
-    return bytes
+    return this._compiled(src, options).bytes
   }
 
   /**
@@ -203,7 +311,7 @@ export class Environment {
     const program = cachedDecode(bytecode)
     const config = this.toConfig()
     const evalFn = this._debug ? evalProgramDebug : evalProgram
-    return evalFn(program, activation || {}, config.functionTable)
+    return evalFn(program, activation || {}, config.functionTable, this._maxCost)
   }
 
   /**
@@ -217,7 +325,8 @@ export class Environment {
     const decoded = decode(bytecode)
     const config = this.toConfig()
     const evalFn = this._debug ? evalProgramDebug : evalProgram
-    return (activation) => evalFn(decoded, activation || {}, config.functionTable)
+    const maxCost = this._maxCost
+    return (activation) => evalFn(decoded, activation || {}, config.functionTable, maxCost)
   }
 
   /**
@@ -233,6 +342,30 @@ export class Environment {
 
   toConfig() {
     if (!this._configDirty && this._cachedConfig) return this._cachedConfig
+
+    // Object types: every type a field names must be registered
+    const objects = new Map()
+    for (const [name, fields] of this._types) {
+      const resolved = new Map()
+      for (const [field, src] of Object.entries(fields)) {
+        resolved.set(field, this._known(typeOf(src, `field '${field}' of '${name}'`), `field '${field}' of '${name}'`))
+      }
+      objects.set(name, resolved)
+    }
+
+    let variables = null
+    if (this._declaredVars) {
+      variables = new Map()
+      for (const [name, src] of this._declaredVars) {
+        variables.set(name, this._known(typeOf(src, `variable '${name}'`), `variable '${name}'`))
+      }
+    }
+
+    for (const overloads of [...this._functions.values(), ...this._methods.values()]) {
+      for (const o of overloads) {
+        for (const t of [o.receiver ?? DYN, ...o.params, o.result]) this._known(t, `'${o.name}'`)
+      }
+    }
 
     // Build ordered function table (array indexed by id - CUSTOM_ID_BASE)
     const functionTable = new Array(this._nextCustomId - CUSTOM_ID_BASE)
@@ -252,10 +385,36 @@ export class Environment {
       customFunctions: new Map(this._functions),
       customMethods: new Map(this._methods),
       declaredVars: this._declaredVars ? new Map(this._declaredVars) : null,
+      variables,
+      objects,
+      library: this._library,
       functionTable,
       limits: this._limits,
     }
     this._configDirty = false
     return this._cachedConfig
   }
+
+  /** @private A type, once every object type it names is registered. */
+  _known(type, what) {
+    for (const name of objectNames(type)) {
+      if (!this._types.has(name)) throw new EnvironmentError(`${what}: unknown type '${name}'`)
+    }
+    return type
+  }
+}
+
+function resolveLibrary(library) {
+  if (library === undefined || library === null) return null
+  const { include, exclude } = library
+  if (include !== undefined && exclude !== undefined) {
+    throw new EnvironmentError(`library takes include or exclude, not both`)
+  }
+  const names = include ?? exclude
+  if (!Array.isArray(names)) throw new EnvironmentError(`library.include or library.exclude must be a list of names`)
+  for (const name of names) {
+    if (!LIBRARY_NAMES.has(name)) throw new EnvironmentError(`library has no '${name}'`)
+  }
+  if (include !== undefined) return new Set(include)
+  return new Set([...LIBRARY_NAMES].filter(name => !exclude.includes(name)))
 }

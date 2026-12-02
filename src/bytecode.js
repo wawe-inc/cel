@@ -29,11 +29,14 @@ export const OP = {
   NOT: 22, XOR: 23,
   BUILD_LIST: 24, BUILD_MAP: 25, INDEX: 26, IN: 27,
   SELECT: 28, HAS_FIELD: 29, CALL: 30, SIZE: 31,
-  ITER_INIT: 32, ITER_NEXT: 33, ITER_POP: 34, ACCUM_PUSH: 35, ACCUM_SET: 36,
+  ITER_INIT: 32, ITER_NEXT: 33, ITER_POP: 34, LOAD_LOCAL: 35, STORE_LOCAL: 36,
   OPT_SELECT: 37, OPT_NONE: 38, OPT_OF: 39, OPT_OR_VALUE: 40, OPT_CHAIN: 41,
   LOGICAL_AND: 42, LOGICAL_OR: 43, OPT_INDEX: 44, OPT_HAS_VALUE: 45, OPT_OF_NON_ZERO: 46,
   ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
+  LOAD_VAR_OR_TYPE: 50,
 };
+
+const MAX_OP = Math.max(...Object.values(OP));
 
 // ---------------------------------------------------------------------------
 // Builtin function IDs
@@ -64,6 +67,7 @@ export const BUILTIN = {
   MATH_BIT_AND: 59, MATH_BIT_OR: 60, MATH_BIT_XOR: 61, MATH_BIT_NOT: 62,
   MATH_BIT_SHIFT_LEFT: 63, MATH_BIT_SHIFT_RIGHT: 64,
   STRING_FORMAT: 65,
+  OPT_VALUE: 66, OPT_OR: 67,
 };
 
 // ---------------------------------------------------------------------------
@@ -88,8 +92,8 @@ const TAG_BYTES  = 6;
 const OPERAND_WIDTH = new Uint8Array(64);
 // 2-byte unsigned operands
 for (const op of [
-  OP.PUSH_CONST, OP.LOAD_VAR, OP.SELECT, OP.HAS_FIELD,
-  OP.OPT_SELECT, OP.ACCUM_PUSH, OP.BUILD_LIST, OP.BUILD_MAP,
+  OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.SELECT, OP.HAS_FIELD,
+  OP.OPT_SELECT, OP.LOAD_LOCAL, OP.STORE_LOCAL, OP.BUILD_LIST, OP.BUILD_MAP,
 ]) {
   OPERAND_WIDTH[op] = 2;
 }
@@ -97,7 +101,7 @@ for (const op of [
 for (const op of [
   OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
   OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_NEXT, OP.OPT_CHAIN,
+  OP.ITER_INIT, OP.ITER_NEXT, OP.OPT_CHAIN,
 ]) {
   OPERAND_WIDTH[op] = 2;
 }
@@ -112,7 +116,7 @@ const SIGNED_OPERAND = new Uint8Array(64);
 for (const op of [
   OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
   OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_NEXT, OP.OPT_CHAIN,
+  OP.ITER_INIT, OP.ITER_NEXT, OP.OPT_CHAIN,
 ]) {
   SIGNED_OPERAND[op] = 1;
 }
@@ -122,7 +126,7 @@ for (const op of [
 // ---------------------------------------------------------------------------
 
 const MAGIC   = 0x4345; // "CE"
-const VERSION = 1;
+const VERSION = 2;
 const FLAG_DEBUG = 0x01;
 
 // ---------------------------------------------------------------------------
@@ -332,9 +336,10 @@ export function encode(program) {
 
 /**
  * Decode a Uint8Array back to a program object.
+ * Every operand is checked against what it refers to, so a program that decodes cannot read past its pools or jump out of itself.
  *
  * @param {Uint8Array} bytes
- * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null }}
+ * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null }}
  */
 export function decode(bytes) {
   // Verify checksum
@@ -428,17 +433,40 @@ export function decode(bytes) {
   const instrCount = readU32();
   const opcodes = new Uint8Array(instrCount);
   const instrOperands = new Int32Array(instrCount);
+  let localCount = 0;
   for (let i = 0; i < instrCount; i++) {
     const op = readU8();
+    if (op > MAX_OP) throw new BytecodeError(`Unknown opcode ${op} at instruction ${i}`);
     opcodes[i] = op;
-    const width = OPERAND_WIDTH[op] ?? 0;
+    const width = OPERAND_WIDTH[op];
+    let operand = 0;
     if (width === 2) {
-      instrOperands[i] = SIGNED_OPERAND[op] ? readI16() : readU16();
+      operand = SIGNED_OPERAND[op] ? readI16() : readU16();
     } else if (width === 3) {
       // CALL: bit-pack builtinId (u16) and argc (u8) into one i32
-      instrOperands[i] = (readU16() << 16) | readU8();
-    } else if (width !== 0) {
-      throw new BytecodeError(`Unknown operand width ${width} for opcode ${op}`);
+      operand = (readU16() << 16) | readU8();
+    }
+    instrOperands[i] = operand;
+    switch (op) {
+      case OP.PUSH_CONST:
+        if (operand >= constCount) throw new BytecodeError(`Constant ${operand} out of range at instruction ${i}`);
+        break;
+      case OP.SELECT: case OP.HAS_FIELD: case OP.OPT_SELECT:
+        if (operand >= constCount || typeof consts[operand] !== 'string') {
+          throw new BytecodeError(`Field name ${operand} is no string constant at instruction ${i}`);
+        }
+        break;
+      case OP.LOAD_VAR: case OP.LOAD_VAR_OR_TYPE:
+        if (operand >= varCount) throw new BytecodeError(`Variable ${operand} out of range at instruction ${i}`);
+        break;
+      case OP.LOAD_LOCAL: case OP.STORE_LOCAL:
+        if (operand + 1 > localCount) localCount = operand + 1;
+        break;
+      default:
+        if (SIGNED_OPERAND[op]) {
+          const target = i + 1 + operand;
+          if (target < 0 || target > instrCount) throw new BytecodeError(`Jump out of the program at instruction ${i}`);
+        }
     }
   }
 
@@ -454,7 +482,7 @@ export function decode(bytes) {
     }
   }
 
-  return { consts, constUintFlags, hasUintConsts, varTable, opcodes, operands: instrOperands, debugInfo };
+  return { consts, constUintFlags, hasUintConsts, varTable, localCount, opcodes, operands: instrOperands, debugInfo };
 }
 
 // ---------------------------------------------------------------------------

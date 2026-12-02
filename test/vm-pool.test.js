@@ -155,13 +155,13 @@ describe('VM vars pool', () => {
     assert.equal(env.run('inner(z)', { z: 5n }), 6n)
   })
 
-  it('null activation yields undefined vars and does not leak prior values', () => {
+  it('null activation leaves vars unbound and does not leak prior values', () => {
     // After evaluate(bc, {x:42n}) the pool's slot 0 is cleared to undefined
     // in the finally. A follow-up evaluate(bc, null) must skip the fill
-    // loop and still see undefined (not the prior 42n).
+    // loop and find x unbound (not the prior 42n).
     const bc = compile('x')
     assert.equal(evaluate(bc, { x: 42n }), 42n)
-    assert.equal(evaluate(bc, null), undefined)
+    assert.throws(() => evaluate(bc, null), /no such variable: 'x'/)
   })
 
   it('heap refs in activation are released after evaluate', async () => {

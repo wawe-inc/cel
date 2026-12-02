@@ -1,16 +1,24 @@
-// Type definitions for cel-vm
+// Type definitions for @wawe-inc/cel
 
-/** CEL value type names used for constant and variable declarations. */
-export type CelTypeName =
+/** Types a constant may be registered as. */
+export type CelConstantType =
   | "int"
   | "uint"
   | "double"
   | "string"
   | "bool"
   | "bytes"
-  | "null"
-  | "map"
-  | "list";
+  | "null";
+
+/** @deprecated Use `CelConstantType`; a variable's type is any type string. */
+export type CelTypeName = CelConstantType | "map" | "list";
+
+/**
+ * A CEL type written as a string: `int`, `uint`, `double`, `bool`, `string`, `bytes`, `null_type`,
+ * `timestamp`, `duration`, `type`, `dyn`, `list<T>`, `map<K, V>`, `optional<T>`, or the name of an
+ * object type registered with `Environment.registerType()`. `list`, `map` and `optional` alone hold `dyn`.
+ */
+export type CelType = string;
 
 /** Options for `compile()`. */
 export interface CompileOptions {
@@ -27,9 +35,12 @@ export interface FunctionOverload {
   id: number;
   impl: Function;
   arity: number;
+  name: string;
+  /** Whether it was registered by name and arity, every type `dyn`. */
+  untyped: boolean;
 }
 
-/** Parser limits for DoS protection. */
+/** Limits of parsing, for DoS protection. */
 export interface ParserLimits {
   maxAstNodes?: number;
   maxDepth?: number;
@@ -38,18 +49,39 @@ export interface ParserLimits {
   maxCallArguments?: number;
 }
 
+/** Limits of parsing and of evaluation. */
+export interface Limits extends ParserLimits {
+  /**
+   * The most one evaluation may cost: a loop iteration costs 1, and a string, list, bytes or map that an
+   * operation builds or reads whole costs its length. Exceeding it throws EvaluationError. Unlimited when left out.
+   */
+  maxCost?: number;
+}
+
+/** The part of the standard library an environment's expressions may call, by name: `size`, `matches`, `math.abs`, `exists`, `cel.bind`… */
+export type LibrarySubset = { include: string[] } | { exclude: string[] };
+
+export interface EnvironmentOptions {
+  limits?: Limits;
+  library?: LibrarySubset;
+}
+
 /** Internal config produced by `Environment.toConfig()`. */
 export interface EnvironmentConfig {
   constants: Map<string, { tag: number; value: unknown }>;
   customFunctions: Map<string, FunctionOverload[]>;
   customMethods: Map<string, FunctionOverload[]>;
   declaredVars: Map<string, string> | null;
+  variables: Map<string, object> | null;
+  objects: Map<string, Map<string, object>>;
+  library: Set<string> | null;
   functionTable: Function[];
-  limits: ParserLimits | null;
+  limits: Limits | null;
 }
 
 /**
- * Compile a CEL source string to bytecode.
+ * Compile a CEL source string to bytecode. Without `options.env`, nothing is type-checked: types are left
+ * to evaluation.
  *
  * @param src - CEL expression
  * @param options - compilation options
@@ -64,7 +96,7 @@ export function compile(src: string, options?: CompileOptions): Uint8Array;
  * @param bytecode - output of `compile()`
  * @param activation - variable bindings
  * @returns evaluation result
- * @throws {EvaluationError}
+ * @throws {EvaluationError | BytecodeError}
  */
 export function evaluate(
   bytecode: Uint8Array,
@@ -117,13 +149,13 @@ export function run(
 ): unknown;
 
 /**
- * Declaration builder for CEL-VM environments.
+ * Declarations an expression is checked and evaluated against.
  *
- * Register custom functions, constants, methods, and variable declarations.
- * Provides compile/evaluate/run methods that automatically inject the environment.
+ * Every expression compiled in an environment is type-checked against its variables, object types,
+ * constants and functions; a call or operator none of whose overloads takes its arguments throws CheckError.
  */
 export class Environment {
-  constructor(options?: { limits?: ParserLimits });
+  constructor(options?: EnvironmentOptions);
 
   /**
    * Enable debug mode: compile emits source positions, evaluate enriches errors.
@@ -138,10 +170,27 @@ export class Environment {
    * @param type - CEL type
    * @param value - constant value
    */
-  registerConstant(name: string, type: CelTypeName, value: unknown): this;
+  registerConstant(name: string, type: CelConstantType, value: unknown): this;
 
   /**
-   * Register a custom global function.
+   * Register an object type: a value with these fields, each of the type its string names. Fields may
+   * name types registered later; a function taking it as a receiver must be registered after it.
+   *
+   * @param name - type name, such as `Order`
+   * @param fields - field name → type string, such as `{ qty: 'double', legs: 'list<Order>' }`
+   */
+  registerType(name: string, fields: Record<string, CelType>): this;
+
+  /**
+   * Register a custom function typed by its signature: `'clamp(double, double, double): double'`, or
+   * `'string.title(): string'` for a method. Overloads of a name must differ in their parameters.
+   *
+   * @param signature - `[receiver.]name(params): result`, the name possibly qualified
+   * @param impl - JavaScript implementation; a method takes its receiver first
+   */
+  registerFunction(signature: string, impl: (...args: any[]) => unknown): this;
+  /**
+   * Register a custom global function whose arguments and result are `dyn`.
    *
    * @param name - function name as used in CEL expressions
    * @param arity - number of arguments
@@ -150,11 +199,18 @@ export class Environment {
   registerFunction(
     name: string,
     arity: number,
-    impl: (...args: unknown[]) => unknown,
+    impl: (...args: any[]) => unknown,
   ): this;
 
   /**
-   * Register a custom method callable on a receiver value.
+   * Register a custom method typed by its signature, as `'string.title(): string'`.
+   *
+   * @param signature - `receiver.name(params): result`
+   * @param impl - `(receiver, ...args) => result`
+   */
+  registerMethod(signature: string, impl: (receiver: any, ...args: any[]) => unknown): this;
+  /**
+   * Register a custom method on a receiver of any type, whose arguments and result are `dyn`.
    *
    * @param name - method name as used in CEL expressions
    * @param arity - number of arguments excluding the receiver
@@ -163,24 +219,32 @@ export class Environment {
   registerMethod(
     name: string,
     arity: number,
-    impl: (receiver: unknown, ...args: unknown[]) => unknown,
+    impl: (receiver: any, ...args: any[]) => unknown,
   ): this;
 
   /**
-   * Declare a variable. Calling this at least once enables strict mode:
+   * Declare a variable of a type. Calling this at least once enables strict mode:
    * the compiler will reject references to undeclared variables.
    *
    * @param name - variable name
-   * @param type - CEL type name (informational)
+   * @param type - CEL type, such as `double`, `list<Order>` or `map<string, double>`
    */
-  registerVariable(name: string, type: string): this;
+  registerVariable(name: string, type: CelType): this;
+
+  /**
+   * Check a CEL expression and return the type of its result, such as `bool`, `double` or `list<Order>`;
+   * `dyn` where the checker cannot know it.
+   *
+   * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
+   */
+  check(src: string): CelType;
 
   /**
    * Compile a CEL expression within this environment.
    *
    * @param src - CEL expression
    * @param options - compilation options (debugInfo only)
-   * @throws {LexError | ParseError | CheckError | CompileError}
+   * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
    */
   compile(
     src: string,
@@ -188,13 +252,23 @@ export class Environment {
   ): Uint8Array;
 
   /**
-   * Evaluate bytecode compiled within this environment.
+   * Evaluate bytecode compiled within this environment, within its cost limit.
    *
    * @param bytecode - output of `env.compile()`
    * @param activation - variable bindings
    * @throws {EvaluationError}
    */
   evaluate(bytecode: Uint8Array, activation?: Record<string, unknown>): unknown;
+
+  /**
+   * Compile a CEL expression and return a function that evaluates it, within the cost limit.
+   *
+   * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
+   */
+  program(
+    src: string,
+    options?: { debugInfo?: boolean; cache?: boolean },
+  ): (activation?: Record<string, unknown>) => unknown;
 
   /**
    * Convenience: compile + evaluate in one call.
@@ -207,6 +281,8 @@ export class Environment {
 
   /**
    * Produce a plain config object for low-level use with `compile()` and `evaluate()`.
+   *
+   * @throws {EnvironmentError} where a declaration names a type that is not registered
    */
   toConfig(): EnvironmentConfig;
 }
@@ -218,16 +294,18 @@ export class LexError extends Error {
   constructor(msg: string, line: number, col: number);
 }
 
-/** Parse error with source location. */
+/** Parse error with source location, where there is one. */
 export class ParseError extends Error {
-  line: number;
-  col: number;
-  constructor(msg: string, line: number, col: number);
+  line?: number;
+  col?: number;
+  constructor(msg: string, line?: number, col?: number);
 }
 
-/** Type-checking / macro expansion error. */
+/** Type-checking / macro expansion error, with the location of the node it is about. */
 export class CheckError extends Error {
-  constructor(msg: string);
+  line?: number;
+  col?: number;
+  constructor(msg: string, line?: number, col?: number);
 }
 
 /** Compilation error (e.g. undeclared variable in strict mode). */
@@ -235,7 +313,7 @@ export class CompileError extends Error {
   constructor(msg: string);
 }
 
-/** Runtime evaluation error. */
+/** Runtime evaluation error, the cost limit's included. */
 export class EvaluationError extends Error {
   /** Internal instruction index where the error occurred. */
   instrIndex?: number;
