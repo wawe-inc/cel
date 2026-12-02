@@ -1,8 +1,9 @@
 # Security
 
-Report a vulnerability to the maintainers, @wawe-inc/backend, directly and not
-in an issue or a pull request. Say what is affected, how it is reached, and the
-version or commit it was found on.
+Report a vulnerability privately, through
+[Report a vulnerability](https://github.com/wawe-inc/cel/security/advisories/new)
+on the repository's Security tab, and not in an issue or a pull request. Say
+what is affected, how it is reached, and the version or commit it was found on.
 
 A vulnerability here is an expression or a bytecode that, in an `Environment`
 with a cost limit and without `matches`, reads what its activation does not
