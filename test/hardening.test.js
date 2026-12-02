@@ -635,6 +635,42 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.deepEqual(given, [1n])
   })
 
+  it('two-variable comprehensions take a list\'s indices or a map\'s keys with their values, typed', () => {
+    const env = new Environment()
+      .registerVariable('captured', 'map<string, double>')
+      .registerVariable('legs', 'list<string>')
+    assert.equal(env.check('captured.all(k, v, v >= 0.0)'), 'bool')
+    assert.equal(env.check('captured.transformMap(k, v, v * 2.0)'), 'map<string, double>')
+    assert.equal(env.check('legs.transformList(i, s, i > 0, s.size())'), 'list<int>')
+    assert.equal(env.check('legs.transformMap(i, s, s)'), 'map<int, string>')
+    assert.throws(() => env.check('captured.exists(k, v, k == 1)'), /no such overload/)
+    assert.throws(() => env.check('legs.all(i, i, true)'), /must differ/)
+    assert.deepEqual(env.run('captured.transformMap(k, v, k != "b", v * 2.0)', { captured: { a: 1, b: 2 } }), new Map([['a', 2]]))
+    assert.equal(env.run('legs.existsOne(i, s, i == 1 && s == "y")', { legs: ['x', 'y'] }), true)
+  })
+
+  it('no program inserts into a map it did not make, and a map\'s keys and values are charged as they are listed', () => {
+    const prog = (instrs, consts, varTable) => encode({ consts, varTable, instrs, debugInfo: null })
+    const given = new Map()
+    const k = { op: OP.PUSH_CONST, operands: [0] }
+    const bc = prog([{ op: OP.LOAD_VAR, operands: [0] }, k, k, { op: OP.INSERT, operands: [] }, { op: OP.RETURN, operands: [] }], [{ tag: 5, value: 'k' }], ['m'])
+    assert.throws(() => evaluate(bc, { m: given }), /INSERT into no map being built/)
+    assert.equal(given.size, 0)
+    const big = new Map(Array.from({ length: 200_000 }, (_, i) => [`k${i}`, i]))
+    costs('m.exists(k, v, false)', { m: big })
+  })
+
+  it('base64 of bytes, read back with its padding or without', () => {
+    assert.equal(run('base64.encode(b"ab")'), 'YWI=')
+    assert.deepEqual(run('base64.decode("YWI")'), new Uint8Array([97, 98]))
+    for (const s of ['Y', 'a$b=', 'YR==', 'YQ===']) assert.throws(() => run(`base64.decode("${s}")`), /cannot read/, s)
+  })
+
+  it('a variable or a constant is named by an identifier', () => {
+    assert.throws(() => new Environment().registerVariable('a.b', 'int'), /cannot name a variable/)
+    assert.throws(() => new Environment().registerConstant('a-b', 'int', 1n), /cannot name a constant/)
+  })
+
   it('format() takes every clause of cel-spec, and pays for nested values as it writes them', () => {
     assert.equal(run('"%.2f".format([2.5])'), '2.50')
     assert.equal(run('"%.0f %.0f".format([2.5, 3.5])'), '2 4')

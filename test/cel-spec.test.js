@@ -1629,3 +1629,85 @@ describe('optionals', () => {
     it('map_optional_entry_has', () => assertCel("has({?'foo': optional.none()}.foo)", false))
   })
 })
+
+// macros2.textproto
+// ============================================================================
+describe('macros2', () => {
+  describe('exists', () => {
+    it('list_elem_all_true', () => assertCel("[1, 2, 3].exists(i, v, i > -1 && v > 0)", true))
+    it('list_elem_some_true', () => assertCel("[1, 2, 3].exists(i, v, i == 1 && v == 2)", true))
+    it('list_elem_none_true', () => assertCel("[1, 2, 3].exists(i, v, i > 2 && v > 3)", false))
+    it('list_elem_type_shortcircuit', () => assertCel("[1, 'foo', 3].exists(i, v, i == 1 && v != '1')", true))
+    it('list_elem_type_exhaustive', () => assertCel("[1, 'foo', 3].exists(i, v, i == 3 || v == '10')", false))
+    it('list_elem_exists_error', () => assertCelError("[1, 2, 3].exists(i, v, v / i == 17)"))
+    it('list_empty', () => assertCel("[].exists(i, v, i == 0 || v == 2)", false))
+    it('map_key', () => assertCel("{'key1':1, 'key2':2}.exists(k, v, k == 'key2' && v == 2)", true))
+    it('not_map_key', () => assertCel("!{'key1':1, 'key2':2}.exists(k, v, k == 'key3' || v == 3)", true))
+    it('map_key_type_shortcircuit', () => assertCel("{'key':1, 1:21}.exists(k, v, k != 2 && v != 22)", true))
+    it('map_key_type_exhaustive', () => assertCel("!{'key':1, 1:42}.exists(k, v, k == 2 && v == 43)", true))
+  })
+
+  describe('all', () => {
+    it('list_elem_all_true', () => assertCel("[1, 2, 3].all(i, v, i > -1 && v > 0)", true))
+    it('list_elem_some_true', () => assertCel("[1, 2, 3].all(i, v, i == 1 && v == 2)", false))
+    it('list_elem_none_true', () => assertCel("[1, 2, 3].all(i, v, i == 3 || v == 4)", false))
+    it('list_elem_type_shortcircuit', () => assertCel("[1, 'foo', 3].all(i, v, i == 0 || v == 1)", false))
+    it('list_elem_type_exhaustive', () => assertCel("[0, 'foo', 3].all(i, v, v % 2 == i)", false))
+    it('list_elem_type_error_exhaustive', () => assertCelError("[0, 'foo', 5].all(i, v, v % 3 == i)"))
+    it('list_elem_error_shortcircuit', () => assertCel("[1, 2, 3].all(i, v, 6 / (2 - v) == i)", false))
+    it('list_elem_error_exhaustive', () => assertCelError("[1, 2, 3].all(i, v, v / i != 17)"))
+    it('list_empty', () => assertCel("[].all(i, v, i > -1 || v > 0)", true))
+    it('map_key', () => assertCel("{'key1':1, 'key2':2}.all(k, v, k == 'key2' && v == 2)", false))
+  })
+
+  describe('existsOne', () => {
+    it('list_empty', () => assertCel("[].existsOne(i, v, i == 3 || v == 7)", false))
+    it('list_one_true', () => assertCel("[7].existsOne(i, v, i == 0 && v == 7)", true))
+    it('list_one_false', () => assertCel("[8].existsOne(i, v, i == 0 && v == 7)", false))
+    it('list_none', () => assertCel("[1, 2, 3].existsOne(i, v, i > 2 || v > 3)", false))
+    it('list_one', () => assertCel("[5, 7, 8].existsOne(i, v, v % 5 == i)", true))
+    it('list_many', () => assertCel("[0, 1, 2, 3, 4].existsOne(i, v, v % 2 == i)", false))
+    it('list_all', () => assertCel("['foal', 'foo', 'four'].existsOne(i, v, i > -1 && v.startsWith('fo'))", false))
+    it('list_no_shortcircuit', () => assertCelError("[3, 2, 1, 0].existsOne(i, v, v / i > 1)"))
+    it('map_one', () => assertCel("{6: 'six', 7: 'seven', 8: 'eight'}.existsOne(k, v, k % 5 == 2 && v == 'seven')", true))
+  })
+
+  describe('transformList', () => {
+    it('empty', () => assertCel("[].transformList(i, v, i / v)", []))
+    it('empty_filter', () => assertCel("[].transformList(i, v, i > v, i / v)", []))
+    it('one', () => assertCel("[3].transformList(i, v, v * v + i)", [9n]))
+    it('one_filter', () => assertCel("[3].transformList(i, v, i == 0 && v == 3, v * v + i)", [9n]))
+    it('many', () => assertCel("[2, 4, 6].transformList(i, v, v / 2 + i)", [1n, 3n, 5n]))
+    it('many_filter', () => assertCel("[2, 4, 6].transformList(i, v, i != 1 && v != 4, v / 2 + i)", [1n, 5n]))
+    it('error', () => assertCelError("[2, 1, 0].transformList(i, v, v / i)"))
+    it('error_filter', () => assertCelError("[2, 1, 0].transformList(i, v, v / i > 0, v)"))
+  })
+
+  describe('transformMap', () => {
+    it('empty', () => assertCel("{}.transformMap(k, v, k + v)", new Map([])))
+    it('empty_filter', () => assertCel("{}.transformMap(k, v, k == 'foo' && v == 'bar', k + v)", new Map([])))
+    it('one', () => assertCel("{'foo': 'bar'}.transformMap(k, v, k + v)", new Map([["foo", "foobar"]])))
+    it('one_filter', () => assertCel("{'foo': 'bar'}.transformMap(k, v, k == 'foo' && v == 'bar', k + v)", new Map([["foo", "foobar"]])))
+    it('many', () => assertCel("{'foo': 'bar', 'baz': 'bux', 'hello': 'world'}.transformMap(k, v, k + v)", new Map([["foo", "foobar"], ["baz", "bazbux"], ["hello", "helloworld"]])))
+    it('many_filter', () => assertCel("{'foo': 'bar', 'baz': 'bux', 'hello': 'world'}.transformMap(k, v, k != 'baz' && v != 'bux', k + v)", new Map([["foo", "foobar"], ["hello", "helloworld"]])))
+    it('error', () => assertCelError("{'foo': 2, 'bar': 1, 'baz': 0}.transformMap(k, v, 4 / v)"))
+    it('error_filter', () => assertCelError("{'foo': 2, 'bar': 1, 'baz': 0}.transformMap(k, v, k == 'baz' && 4 / v == 0, v)"))
+  })
+})
+
+// encoders_ext.textproto
+// ============================================================================
+describe('encoders_ext', () => {
+  describe('encode', () => {
+    it('hello', () => assertCel("base64.encode(b'hello')", "aGVsbG8="))
+  })
+
+  describe('decode', () => {
+    it('hello', () => assertCel("base64.decode('aGVsbG8=')", new Uint8Array([104, 101, 108, 108, 111])))
+    it('hello_without_padding', () => assertCel("base64.decode('aGVsbG8')", new Uint8Array([104, 101, 108, 108, 111])))
+  })
+
+  describe('round_trip', () => {
+    it('hello', () => assertCel("base64.decode(base64.encode(b'Hello World!'))", new Uint8Array([72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100, 33])))
+  })
+})

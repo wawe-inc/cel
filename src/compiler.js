@@ -86,6 +86,8 @@ const CALL_BUILTINS = {
 // Qualified functions, as the checker names them
 const QUALIFIED_BUILTINS = {
   'strings.quote': BUILTIN.STRINGS_QUOTE,
+  'base64.encode': BUILTIN.BASE64_ENCODE,
+  'base64.decode': BUILTIN.BASE64_DECODE,
   'math.max': BUILTIN.MATH_MAX,
   'math.min': BUILTIN.MATH_MIN,
   'math.abs': BUILTIN.MATH_ABS,
@@ -142,6 +144,7 @@ function collectVarNames(node, boundNames, out) {
       collectVarNames(node.accuInit,  boundNames, out)
       const inner = new Set(boundNames)
       inner.add(node.iterVar)
+      if (node.iterVar2) inner.add(node.iterVar2)
       inner.add(node.accuVar)
       collectVarNames(node.loopCondition, inner, out)
       collectVarNames(node.loopStep,      inner, out)
@@ -195,6 +198,11 @@ function collectVarNames(node, boundNames, out) {
     case 'Append':
       collectVarNames(node.list, boundNames, out)
       collectVarNames(node.elem, boundNames, out)
+      break
+    case 'Insert':
+      collectVarNames(node.map,   boundNames, out)
+      collectVarNames(node.key,   boundNames, out)
+      collectVarNames(node.value, boundNames, out)
       break
     // Literals have no vars
     default: break
@@ -542,6 +550,17 @@ export function compile(ast, options = {}) {
         emit(OP.ACCUM_DONE)
         break
       }
+      case 'AccumMap': {
+        emit(OP.ACCUM_MAP)
+        break
+      }
+      case 'Insert': {
+        compileNode(node.map)
+        compileNode(node.key)
+        compileNode(node.value)
+        emit(OP.INSERT)
+        break
+      }
 
       default:
         throw new CompileError(`Unknown AST node type: '${node.type}'`)
@@ -886,22 +905,27 @@ export function compile(ast, options = {}) {
   //   end:
 
   function compileComprehension(node) {
-    const { iterVar, iterRange, accuVar, accuInit, loopCondition, loopStep, result } = node
+    const { iterVar, iterVar2, iterRange, accuVar, accuInit, loopCondition, loopStep, result } = node
 
     compileNode(iterRange)
-    const iterInit = emitJump(OP.ITER_INIT)
+    const iterInit = emitJump(iterVar2 ? OP.ITER_INIT2 : OP.ITER_INIT)
     compileNode(accuInit)
 
-    const iterSlot = compScopeStack.length * 2
+    // three slots a nesting level: the variable, the accumulator, and the second variable of a two-variable loop
+    const iterSlot = compScopeStack.length * 3
     const accuSlot = iterSlot + 1
-    if (accuSlot + 1 > localCount) localCount = accuSlot + 1
-    // the accumulator binds last, so a loop whose two variables share a name reads the accumulator
-    const scope = new Map([[iterVar, iterSlot], [accuVar, accuSlot]])
+    const iter2Slot = iterSlot + 2
+    const used = (iterVar2 ? iter2Slot : accuSlot) + 1
+    if (used > localCount) localCount = used
+    // the accumulator binds last, so a loop whose variable shares its name reads the accumulator
+    const scope = new Map(iterVar2 ? [[iterVar, iterSlot], [iterVar2, iter2Slot]] : [[iterVar, iterSlot]])
+    scope.set(accuVar, accuSlot)
     compScopeStack.push(scope)
 
     emit(OP.STORE_LOCAL, accuSlot)
     const loopStart = instrs.length
-    const iterNext = emitJump(OP.ITER_NEXT)
+    const iterNext = emitJump(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT)
+    if (iterVar2) emit(OP.STORE_LOCAL, iter2Slot)
     emit(OP.STORE_LOCAL, iterSlot)
     compileNode(loopCondition)
     const jumpExit = emitJump(OP.JUMP_IF_FALSE_K)
@@ -933,7 +957,7 @@ export function compile(ast, options = {}) {
       const v = operands[0]
       const signed = op === OP.JUMP || op === OP.JUMP_IF_FALSE || op === OP.JUMP_IF_TRUE ||
         op === OP.JUMP_IF_FALSE_K || op === OP.JUMP_IF_TRUE_K || op === OP.ITER_INIT ||
-        op === OP.ITER_NEXT || op === OP.OPT_CHAIN
+        op === OP.ITER_NEXT || op === OP.ITER_INIT2 || op === OP.ITER_NEXT2 || op === OP.OPT_CHAIN
       if (signed ? v < -0x8000 || v > 0x7FFF : v < 0 || v > 0xFFFF) {
         throw new CompileError('expression too large for bytecode: an operand does not fit its width')
       }

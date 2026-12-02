@@ -132,7 +132,9 @@ describe('type checker — refusals', () => {
 
   it('macro shapes', () => {
     refuses(env, 'orders.all(1, true)', /must be the name of a loop variable/)
-    refuses(env, 'orders.all(o)', /takes 2 arguments, got 1/)
+    refuses(env, 'orders.all(o)', /takes 2 or 3 arguments, got 1/)
+    refuses(env, 'orders.filter(o, i, true)', /takes 2 arguments, got 3/)
+    refuses(env, 'orders.all(o, o, true)', /must differ/)
     refuses(env, 'orders.map(o, true, o.id, 1)', /takes 2 or 3 arguments, got 4/)
     refuses(env, 'has(account)', /must be a field selection/)
     refuses(env, 'has(account.nope)', /no field 'nope'/)

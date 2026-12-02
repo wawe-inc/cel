@@ -119,6 +119,7 @@ export class Environment {
    * @returns {this}
    */
   registerConstant(name, type, value) {
+    if (typeof name !== 'string' || !IDENT.test(name)) throw new EnvironmentError(`'${name}' cannot name a constant`)
     if (this._constants.has(name) || this._functions.has(name)) {
       throw new EnvironmentError(`'${name}' is already registered`)
     }
@@ -250,6 +251,8 @@ export class Environment {
    * @returns {this}
    */
   registerVariable(name, type) {
+    // a dotted name would never be read: `a.b` is a field of `a`
+    if (typeof name !== 'string' || !IDENT.test(name)) throw new EnvironmentError(`'${name}' cannot name a variable`)
     if (this._declaredVars === null) this._declaredVars = new Map()
     if (this._declaredVars.has(name)) {
       throw new EnvironmentError(`variable '${name}' is already registered`)

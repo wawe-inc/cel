@@ -20,6 +20,8 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - The rest of cel-spec's optionals: `optMap` and `optFlatMap`, `{?key: value}` map entries, and selection or indexing of an optional, which chains as `.?` and `[?]` do: `account.?positions[0].qty`.
 - `format` takes every clause of cel-spec's strings extension: `%f` and `%e` with a precision, `%b`, `%o`, `%x`, `%X`, and `%s` of lists, maps, bytes, timestamps and durations.
 - `s.reverse()`, `s.lastIndexOf(sub, offset)` and the negation of a duration.
+- cel-spec's two-variable comprehensions: `all`, `exists` and `existsOne` of an index and element or a key and value, `transformList` and `transformMap`.
+- `base64.encode` and `base64.decode`.
 - Field names in backticks, for a key no identifier can name: ``headers.`content-type` ``.
 - A plain object of the activation is a map to `[]`, `in`, `size()`, iteration and `==`, not only to field selection.
 - `decode()` checks every operand against what it refers to.
@@ -42,6 +44,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - **Breaking:** `d.getMilliseconds()` of a duration is the milliseconds within its second, as cel-spec's tests have it; `strings.quote` writes control characters as `\xHH`.
 - **Breaking:** a time zone is an IANA name or `±HH:MM`; `"+0530"`, which JavaScript reads, is refused.
 - **Breaking:** a map literal's key must be an int, uint, bool or string at evaluation too.
+- **Breaking:** `registerVariable` and `registerConstant` take an identifier; a dotted name could never be read.
 - A call with a number of arguments none of the function's overloads takes is a `CheckError` in unchecked expressions too, and bytecode whose call gives a built-in such a count does not decode.
 - `x.?f(…)` is a syntax error; CEL has no optional call. `1.size()` and `2.?b` select from an int, as a `.` begins a fraction only before a digit.
 
@@ -100,7 +103,7 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - `filter` and `map` copied their result each pass, quadratic in time and in cost: a `map` over 2,000 elements exceeded a cost limit of 1,000,000. They append in place.
 - `int(timestamp)` before 1970 rounded toward zero; `(-9223372036854775807 - 1) % -1` was no overflow; `math.greatest` and `math.least` ordered NaN; `hasValue()` of no optional was `false`; `optional.ofNonZeroValue` kept a zero duration, the epoch and an empty object; `getMilliseconds(tz)` took any zone.
 - `has()` of a field of a scalar is `false` and `x.?f` of a scalar none, as in cel-go.
-- The ported cel-spec tests pass 1,188 of 1,238, where cel-vm passed 911 of 1,060; the strings extension's are ported whole.
+- The ported cel-spec tests pass 1,238 of 1,288, where cel-vm passed 911 of 1,060; the strings extension's, the two-variable macros' and the encoders' are ported whole.
 
 ## [1.0.0] - 2026-04-09
 

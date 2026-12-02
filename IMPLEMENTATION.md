@@ -177,7 +177,7 @@ The compiler internally uses `{op, operands}` objects for ergonomic emit/patch, 
 
 **uint arithmetic.** Where the checker resolves `+ - * / %` to the uint overload it marks the node, and the compiler emits `ADD_UINT`…`MOD_UINT`, which check the uint range whatever flags the operands carry; `type()` of a uint and the uint result of a `math.bit*` function are followed by `AS_UINT`, which wraps the value to 64 bits and flags it. These opcodes send a program to the uint-aware loop.
 
-**Comprehension emission** follows a fixed loop shape. The range and the initial accumulator are compiled in the enclosing scope; the loop variable and the accumulator live in two local slots of their own, `2·depth` and `2·depth + 1`, so a loop nested in another never reads its variables (cel-vm kept both in one pair of VM registers, which nested loops overwrote).
+**Comprehension emission** follows a fixed loop shape. The range and the initial accumulator are compiled in the enclosing scope; the loop variable, the accumulator and a second variable live in local slots of their own, `3·depth`, `3·depth + 1` and `3·depth + 2`, so a loop nested in another never reads its variables (cel-vm kept both in one pair of VM registers, which nested loops overwrote).
 
 ```
   <range>
@@ -203,11 +203,13 @@ end:
 
 `filter` and `map` build their list in place. Their accumulator starts as `ACCUM_LIST`, an `Accum` (a class only that instruction makes), each element is added by `APPEND` and charged one unit, and the result expression ends in `ACCUM_DONE`, which takes the list out. `@result + [x]`, as cel-vm wrote it, copied the list each pass: quadratic in time and, once values built were charged, in cost. As no data is an `Accum`, no program appends to a list of the activation.
 
+A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` pushes the index (a list's, counted) or key, then the element or value, which the loop stores in its two slots. One `Iter` serves both: it holds a map's keys and values listed once, charged as they are listed. `transformMap` builds its map as `filter` and `map` build their list, with `ACCUM_MAP` and `INSERT`, which refuses a key given twice.
+
 `optMap` and `optFlatMap` expand as cel-go's do, `t.hasValue() ? optional.of(cel.bind(x, t.value(), e)) : optional.none()`, but bind `t` once to `@optional` first: cel-go repeats `t`, which doubles a chain of them with each link.
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is 61 opcodes:
+**Opcode set** is 65 opcodes:
 
 | Category | Opcodes |
 |----------|---------|
@@ -219,7 +221,7 @@ The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) t
 | Collections | `BUILD_LIST`, `BUILD_MAP`, `INDEX`, `IN` |
 | Field access | `SELECT`, `HAS_FIELD`, `OPT_SELECT` |
 | Functions | `CALL`, `SIZE` |
-| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL`, `ACCUM_LIST`, `APPEND`, `ACCUM_DONE` |
+| Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_INIT2`, `ITER_NEXT2`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL`, `ACCUM_LIST`, `ACCUM_MAP`, `APPEND`, `INSERT`, `ACCUM_DONE` |
 | Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO`, `OPT_ELEMENT` |
 | Typed arithmetic | `ADD_INT`, `ADD_DOUBLE`, `MUL_DOUBLE`, `ADD_UINT`, `SUB_UINT`, `MUL_UINT`, `DIV_UINT`, `MOD_UINT`, `AS_UINT` |
 
@@ -264,7 +266,7 @@ The Adler-32 checksum covers all preceding bytes. Decoding verifies magic, versi
 
 The VM is a **plain function** (not a class) containing a single `while (pc < len) { switch (opcode) { … } }` dispatch loop. This is deliberate: V8 can JIT-compile a monomorphic loop more aggressively than it can a polymorphic method dispatch.
 
-**Keep the loops small.** Under Bun, JavaScriptCore optimises a dispatch loop markedly worse once it grows: a few error checks added to the optional cases slowed every evaluation by half (`1 + 2 * 3` from 37 to 54 ns) though none of them ran. The work of instructions that are rare or carry long error paths (the optionals, `LOGICAL_AND`/`LOGICAL_OR`, `BUILD_MAP`, `ITER_INIT`, `XOR`) lives in small functions the loops call (`optOf`, `logicalAnd`, `buildMap`, `iterOver`, …), which the JIT inlines where they are hot. Measure a change to either loop with `bun run bench`, not only under Node.
+**Keep the loops small.** Under Bun, JavaScriptCore optimises a dispatch loop markedly worse once it grows: a few error checks added to the optional cases slowed every evaluation by half (`1 + 2 * 3` from 37 to 54 ns) though none of them ran. The work of instructions that are rare or carry long error paths (the optionals, `LOGICAL_AND`/`LOGICAL_OR`, `NOT`, `BUILD_MAP`, `ITER_INIT`, `XOR`, and the charging around `EQ`, `NEQ` and `IN`) lives in small functions the loops call (`optOf`, `logicalAnd`, `buildMap`, `iterOver`, `eqCharged`, …), which the JIT inlines where they are hot, and instructions that differ in a detail share a case (`ITER_NEXT` and `ITER_NEXT2`, `ACCUM_LIST` and `ACCUM_MAP`). Four cases more in the uint loop cost `5u + 3u` a third of its speed until they were merged. `CALL` is the exception: through a helper, JavaScriptCore inlined `callBuiltin` into the loop, and every evaluation after the first call ran several times slower, loops most of all. Measure a sequence of expression kinds, as `bun run bench` does, not one alone. Measure a change to either loop with `bun run bench`, not only under Node.
 
 **Stack machine.** A pre-allocated JavaScript `Array` acts as the operand stack. The stack pointer `sp` is an integer — values are accessed as `stack[sp]`, `stack[sp-1]`, etc.
 

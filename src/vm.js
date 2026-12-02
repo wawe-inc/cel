@@ -100,14 +100,19 @@ class OptElem {
 }
 
 // The list filter and map build, appended to in place: only ACCUM_LIST makes one, so no list of the activation
-// is ever appended to
+// is ever appended to; and the map transformMap builds, which only ACCUM_MAP makes
 class Accum {
   constructor() { this.items = [] }
 }
 
+class AccumMap {
+  constructor() { this.items = new Map() }
+}
+
 // The iterator of a comprehension; ITER_NEXT takes only one of these, so no value of the activation is advanced
 class Iter {
-  constructor(items) { this.items = items; this.idx = 0 }
+  // keys null: a list's, counted; listed: how many keys or values were listed whole, which ITER_INIT charges
+  constructor(keys, values, listed) { this.keys = keys; this.values = values; this.idx = 0; this.listed = listed }
 }
 
 // Searches for a pattern longer than this go by KMP, in time linear in what they read: native searches may take
@@ -655,6 +660,38 @@ function formatPlain(x) {
 
 const HEX = '0123456789abcdef'
 
+// Standard base64, as cel-go's encoders extension: decoding takes it with its padding or without
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const BASE64_INDEX = new Int8Array(128).fill(-1)
+for (let i = 0; i < 64; i++) BASE64_INDEX[BASE64.charCodeAt(i)] = i
+
+function base64Encode(bytes) {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
+    out += BASE64[n >> 18] + BASE64[(n >> 12) & 63] +
+      (i + 1 < bytes.length ? BASE64[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? BASE64[n & 63] : '=')
+  }
+  return out
+}
+
+function base64Decode(s) {
+  let end = s.length
+  if (end % 4 === 0) while (end > 0 && end > s.length - 2 && s[end - 1] === '=') end--
+  if (end % 4 === 1) return null
+  const out = new Uint8Array(Math.floor(end * 3 / 4))
+  let bits = 0; let acc = 0; let o = 0
+  for (let i = 0; i < end; i++) {
+    const c = s.charCodeAt(i)
+    const d = c < 128 ? BASE64_INDEX[c] : -1
+    if (d < 0) return null
+    acc = (acc << 6) | d; bits += 6
+    if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255 }
+  }
+  // the bits left over must be zero, as Go's strict decoding has them
+  return (acc & ((1 << bits) - 1)) === 0 ? out : null
+}
+
 // Unicode's White_Space, as Go's TrimSpace and so CEL's trim() take it: JS's trim() also takes U+FEFF, and not U+0085
 function isWhiteSpace(c) {
   return (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0x85 || c === 0xa0 || c === 0x1680 ||
@@ -1087,6 +1124,16 @@ function callBuiltin(id, argc, stack, sp) {
       const recv = stack[sp]
       if (!isStr(recv)) return celError('reverse() requires string')
       return [...recv].reverse().join('')
+    }
+    case BUILTIN.BASE64_ENCODE: {
+      const v = stack[sp]
+      if (!isBytes(v)) return celError('base64.encode() requires bytes')
+      return base64Encode(v)
+    }
+    case BUILTIN.BASE64_DECODE: {
+      const v = stack[sp]
+      if (!isStr(v)) return celError('base64.decode() requires string')
+      return base64Decode(v) ?? celError('base64.decode() cannot read its argument')
     }
     case BUILTIN.STRINGS_QUOTE: {
       const v = stack[sp]
@@ -1731,7 +1778,37 @@ function accumAppend(acc, v) {
 }
 
 function accumDone(acc) {
-  return acc instanceof Accum ? acc.items : acc
+  return acc instanceof Accum || acc instanceof AccumMap ? acc.items : acc
+}
+
+function accumInsert(acc, k, v) {
+  if (!(acc instanceof AccumMap)) return isError(acc) ? acc : celError('malformed program: INSERT into no map being built')
+  if (isError(k)) return k
+  if (isError(v)) return v
+  if (typeof k !== 'string' && typeof k !== 'bigint' && typeof k !== 'boolean') {
+    return celError(`a map key must be int, uint, bool or string, got ${celTypeName(k)}`)
+  }
+  if (mapGet(acc.items, k) !== MISSING) return celError(`repeated key: '${show(k)}'`)
+  acc.items.set(k, v)
+  return acc
+}
+
+
+// The work of EQ, NEQ and IN that grows within the instruction, charged against what is left of the limit as it
+// goes (see charge()); the loop adds what was spent. CALL keeps its own inline: through a helper, JavaScriptCore
+// inlined callBuiltin into the loop and slowed every loop after the first call several times over
+function eqCharged(a, b, left, max) {
+  budget = left; spent = 0; budgetMax = max
+  const r = celEq(a, b)
+  budget = Infinity
+  return r
+}
+
+function inCharged(val, container, left, max) {
+  budget = left; spent = 0; budgetMax = max
+  const r = celIn(val, container)
+  budget = Infinity
+  return r
 }
 
 // A map literal's entries from the stack: an error among them is the literal, a {?k: v} of none is left out
@@ -1751,12 +1828,24 @@ function buildMap(stack, base, n) {
   return map
 }
 
-// The iterator of a comprehension's range: a list's elements, a map's or an object's keys; else an error
-function iterOver(range) {
-  if (isList(range)) return new Iter(range)
-  if (isMap(range)) return new Iter([...range.keys()])
-  if (isStruct(range)) return new Iter(structKeys(range))
+// The iterator of a comprehension's range: a list's indices and elements, a map's or an object's keys and, for
+// two variables, values (one variable takes the keys as the values); else an error
+function iterOver(range, two) {
+  if (isList(range)) return new Iter(null, range, 0)
+  if (isMap(range)) {
+    const keys = [...range.keys()]
+    return two ? new Iter(keys, [...range.values()], 2 * keys.length) : new Iter(null, keys, keys.length)
+  }
+  if (isStruct(range)) {
+    const keys = structKeys(range)
+    return two ? new Iter(keys, keys.map(k => structGet(range, k)), 2 * keys.length) : new Iter(null, keys, keys.length)
+  }
   return isError(range) ? range : celError(`cannot iterate over ${celTypeName(range)}`)
+}
+
+function celNot(v) {
+  if (isError(v)) return v
+  return isBool(v) ? !v : celError(`! requires bool, got ${celTypeName(v)}`)
 }
 
 function celXor(a, b) {
@@ -2169,9 +2258,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.EQ: {
         const b = stack[sp--]; const a = stack[sp]
         if (typeof a === 'object' && a !== null) {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
-          stack[sp] = celEq(a, b)
-          cost += spent; budget = Infinity
+          stack[sp] = eqCharged(a, b, maxCost - cost, maxCost)
+          cost += spent
         } else {
           if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celEq(a, b)
@@ -2182,9 +2270,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         const b = stack[sp--]; const a = stack[sp]
         let r
         if (typeof a === 'object' && a !== null) {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
-          r = celEq(a, b)
-          cost += spent; budget = Infinity
+          r = eqCharged(a, b, maxCost - cost, maxCost)
+          cost += spent
         } else {
           if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           r = celEq(a, b)
@@ -2219,10 +2306,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       // ── Logic ─────────────────────────────────────────────────────────────
       case OP.NOT: {
-        const v = stack[sp]
-        if (isError(v)) { uintFlags[sp] = 0; break }  // propagate error
-        if (!isBool(v)) { stack[sp] = celError(`! requires bool, got ${celTypeName(v)}`); { uintFlags[sp] = 0; break } }
-        stack[sp] = !v
+        stack[sp] = celNot(stack[sp])
         { uintFlags[sp] = 0; break }
       }
       case OP.XOR: {
@@ -2260,9 +2344,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case OP.IN: {
         const container = stack[sp--]; const val = stack[sp]
         if ((cost += sizeOf(container) + (typeof val === 'string' ? val.length : 0)) > maxCost) throw costExceeded(maxCost, pc - 1)
-        budget = maxCost - cost; spent = 0; budgetMax = maxCost
-        stack[sp] = celIn(val, container)
-        cost += spent; budget = Infinity
+        stack[sp] = inCharged(val, container, maxCost - cost, maxCost)
+        cost += spent
         { uintFlags[sp] = 0; break }
       }
 
@@ -2307,27 +2390,29 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Comprehension ─────────────────────────────────────────────────────
-      case OP.ITER_INIT: {
+      case OP.ITER_INIT:
+      case OP.ITER_INIT2: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
-        const range = stack[sp]
-        const iter = iterOver(range)
+        const iter = iterOver(stack[sp], op === OP.ITER_INIT2)
         stack[sp] = iter
-        uintFlags[sp] = 0; if (!(iter instanceof Iter)) { pc += operand; break }
-        // a map's or an object's keys were listed whole
-        if (iter.items !== range && (cost += iter.items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
+        uintFlags[sp] = 0
+        if (!(iter instanceof Iter)) { pc += operand; break }
+        if ((cost += iter.listed) > maxCost) throw costExceeded(maxCost, pc - 1)
         break
       }
 
-      case OP.ITER_NEXT: {
-        const offset = operand
+      case OP.ITER_NEXT:
+      case OP.ITER_NEXT2: {
         const iter = stack[sp]
         // a pass costs the instructions of the loop's body, which its exit jumps over
-        if ((cost += 1 + offset) > maxCost) throw costExceeded(maxCost, pc - 1)
+        if ((cost += 1 + operand) > maxCost) throw costExceeded(maxCost, pc - 1)
         if (!(iter instanceof Iter)) throw new EvaluationError('malformed program: ITER_NEXT over no iterator', pc - 1)
-        if (iter.idx >= iter.items.length) {
-          pc += offset
+        if (iter.idx >= iter.values.length) {
+          pc += operand
         } else {
-          stack[++sp] = iter.items[iter.idx++]
+          // two variables take the index or key first
+          if (op === OP.ITER_NEXT2) stack[++sp] = iter.keys === null ? BigInt(iter.idx) : iter.keys[iter.idx]
+          stack[++sp] = iter.values[iter.idx++]
         }
         { uintFlags[sp] = 0; break }
       }
@@ -2395,8 +2480,9 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.ACCUM_LIST: {
-        stack[++sp] = new Accum()
+      case OP.ACCUM_LIST:
+      case OP.ACCUM_MAP: {
+        stack[++sp] = op === OP.ACCUM_LIST ? new Accum() : new AccumMap()
         { uintFlags[sp] = 0; break }
       }
       case OP.APPEND: {
@@ -2407,6 +2493,13 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
       case OP.ACCUM_DONE: {
         stack[sp] = accumDone(stack[sp])
+        { uintFlags[sp] = 0; break }
+      }
+
+      case OP.INSERT: {
+        const v = stack[sp--]; const k = stack[sp--]
+        stack[sp] = accumInsert(stack[sp], k, v)
+        if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
         { uintFlags[sp] = 0; break }
       }
 
@@ -2603,9 +2696,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       case OP.EQ: {
         const b = stack[sp--]; const a = stack[sp]
         if (typeof a === 'object' && a !== null) {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
-          stack[sp] = celEq(a, b)
-          cost += spent; budget = Infinity
+          stack[sp] = eqCharged(a, b, maxCost - cost, maxCost)
+          cost += spent
         } else {
           if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celEq(a, b)
@@ -2616,9 +2708,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         const b = stack[sp--]; const a = stack[sp]
         let r
         if (typeof a === 'object' && a !== null) {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
-          r = celEq(a, b)
-          cost += spent; budget = Infinity
+          r = eqCharged(a, b, maxCost - cost, maxCost)
+          cost += spent
         } else {
           if (typeof a === 'string' && (cost += a.length) > maxCost) throw costExceeded(maxCost, pc - 1)
           r = celEq(a, b)
@@ -2653,10 +2744,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       // ── Logic ─────────────────────────────────────────────────────────────
       case OP.NOT: {
-        const v = stack[sp]
-        if (isError(v)) break
-        if (!isBool(v)) { stack[sp] = celError(`! requires bool, got ${celTypeName(v)}`); break }
-        stack[sp] = !v
+        stack[sp] = celNot(stack[sp])
         break
       }
       case OP.XOR: {
@@ -2694,9 +2782,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       case OP.IN: {
         const container = stack[sp--]; const val = stack[sp]
         if ((cost += sizeOf(container) + (typeof val === 'string' ? val.length : 0)) > maxCost) throw costExceeded(maxCost, pc - 1)
-        budget = maxCost - cost; spent = 0; budgetMax = maxCost
-        stack[sp] = celIn(val, container)
-        cost += spent; budget = Infinity
+        stack[sp] = inCharged(val, container, maxCost - cost, maxCost)
+        cost += spent
         break
       }
 
@@ -2738,27 +2825,28 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Comprehension ─────────────────────────────────────────────────────
-      case OP.ITER_INIT: {
+      case OP.ITER_INIT:
+      case OP.ITER_INIT2: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
-        const range = stack[sp]
-        const iter = iterOver(range)
+        const iter = iterOver(stack[sp], op === OP.ITER_INIT2)
         stack[sp] = iter
         if (!(iter instanceof Iter)) { pc += operand; break }
-        // a map's or an object's keys were listed whole
-        if (iter.items !== range && (cost += iter.items.length) > maxCost) throw costExceeded(maxCost, pc - 1)
+        if ((cost += iter.listed) > maxCost) throw costExceeded(maxCost, pc - 1)
         break
       }
 
-      case OP.ITER_NEXT: {
-        const offset = operand
+      case OP.ITER_NEXT:
+      case OP.ITER_NEXT2: {
         const iter = stack[sp]
         // a pass costs the instructions of the loop's body, which its exit jumps over
-        if ((cost += 1 + offset) > maxCost) throw costExceeded(maxCost, pc - 1)
+        if ((cost += 1 + operand) > maxCost) throw costExceeded(maxCost, pc - 1)
         if (!(iter instanceof Iter)) throw new EvaluationError('malformed program: ITER_NEXT over no iterator', pc - 1)
-        if (iter.idx >= iter.items.length) {
-          pc += offset
+        if (iter.idx >= iter.values.length) {
+          pc += operand
         } else {
-          stack[++sp] = iter.items[iter.idx++]
+          // two variables take the index or key first
+          if (op === OP.ITER_NEXT2) stack[++sp] = iter.keys === null ? BigInt(iter.idx) : iter.keys[iter.idx]
+          stack[++sp] = iter.values[iter.idx++]
         }
         break
       }
@@ -2826,8 +2914,9 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      case OP.ACCUM_LIST: {
-        stack[++sp] = new Accum()
+      case OP.ACCUM_LIST:
+      case OP.ACCUM_MAP: {
+        stack[++sp] = op === OP.ACCUM_LIST ? new Accum() : new AccumMap()
         break
       }
       case OP.APPEND: {
@@ -2838,6 +2927,13 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
       case OP.ACCUM_DONE: {
         stack[sp] = accumDone(stack[sp])
+        break
+      }
+
+      case OP.INSERT: {
+        const v = stack[sp--]; const k = stack[sp--]
+        stack[sp] = accumInsert(stack[sp], k, v)
+        if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
         break
       }
 

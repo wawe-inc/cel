@@ -111,6 +111,8 @@ The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost
 
 ### `env.registerVariable(name, type)`
 
+The name is an identifier: `a.b` would be read as the field `b` of `a`.
+
 Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`.
 
 ```js
@@ -338,7 +340,7 @@ new Environment({
 })
 ```
 
-The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `filter`, `map`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
@@ -486,12 +488,15 @@ A field whose name is no identifier is quoted in backticks: ``headers.`content-t
 | `list.filter(x, pred)` | Returns a new list with elements satisfying `pred` |
 | `list.map(x, expr)` | Returns a new list with `expr` applied to each element |
 | `list.map(x, pred, expr)` | The same, for the elements satisfying `pred` only |
-| `list.exists_one(x, pred)` | Returns `true` if exactly one element satisfies `pred` |
+| `list.exists_one(x, pred)` / `list.existsOne(x, pred)` | Returns `true` if exactly one element satisfies `pred` |
+| `e.all(i, v, pred)`, `e.exists(i, v, pred)`, `e.existsOne(i, v, pred)` | The same with two variables: a list's index and element, or a map's key and value |
+| `e.transformList(i, v, expr)` / `e.transformList(i, v, pred, expr)` | A list of `expr` for each index and element, or key and value, that satisfies `pred` |
+| `e.transformMap(k, v, expr)` / `e.transformMap(k, v, pred, expr)` | A map from each key (a list's index) to `expr`, for those that satisfy `pred` |
 | `has(obj.field)` | Returns `true` if the field exists (no error on missing) |
 | `opt.optMap(x, expr)` / `opt.optFlatMap(x, expr)` | See [Optional Types](#optional-types) |
 | `cel.bind(x, val, body)` | Binds `x` to `val` and evaluates `body` |
 
-A macro over a map iterates its keys. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
+A macro of one variable over a map iterates its keys; one of two takes each key with its value, as `captured.all(k, v, v >= 0.0)`. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
 
 ---
 
@@ -594,6 +599,8 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 
 | Function | Description |
 |----------|-------------|
+| `base64.encode(b)` | Standard base64 of bytes |
+| `base64.decode(s)` | Bytes of standard base64, with its padding or without |
 | `strings.quote(s)` | Returns the string in double quotes, `\a \b \f \n \r \t \v \\ \"` escaped and other control characters as `\xHH`, so it prints as it reads |
 
 ---

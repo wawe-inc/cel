@@ -136,10 +136,22 @@ function expandExistsOne(iterRange, iterVar, pred, srcNode) {
   )
 }
 
-// filter and map append to a list of their own, in place: `@result + [x]` would copy it each pass
+// filter and map append to a list of their own, in place: `@result + [x]` would copy it each pass; transformMap
+// inserts into a map of its own alike
 function Append(elem) { return { type: 'Append', list: Ident(RESULT), elem } }
+function Insert(key, value) { return { type: 'Insert', map: Ident(RESULT), key, value } }
 const accumList = () => ({ type: 'AccumList' })
 const accumDone = () => ({ type: 'AccumDone', expr: Ident(RESULT) })
+
+function expandTransformMap(iterRange, iterVar, pred, f, srcNode) {
+  return makeComprehension(
+    iterVar, iterRange, RESULT, { type: 'AccumMap' },
+    BoolLit(true),
+    pred ? Ternary(pred, Insert(Ident(iterVar), f), Ident(RESULT)) : Insert(Ident(iterVar), f),
+    accumDone(),
+    srcNode,
+  )
+}
 
 function expandFilter(iterRange, iterVar, pred, srcNode) {
   return makeComprehension(
@@ -184,7 +196,14 @@ function expandOptMap(target, name, body, flat, srcNode) {
   ), srcNode)
 }
 
-const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
+const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap'])
+
+// the arguments each comprehension takes, its variables counted; one more names a second variable, the index or
+// key with the element or value (cel-spec's two-variable comprehensions), except for map, whose third is a filter
+const COMPREHENSION_ARITY = {
+  all: [2, 3], exists: [2, 3], exists_one: [2, 3], existsOne: [2, 3], filter: [2, 2], map: [2, 3],
+  transformList: [3, 4], transformMap: [3, 4],
+}
 const OPTIONAL_MACROS = new Set(['optMap', 'optFlatMap'])
 
 // ---------------------------------------------------------------------------
@@ -625,37 +644,57 @@ export function check(ast, config = null) {
 
   function walkComprehension(node, scope) {
     const { receiver, method, args } = node
-    const arity = method === 'map' ? [2, 3] : [2]
-    if (!arity.includes(args.length)) {
-      fail(node, `macro '${method}' takes ${method === 'map' ? '2 or 3' : '2'} arguments, got ${args.length}`)
+    const [least, most] = COMPREHENSION_ARITY[method]
+    if (args.length < least || args.length > most) {
+      fail(node, `macro '${method}' takes ${least === most ? least : `${least} or ${most}`} arguments, got ${args.length}`)
     }
-    if (args[0].type !== 'Ident') fail(args[0], `the first argument of macro '${method}' must be the name of a loop variable`)
-    const iterVar = args[0].name
-    if (RESERVED.has(iterVar)) fail(args[0], `'${iterVar}' is a reserved word and cannot be used as an identifier`)
+    const two = method.startsWith('transform') || (method !== 'map' && args.length === 3)
+    const names = two ? args.slice(0, 2) : args.slice(0, 1)
+    for (const n of names) {
+      if (n.type !== 'Ident') fail(n, `the variables of macro '${method}' must be the name of a loop variable`)
+      if (RESERVED.has(n.name)) fail(n, `'${n.name}' is a reserved word and cannot be used as an identifier`)
+    }
+    if (two && names[0].name === names[1].name) fail(names[1], `the two variables of macro '${method}' must differ`)
+    const iterVar = names[0].name
     const range = walk(receiver, scope)
-    let elem
+    // one variable takes a list's elements or a map's keys; two take a list's indices and elements, or a map's
+    // keys and values
+    let first, second
     switch (range.type.kind) {
-      case 'list': elem = range.type.elem; break
-      case 'map':  elem = range.type.key; break
-      case 'dyn':  elem = DYN; break
-      default:     elem = mistyped(receiver, `cannot iterate over ${format(range.type)}`)
+      case 'list': [first, second] = two ? [INT, range.type.elem] : [range.type.elem]; break
+      case 'map':  [first, second] = [range.type.key, range.type.value]; break
+      case 'dyn':  [first, second] = [DYN, DYN]; break
+      default:     first = second = mistyped(receiver, `cannot iterate over ${format(range.type)}`)
     }
-    const inner = bind(scope, new Map([[iterVar, elem]]))
+    const inner = bind(scope, new Map(two ? [[iterVar, first], [names[1].name, second]] : [[iterVar, first]]))
     const predicate = (expr) => {
       const r = walk(expr, inner)
       if (!isAssignable(BOOL, r.type, new Map())) mistyped(expr, `the condition of '${method}' must be bool, got ${format(r.type)}`)
       return r
     }
+    const rest = args.slice(names.length)
+    const twoVars = (out) => {
+      if (two) out.node.iterVar2 = names[1].name
+      return out
+    }
 
     switch (method) {
-      case 'all':        { const p = predicate(args[1]); return { node: expandAll(range.node, iterVar, p.node, node), type: BOOL } }
-      case 'exists':     { const p = predicate(args[1]); return { node: expandExists(range.node, iterVar, p.node, node), type: BOOL } }
-      case 'exists_one': { const p = predicate(args[1]); return { node: expandExistsOne(range.node, iterVar, p.node, node), type: BOOL } }
-      case 'filter':     { const p = predicate(args[1]); return { node: expandFilter(range.node, iterVar, p.node, node), type: list(elem) } }
-      case 'map': {
-        const p = args.length === 3 ? predicate(args[1]) : null
-        const f = walk(args[args.length - 1], inner)
-        return { node: expandMap(range.node, iterVar, p && p.node, f.node, node), type: list(f.type) }
+      case 'all':        { const p = predicate(rest[0]); return twoVars({ node: expandAll(range.node, iterVar, p.node, node), type: BOOL }) }
+      case 'exists':     { const p = predicate(rest[0]); return twoVars({ node: expandExists(range.node, iterVar, p.node, node), type: BOOL }) }
+      case 'exists_one':
+      case 'existsOne':  { const p = predicate(rest[0]); return twoVars({ node: expandExistsOne(range.node, iterVar, p.node, node), type: BOOL }) }
+      case 'filter':     { const p = predicate(rest[0]); return { node: expandFilter(range.node, iterVar, p.node, node), type: list(first) } }
+      case 'map':
+      case 'transformList': {
+        const p = rest.length === 2 ? predicate(rest[0]) : null
+        const f = walk(rest[rest.length - 1], inner)
+        return twoVars({ node: expandMap(range.node, iterVar, p && p.node, f.node, node), type: list(f.type) })
+      }
+      case 'transformMap': {
+        const p = rest.length === 2 ? predicate(rest[0]) : null
+        const f = walk(rest[rest.length - 1], inner)
+        const key = range.type.kind === 'list' ? INT : range.type.kind === 'map' ? range.type.key : DYN
+        return twoVars({ node: expandTransformMap(range.node, iterVar, p && p.node, f.node, node), type: map(key, f.type) })
       }
     }
     throw new CheckError(`unknown macro '${method}'`)

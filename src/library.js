@@ -96,6 +96,7 @@ const FUNCTIONS = [
   'string.format(list<A>): string',
   'list<string>.join(): string', 'list<string>.join(string): string',
   'strings.quote(string): string',
+  'base64.encode(bytes): string', 'base64.decode(string): bytes',
 
   ...['getFullYear', 'getMonth', 'getDayOfMonth', 'getDate', 'getDayOfWeek', 'getDayOfYear'].flatMap(m => [
     `timestamp.${m}(): int`, `timestamp.${m}(string): int`,
@@ -134,7 +135,10 @@ const FUNCTIONS = [
 export const VARIADIC_NUMERIC = new Set(['math.greatest', 'math.least'])
 
 /** Macros, by the name an expression calls them by. */
-export const MACROS = new Set(['has', 'all', 'exists', 'exists_one', 'filter', 'map', 'optMap', 'optFlatMap', 'cel.bind'])
+export const MACROS = new Set([
+  'has', 'all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap',
+  'optMap', 'optFlatMap', 'cel.bind',
+])
 
 function group(signatures, operator = false) {
   const functions = new Map()

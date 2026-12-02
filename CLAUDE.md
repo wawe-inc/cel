@@ -57,7 +57,9 @@ Tests live in `test/`: `cel-spec.test.js` (ported from google/cel-spec, test dat
 
 **Names are resolved by the checker.** Qualified functions, type names and custom overloads reach the compiler resolved, so the compiler keeps no scope beyond its comprehension slots.
 
-**Comprehension variables live in local slots**, two a nesting level, never in shared registers.
+**Comprehension variables live in local slots**, three a nesting level (variable, accumulator, second variable), never in shared registers.
+
+**Keep the dispatch loops small.** JavaScriptCore (Bun) optimises `evaluateDispatch` and `evaluateDispatchNoUint` much worse once they grow: put rare or error-heavy work in a helper the case calls, and measure with `bun run bench`.
 
 **VM is a plain function, not a class** — `while (pc < len) switch (opcode)` — helps the JIT.
 

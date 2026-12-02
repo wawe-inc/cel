@@ -36,6 +36,7 @@ export const OP = {
   LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
   ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
   ACCUM_LIST: 58, APPEND: 59, ACCUM_DONE: 60,
+  ITER_INIT2: 61, ITER_NEXT2: 62, ACCUM_MAP: 63, INSERT: 64,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
@@ -45,17 +46,18 @@ const MAX_OP = Math.max(...Object.values(OP));
 const POPS = new Int8Array(MAX_OP + 1);
 const PUSHES = new Int8Array(MAX_OP + 1);
 for (const [ops, pops, pushes] of [
-  [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE, OP.ACCUM_LIST], 0, 1],
+  [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE, OP.ACCUM_LIST, OP.ACCUM_MAP], 0, 1],
   [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE, OP.RETURN], 1, 0],
   [[OP.JUMP], 0, 0],
-  [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT,
+  [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_INIT2,
     OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT,
     OP.ACCUM_DONE], 1, 1],
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
     OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
     OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT, OP.APPEND], 2, 1],
-  [[OP.ITER_NEXT], 1, 1],
+  [[OP.INSERT], 3, 1],
+  [[OP.ITER_NEXT, OP.ITER_NEXT2], 1, 1],
 ]) {
   for (const op of ops) { POPS[op] = pops; PUSHES[op] = pushes; }
 }
@@ -97,11 +99,15 @@ function verifyStack(opcodes, operands) {
         reach(i + 1 + operand, after);
         break;
       case OP.ITER_NEXT:
-        // exhausted, it leaves the iterator and jumps; otherwise it pushes the next element over it
+      case OP.ITER_NEXT2: {
+        // exhausted, it leaves the iterator and jumps; otherwise it pushes the next element over it, or the next
+        // index or key and its value
+        const next = depth + (op === OP.ITER_NEXT ? 1 : 2);
         reach(i + 1 + operand, depth);
-        reach(i + 1, depth + 1);
-        if (depth + 1 > deepest) deepest = depth + 1;
+        reach(i + 1, next);
+        if (next > deepest) deepest = next;
         break;
+      }
       default:
         if (SIGNED_OPERAND[op]) reach(i + 1 + operand, after);
         reach(i + 1, after);
@@ -140,6 +146,7 @@ export const BUILTIN = {
   MATH_BIT_SHIFT_LEFT: 63, MATH_BIT_SHIFT_RIGHT: 64,
   STRING_FORMAT: 65,
   OPT_VALUE: 66, OPT_OR: 67, STRING_REVERSE: 68,
+  BASE64_ENCODE: 69, BASE64_DECODE: 70,
 };
 
 // The arguments each built-in takes, its receiver counted, at least and at most: no CALL reads below its own
@@ -163,6 +170,7 @@ const BUILTIN_ARITY = new Map([
   [BUILTIN.MATH_BIT_AND, [2, 2]], [BUILTIN.MATH_BIT_OR, [2, 2]], [BUILTIN.MATH_BIT_XOR, [2, 2]], [BUILTIN.MATH_BIT_NOT, [1, 1]],
   [BUILTIN.MATH_BIT_SHIFT_LEFT, [2, 2]], [BUILTIN.MATH_BIT_SHIFT_RIGHT, [2, 2]],
   [BUILTIN.STRING_FORMAT, [2, 2]], [BUILTIN.OPT_VALUE, [1, 1]], [BUILTIN.OPT_OR, [2, 2]], [BUILTIN.STRING_REVERSE, [1, 1]],
+  [BUILTIN.BASE64_ENCODE, [1, 1]], [BUILTIN.BASE64_DECODE, [1, 1]],
 ]);
 
 // ---------------------------------------------------------------------------
@@ -184,7 +192,7 @@ const TAG_BYTES  = 6;
 //   3 = u16 + u8 (CALL only)
 // ---------------------------------------------------------------------------
 
-const OPERAND_WIDTH = new Uint8Array(64);
+const OPERAND_WIDTH = new Uint8Array(128);
 // 2-byte unsigned operands
 for (const op of [
   OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.SELECT, OP.HAS_FIELD,
@@ -196,7 +204,7 @@ for (const op of [
 for (const op of [
   OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
   OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_INIT, OP.ITER_NEXT, OP.OPT_CHAIN,
+  OP.ITER_INIT, OP.ITER_NEXT, OP.ITER_INIT2, OP.ITER_NEXT2, OP.OPT_CHAIN,
 ]) {
   OPERAND_WIDTH[op] = 2;
 }
@@ -207,11 +215,11 @@ OPERAND_WIDTH[OP.CALL] = 3;
 // Signed vs unsigned: which 2-byte operands are signed i16
 // ---------------------------------------------------------------------------
 
-const SIGNED_OPERAND = new Uint8Array(64);
+const SIGNED_OPERAND = new Uint8Array(128);
 for (const op of [
   OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
   OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_INIT, OP.ITER_NEXT, OP.OPT_CHAIN,
+  OP.ITER_INIT, OP.ITER_NEXT, OP.ITER_INIT2, OP.ITER_NEXT2, OP.OPT_CHAIN,
 ]) {
   SIGNED_OPERAND[op] = 1;
 }
@@ -597,7 +605,7 @@ function decodeChecked(bytes) {
   // the only loop the compiler makes jumps back to an ITER_NEXT from inside the body that ITER_NEXT exits over,
   // and each pass is charged the length of that body: a jump from outside it would run more than it is charged
   for (const [i, target] of backJumps) {
-    if (opcodes[target] !== OP.ITER_NEXT) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
+    if (opcodes[target] !== OP.ITER_NEXT && opcodes[target] !== OP.ITER_NEXT2) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
     if (i >= target + 1 + instrOperands[target]) throw new BytecodeError(`Jump back from outside its loop at instruction ${i}`);
   }
   const maxStack = verifyStack(opcodes, instrOperands);
