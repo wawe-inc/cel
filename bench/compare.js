@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Benchmark: cel-vm vs marcbachmann/cel-js (if installed)
+// Benchmark: cel-vm vs marcbachmann/cel-js (if installed), each parsing an expression once
 //
 // Usage:
 //   bun run bench/compare.js
@@ -12,7 +12,7 @@
 //   - process.hrtime.bigint() for nanosecond-precision timing
 //   - 1,000,000 iterations per run for cel-vm (resolves ~9 ns deltas above noise)
 //   - 5 independent runs per case; report median ops/s and IQR
-//   - cel-js comparison kept at 100k iterations (interpreter is much slower)
+//   - marcbachmann/cel-js at 100k iterations
 
 import { compile, evaluate } from '../src/index.js'
 
@@ -87,7 +87,7 @@ const cases = [
   { name: 'string: s.contains("world")',       expr: 's.contains("world")',   vars: { s: 'hello world' } },
   { name: 'ternary: x > 0 ? "pos" : "neg"',   expr: 'x > 0 ? "pos" : "neg"', vars: { x: 5n } },
   { name: 'list literal: [1,2,3,4,5]',        expr: '[1, 2, 3, 4, 5]',      vars: {} },
-  { name: 'index: list[2]',                   expr: 'list[2]',               vars: { list: [1n, 2n, 3n] } },
+  { name: 'index: l[2]',                      expr: 'l[2]',                  vars: { l: [1n, 2n, 3n] } },
   { name: 'map access: m.x',                  expr: 'm.x',                   vars: { m: new Map([['x', 42n]]) } },
   { name: 'exists macro: l.exists(v,v>3)',     expr: 'l.exists(v, v > 3)',    vars: { l: [1n, 2n, 3n, 4n, 5n] } },
   { name: 'filter macro: l.filter(v,v%2==0)', expr: 'l.filter(v, v % 2 == 0)', vars: { l: [1n, 2n, 3n, 4n, 5n] } },
@@ -108,36 +108,27 @@ for (const { name, expr, vars } of cases) {
 // ---------------------------------------------------------------------------
 
 let celJsAvailable = false
-let celJsEvaluate
+let celJsParse
 
 try {
-  const mod = await import('cel-js')
-  celJsEvaluate = mod.evaluate
+  const mod = await import('@marcbachmann/cel-js')
+  celJsParse = mod.parse
   celJsAvailable = true
 } catch {
   // Not installed
 }
 
 if (celJsAvailable) {
-  console.log('\nmarcbachmann/cel-js (tree-walker, no pre-compilation):')
+  console.log('\nmarcbachmann/cel-js (parsed once, then evaluated):')
   const ratios = []
   for (const { name, expr, vars } of cases) {
-    // cel-js uses JS numbers (not BigInt) and plain objects/arrays
-    const jsVars = {}
-    for (const [k, v] of Object.entries(vars)) {
-      if (typeof v === 'bigint') jsVars[k] = Number(v)
-      else if (Array.isArray(v)) jsVars[k] = v.map(x => typeof x === 'bigint' ? Number(x) : x)
-      else if (v instanceof Map) {
-        const obj = {}
-        for (const [mk, mv] of v) obj[mk] = typeof mv === 'bigint' ? Number(mv) : mv
-        jsVars[k] = obj
-      }
-      else jsVars[k] = v
-    }
+    // marcbachmann/cel-js takes the same values: BigInt ints, Maps and arrays
+    const jsVars = vars
     try {
       // Verify the expression works with cel-js
-      celJsEvaluate(expr, jsVars)
-      const result = bench(name, () => celJsEvaluate(expr, jsVars), CEL_JS_ITERS, 3)
+      const celJsEvaluate = celJsParse(expr)
+      celJsEvaluate(jsVars)
+      const result = bench(name, () => celJsEvaluate(jsVars), CEL_JS_ITERS, 3)
       const ratio = celVmResults[name].median / result.median
       ratios.push(ratio)
       console.log(`    → cel-vm is ${ratio.toFixed(1)}× faster`)

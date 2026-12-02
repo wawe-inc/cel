@@ -62,6 +62,6 @@
     "provenance": true
   },
   "devDependencies": {
-    "cel-js": "^0.8.2"
+    "@marcbachmann/cel-js": "^8.0.0"
   }
 }
