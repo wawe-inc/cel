@@ -120,7 +120,10 @@ export function tokenize(src, maxTokens = Infinity) {
         const hex = src.slice(pos, pos + 4)
         if (hex.length < 4 || !isHexStr(hex)) err('invalid \\u escape')
         pos += 4; col += 4
-        return String.fromCodePoint(parseInt(hex, 16))
+        const cp = parseInt(hex, 16)
+        // half of a surrogate pair is no code point, as cel-go has it
+        if (cp >= 0xD800 && cp <= 0xDFFF) err('invalid unicode code point in \\u escape')
+        return String.fromCodePoint(cp)
       }
       case 'U': {
         // \UHHHHHHHH
@@ -128,7 +131,7 @@ export function tokenize(src, maxTokens = Infinity) {
         if (hex.length < 8 || !isHexStr(hex)) err('invalid \\U escape')
         pos += 8; col += 8
         const cp = parseInt(hex, 16)
-        if (cp > 0x10FFFF) err('code point out of range in \\U escape')
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) err('invalid unicode code point in \\U escape')
         return String.fromCodePoint(cp)
       }
       default: {
