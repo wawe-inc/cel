@@ -9,10 +9,11 @@ export function locate(error, line, col) {
   return error
 }
 
-/** The code of the first pattern the message matches, or `fallback`. */
+/** The code of the first pattern the message matches, or `fallback`; what it quotes, which data or the source wrote, is not read. */
 export function codeOf(message, table, fallback) {
+  const own = message.replace(/'[^']*'/g, "''")
   for (const [pattern, code] of table) {
-    if (pattern.test(message)) return code
+    if (pattern.test(own)) return code
   }
   return fallback
 }
@@ -40,18 +41,18 @@ export const COMPILE_CODES = [
 ]
 
 export const EVALUATION_CODES = [
+  [/^invalid regular expression/, 'invalid_pattern'],
   [/^cost limit exceeded/, 'cost_exceeded'],
-  [/by zero/, 'division_by_zero'],
+  [/^(division|modulo|modulus) by zero/, 'division_by_zero'],
   [/^no such field|^cannot select field/, 'no_such_field'],
   [/^no such key/, 'no_such_key'],
-  [/index out of|^cannot slice/, 'index_out_of_bounds'],
-  [/overflow/, 'overflow'],
+  [/^index out of|^substring: index out of|^cannot slice/, 'index_out_of_bounds'],
+  [/^[a-z.() ]*overflow/, 'overflow'],
   [/^no value|null_type/, 'null_value'],
   [/^no such overload/, 'no_such_overload'],
   [/^no such variable/, 'no_such_variable'],
-  [/^invalid regular expression/, 'invalid_pattern'],
   [/^malformed program|^unknown opcode|^unknown builtin|^unknown custom function/, 'malformed_program'],
-  [/nested too deeply/, 'too_deep'],
+  [/^a value is nested too deeply/, 'too_deep'],
 ]
 
 /** Of `candidates`, the one `name` most likely misspells, as `qtty` of `qty`; null where none is near. */

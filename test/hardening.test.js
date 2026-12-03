@@ -858,6 +858,12 @@ describe('error codes', () => {
     assert.deepEqual(error('math.abs("x")').args, ['string'])
   })
 
+  it('reads a code from what the VM wrote, never from what the expression or its data did', () => {
+    for (const [src, code] of [['m["by zero"] == 1', 'no_such_key'], ['m["x\' by zero \'y"] == 1', 'no_such_key'], ['"x".matches("\\\\p{overflow}")', 'invalid_pattern'], ['"x".matches("[[:by zero:]]")', 'invalid_pattern']]) {
+      assert.equal(error(src).code, code, src)
+    }
+  })
+
   it('leaves an error a custom function throws as it is', () => {
     const e = error('boom() == 1')
     assert.ok(e instanceof RangeError && e.code === undefined)

@@ -392,6 +392,30 @@ describe('toJSON and fromJSON', () => {
     assert.throws(() => copy.run('orders[0].weight()', { orders: [{ id: 'a', status: 'NEW', lines: [] }] }), /'Order.weight\(\): double' has no implementation/)
     assert.throws(() => copy.run('orders.all(a, orders.all(b, orders.all(c, true)))', { orders: Array(30).fill({}) }), /cost limit/)
   })
+
+  it('refuses JSON it did not write as an EnvironmentError', () => {
+    for (const json of [
+      [], { constants: { c: null } }, { constants: { c: { type: 'int', value: '1.5' } } }, { constants: { c: { type: 'string', value: { evil: true } } } },
+      { constants: { c: { type: 'bytes', value: '!!!' } } }, { constants: { c: { type: 'double', value: 'abc' } } }, { constants: { c: { type: 'toString', value: 1 } } },
+      { functions: 'abc' }, { functions: [123] }, { variables: [] }, { options: 'x' },
+    ]) {
+      assert.throws(() => Environment.fromJSON(json), EnvironmentError, JSON.stringify(json))
+    }
+  })
+
+  it('checks an operator registered before an enum it takes against the library as that enum is', () => {
+    const early = new Environment().registerOperator('Status + Status', () => 'x').registerEnum('Status', ['A', 'B']).registerVariable('s', 'Status')
+    assert.throws(() => early.check('s + s'), /the standard library has Status \+ Status/)
+  })
+})
+
+describe('registerConstant', () => {
+  it('takes a value of its type only, an int or a uint as a BigInt or a safe integer within its range', () => {
+    assert.equal(new Environment().registerConstant('c', 'int', 3).run('c'), 3n)
+    for (const [type, value] of [['int', 2n ** 70n], ['uint', -1n], ['double', 3n], ['string', 5], ['bool', 'x'], ['bytes', 'ab'], ['null', 0], ['toString', 1]]) {
+      assert.throws(() => new Environment().registerConstant('c', type, value), EnvironmentError, `${type} ${value}`)
+    }
+  })
 })
 
 describe('registerEnum', () => {

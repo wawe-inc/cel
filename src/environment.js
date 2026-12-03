@@ -77,6 +77,18 @@ const TYPE_TAGS = {
   null:   TAG_NULL,
 }
 
+// what a constant of each type may be: an int or uint a BigInt or a safe integer within its range
+const integer = (v, lo, hi) => (typeof v === 'bigint' || Number.isSafeInteger(v)) && BigInt(v) >= lo && BigInt(v) <= hi
+const CONSTANT_VALUES = {
+  int: [(v) => integer(v, -(2n ** 63n), 2n ** 63n - 1n), 'an integer within int64'],
+  uint: [(v) => integer(v, 0n, 2n ** 64n - 1n), 'an integer within uint64'],
+  double: [(v) => typeof v === 'number', 'a number'],
+  string: [(v) => typeof v === 'string', 'a string'],
+  bool: [(v) => typeof v === 'boolean', 'a boolean'],
+  bytes: [(v) => v instanceof Uint8Array, 'a Uint8Array'],
+  null: [(v) => v === null, 'null'],
+}
+
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 const TYPE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/
 
@@ -173,9 +185,10 @@ export class Environment {
     if (this._constants.has(name) || this._functions.has(name)) {
       throw new EnvironmentError(`'${name}' is already registered`)
     }
-    const tag = TYPE_TAGS[type]
-    if (tag === undefined) throw new EnvironmentError(`Unknown constant type: '${type}'`)
-    this._constants.set(name, { tag, value })
+    if (!Object.hasOwn(TYPE_TAGS, type)) throw new EnvironmentError(`Unknown constant type: '${type}'`)
+    const [holds, what] = CONSTANT_VALUES[type]
+    if (!holds(value)) throw new EnvironmentError(`constant '${name}' of type ${type} must be ${what}`)
+    this._constants.set(name, { tag: TYPE_TAGS[type], value: type === 'int' || type === 'uint' ? BigInt(value) : value })
     this._invalidate()
     return this
   }
@@ -332,13 +345,7 @@ export class Environment {
     const result = resultSrc !== undefined ? read(resultSrc) : relational ? BOOL : params[0]
     if (relational && result.kind !== 'bool') fail('a comparison gives a bool')
     const name = params.length === 1 ? `${op}_` : `_${op}_`
-    // the standard library's overloads stay its own: one of them taking these operands is no gap to fill
-    for (const o of LIBRARY.operators.get(name) ?? []) {
-      const bindings = new Map()
-      if (o.params.length === params.length && o.params.every((p, i) => isAssignable(p, params[i], bindings))) {
-        fail(`the standard library has ${params.length === 1 ? op + format(params[0]) : `${format(params[0])} ${op} ${format(params[1])}`}`)
-      }
-    }
+    libraryOperator(name, params, signature)
     this._add(this._operators, { name, signature, impl, arity: params.length, receiver: null, params, result, untyped: false })
     return this
   }
@@ -611,18 +618,34 @@ export class Environment {
    * @returns {Environment}
    */
   static fromJSON(json, implementations = {}) {
-    if (json === null || typeof json !== 'object') throw new EnvironmentError('fromJSON takes what toJSON gave')
-    const env = new Environment(json.options ?? {})
-    const impl = (signature) => implementations[signature] ?? (() => {
+    const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+    if (!object(json)) throw new EnvironmentError('fromJSON takes what toJSON gave')
+    const entries = (key) => {
+      const v = json[key] ?? {}
+      if (!object(v)) throw new EnvironmentError(`fromJSON: '${key}' must be an object`)
+      return Object.entries(v)
+    }
+    const signatures = (key) => {
+      const v = json[key] ?? []
+      if (!Array.isArray(v) || !v.every(s => typeof s === 'string')) throw new EnvironmentError(`fromJSON: '${key}' must be a list of signatures`)
+      return v
+    }
+    const env = new Environment(Object.fromEntries(entries('options')))
+    const impl = (signature) => Object.hasOwn(implementations, signature) ? implementations[signature] : () => {
       throw new EnvironmentError(`'${signature}' has no implementation in this environment`)
-    })
-    for (const [name, values] of Object.entries(json.enums ?? {})) env.registerEnum(name, values)
-    for (const [name, fields] of Object.entries(json.types ?? {})) env.registerType(name, fields)
-    for (const [name, type] of Object.entries(json.variables ?? {})) env.registerVariable(name, type)
-    for (const [name, { type, value }] of Object.entries(json.constants ?? {})) env.registerConstant(name, type, constantValue(type, value))
-    for (const signature of json.functions ?? []) env.registerFunction(signature, impl(signature))
-    for (const signature of json.methods ?? []) env.registerMethod(signature, impl(signature))
-    for (const signature of json.operators ?? []) env.registerOperator(signature, impl(signature))
+    }
+    for (const [name, values] of entries('enums')) env.registerEnum(name, values)
+    for (const [name, fields] of entries('types')) env.registerType(name, fields)
+    for (const [name, type] of entries('variables')) env.registerVariable(name, type)
+    for (const [name, constant] of entries('constants')) {
+      if (!object(constant)) throw new EnvironmentError(`fromJSON: constant '${name}' must be { type, value }`)
+      let value
+      try { value = constantValue(constant.type, constant.value) } catch { throw new EnvironmentError(`fromJSON: constant '${name}' has no value of type ${constant.type}`) }
+      env.registerConstant(name, constant.type, value)
+    }
+    for (const signature of signatures('functions')) env.registerFunction(signature, impl(signature))
+    for (const signature of signatures('methods')) env.registerMethod(signature, impl(signature))
+    for (const signature of signatures('operators')) env.registerOperator(signature, impl(signature))
     return env
   }
 
@@ -675,7 +698,11 @@ export class Environment {
       constants: new Map(this._constants),
       customFunctions: known(this._functions),
       customMethods: known(this._methods),
-      customOperators: known(this._operators),
+      // an operator registered before an enum it takes is checked against the library as that enum is
+      customOperators: new Map([...known(this._operators)].map(([name, overloads]) => {
+        for (const o of overloads) libraryOperator(name, o.params, o.signature)
+        return [name, overloads]
+      })),
       enums: new Map(this._enums),
       declaredVars: this._declaredVars ? new Map(this._declaredVars) : null,
       variables,
@@ -700,6 +727,17 @@ export class Environment {
   }
 }
 
+// The standard library's overloads of an operator stay its own: one of them taking these operands is no gap to fill
+function libraryOperator(name, params, signature) {
+  for (const o of LIBRARY.operators.get(name) ?? []) {
+    const bindings = new Map()
+    if (o.params.length === params.length && o.params.every((p, i) => isAssignable(p, params[i], bindings))) {
+      const op = name.replaceAll('_', '')
+      throw new EnvironmentError(`operator '${signature}': the standard library has ${params.length === 1 ? op + format(params[0]) : `${format(params[0])} ${op} ${format(params[1])}`}`)
+    }
+  }
+}
+
 // a map of name → overloads whose lists another environment may add to without touching these
 function copyOverloads(registered) {
   return new Map([...registered].map(([name, overloads]) => [name, [...overloads]]))
@@ -716,9 +754,9 @@ function constantJSON(tag, value) {
 }
 
 function constantValue(type, value) {
-  if (type === 'int' || type === 'uint') return BigInt(value)
-  if (type === 'bytes') return fromBase64(value)
-  if (type === 'double' && typeof value === 'string') return Number(value)
+  if (type === 'int' || type === 'uint') return typeof value === 'string' && /^-?\d+$/.test(value) ? BigInt(value) : value
+  if (type === 'bytes') return typeof value === 'string' ? fromBase64(value) : value
+  if (type === 'double' && ['NaN', 'Infinity', '-Infinity'].includes(value)) return Number(value)
   return value
 }
 
