@@ -184,6 +184,23 @@ env.registerMethod('reverse', 0, (receiver) => [...receiver].reverse().join(''))
 env.registerMethod('string.shout(): string', (s) => s.toUpperCase() + '!')
 ```
 
+### `env.analyze(src)`
+
+What an expression reads, so a host that knows what changed since it last ran can skip it where nothing it reads did. CEL has no such call; cel-go gives the checked AST, which this walks.
+
+```js
+env.analyze('orders.exists(o, o.qty > 1 && o.status == "NEW") && prices.base > 0')
+// {
+//   variables: ['orders', 'prices'],
+//   paths: ['orders[].qty', 'orders[].status', 'prices.base'],   // each read whole
+//   elements: ['orders'],                                           // which elements there are, read by the loop
+//   functions: [],
+//   literals: [{ value: 'NEW', path: 'orders[].status', line: 1, col: 39 }],
+// }
+```
+
+A path is a variable and the steps into it: `.field` (a field, or a map's key written as one), `[0]` or `["key"]` (an index or a key written in the expression), and `[]` (any element of a list or value of a map, as a loop variable or a computed key reads). A path in `paths` is read whole, everything under it; one in `elements` is a list or a map of which a loop, `size()` or `in` reads which elements or keys there are. A loop variable, a `cel.bind` and a map's value are followed into the paths they read; a list passed whole to a function (`sort()`, a custom function) is read whole. Both over-approximate: an expression reads nothing outside them. `literals` are the string literals a path is compared with (`==`, `!=`, `in`) or looked up by (`m["key"]`, `"key" in m`), for checks of a host's own, as "this key is one of the document's ids". It throws what `check()` throws.
+
 ### `env.validate(src, options?)`
 
 Every issue of an expression, without throwing, as cel-go's `Compile` reports them, for an editor or a validator to show them all where they are. The checker goes on past an error it can, taking the node as `dyn`; a syntax error, or one it cannot go past (a macro given the wrong arguments), is the last issue. `options.type`, a type or a list of them, holds the result to them (`dyn` fits any).

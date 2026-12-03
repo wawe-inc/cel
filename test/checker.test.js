@@ -263,6 +263,42 @@ describe('registerType', () => {
   })
 })
 
+describe('analyze', () => {
+  const env = new Environment()
+    .registerEnum('Status', ['NEW', 'SHIPPED'])
+    .registerType('Order', { id: 'string', qty: 'int', status: 'Status', lines: 'list<Line>' })
+    .registerType('Line', { price: 'decimal' })
+    .registerVariable('orders', 'list<Order>').registerVariable('prices', 'map<string, decimal>').registerVariable('clock', 'int')
+    .registerConstant('cap', 'int', 10n)
+  const paths = (src) => { const a = env.analyze(src); return [a.paths, a.elements] }
+
+  it('follows a loop variable, a binding and a map into the paths they read', () => {
+    assert.deepEqual(paths('orders.exists(o, o.qty > cap && o.status == Status.NEW)'), [['orders[].qty', 'orders[].status'], ['orders']])
+    assert.deepEqual(paths('math.sum(orders.map(o, o.lines.map(l, l.price)).flatten()) > prices.base'), [['orders[].lines[].price', 'prices.base'], ['orders', 'orders[].lines']])
+    assert.deepEqual(paths('cel.bind(first, orders[0], first.qty + clock)'), [['clock', 'orders[0].qty'], []])
+    assert.deepEqual(paths('prices.all(k, v, v > 0)'), [['prices[]'], ['prices']])
+  })
+
+  it('reads which elements size() and in read, any key a computed one reads, and a value passed on whole', () => {
+    assert.deepEqual(paths('size(orders) > 0'), [[], ['orders']])
+    assert.deepEqual(paths('prices[orders[0].id] > 0'), [['orders[0].id', 'prices[]'], []])
+    assert.deepEqual(paths('"x" in prices'), [['prices[]'], ['prices']])
+    assert.deepEqual(paths('orders.sortBy(o, o.qty)[0].id == "a"'), [['orders', 'orders[].qty'], ['orders']])
+  })
+
+  it('names the variables, the functions called, and the string literals a path is compared with or looked up by', () => {
+    const a = env.analyze('orders.exists(o, o.status in ["NEW", "SHIPPED"]) && prices["base"] > 0 && size(orders) > cap')
+    assert.deepEqual(a.variables, ['orders', 'prices'])
+    assert.deepEqual(a.functions, ['size'])
+    assert.deepEqual(a.literals.map(l => [l.value, l.path]), [['NEW', 'orders[].status'], ['SHIPPED', 'orders[].status'], ['base', 'prices']])
+    assert.ok(a.literals.every(l => l.line === 1 && l.col > 0))
+  })
+
+  it('throws what check() throws', () => {
+    assert.throws(() => env.analyze('orders[0].qtty'), CheckError)
+  })
+})
+
 describe('validate', () => {
   const env = new Environment()
     .registerEnum('Status', ['NEW', 'SHIPPED'])

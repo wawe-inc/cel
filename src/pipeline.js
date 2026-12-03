@@ -6,6 +6,7 @@ import { check, CheckError } from './checker.js'
 import { compile, CompileError } from './compiler.js'
 import { encode } from './bytecode.js'
 import { format } from './types.js'
+import { analyze as analyzeChecked } from './analyze.js'
 
 /**
  * Build an expression into bytecode, with the type of its result. An expression nested deeper than the
@@ -37,6 +38,16 @@ function parseLimited(src, config) {
     ? limits.maxAstNodes * (8 + 2 * (limits.maxDepth ?? 64)) + 64
     : Infinity
   return parse(tokenize(src, maxTokens), limits)
+}
+
+/** What an expression reads, once it checks (see src/analyze.js). */
+export function analyze(src, config) {
+  try {
+    return analyzeChecked(check(parseLimited(src, config), config).ast, config.constants ?? new Map())
+  } catch (e) {
+    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new ParseError('expression is nested too deeply')
+    throw e
+  }
 }
 
 /**

@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `env.analyze(src)`: what an expression reads, the variables, the paths into them (`orders[].qty`) followed through loops and bindings, the lists whose elements it reads which there are, the functions it calls and the string literals it compares a path with, so a host can skip an expression nothing it reads changed for.
 - `env.validate(src, { type })`: every issue of an expression with where each is, without throwing, as cel-go's `Compile` reports them, and the result held to an expected type or one of several.
 - A stable `code` on every error of an expression (`cost_exceeded`, `division_by_zero`, `no_such_key`, `null_value`, `unknown_field`, `enum_value`…), as Node's errors carry one; an unknown field, variable, function, method or enum value names it (`subject`) and what it may misspell (`did you mean 'qty'?`), and an undeclared variable's `CompileError` gives where it is.
 - `env.extend()`: a child environment that holds the parent's declarations, options and functions and adds its own, as cel-go's `Extend`.

@@ -289,6 +289,20 @@ export class Environment {
   ): this;
 
   /**
+   * What an expression reads, so a host that knows what changed since it last ran can skip it where nothing it reads
+   * did. Paths are a variable and the steps into it (`orders[].qty`, `prices.base`, `orders[0].id`; `[]` is any
+   * element or value), each read whole; `elements` are the lists and maps of which a loop, size() or `in` reads
+   * which elements or keys there are. Both over-approximate. Throws what `check()` throws.
+   */
+  analyze(src: string): {
+    variables: string[];
+    paths: string[];
+    elements: string[];
+    functions: string[];
+    literals: Array<{ value: string; path: string; line?: number; col?: number }>;
+  };
+
+  /**
    * Every issue of an expression, without throwing, as cel-go's Compile reports them. With `options.type`, a type or
    * a list of them, the result must be of one of them (dyn fits any).
    */

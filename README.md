@@ -71,6 +71,7 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | `registerOperator(signature, impl)` | an operator for types the standard library leaves it out for: `'Vec + Vec'`, `'Money * int: Money'` |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |
 | `check(src)` | the type of the expression's result |
+| `analyze(src)` | the variables, paths, functions and literals an expression reads |
 | `validate(src, { type })` | every issue, with where each is, without throwing |
 | `toJSON()` / `Environment.fromJSON(json)` | the declarations as JSON, and an environment of them that checks alike |
 | `run(src, activation, { budget })` | an evaluation within a `Budget` that several share, charged what it spent |
@@ -202,6 +203,7 @@ src/checker.js     — macro expansion, name resolution, type inference
 src/compiler.js    — AST → bytecode; constant folding, variable pre-resolution
 src/bytecode.js    — binary encode/decode with operand checks, Base64 serialisation
 src/vm.js          — while/switch dispatch loop with a cost counter
+src/analyze.js     — what a checked expression reads
 src/errors.js      — error codes, locations and "did you mean"
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — Environment: declarations, library subset, limits

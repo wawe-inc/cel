@@ -29,7 +29,7 @@ export class Budget {
   }
 }
 
-import { build, validate } from './pipeline.js'
+import { build, validate, analyze } from './pipeline.js'
 import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
@@ -440,6 +440,20 @@ export class Environment {
    */
   check(src) {
     return this._compiled(src).type
+  }
+
+  /**
+   * What an expression reads, so a host that knows what changed since it last ran can skip it where nothing it reads
+   * did: the variables it names, the paths into them it reads (`orders[].qty`; `[]` is any element, `orders[]` alone
+   * which elements there are), the functions it calls, and the string literals it compares with a path or looks one
+   * up by. The paths over-approximate. Throws what check() throws.
+   *
+   * @param {string} src
+   * @returns {{ variables: string[], paths: string[], functions: string[],
+   *   literals: Array<{ value: string, path: string, line?: number, col?: number }> }}
+   */
+  analyze(src) {
+    return analyze(src, this.toConfig())
   }
 
   /**
