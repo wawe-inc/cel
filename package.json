@@ -26,7 +26,7 @@
     "test": "bun test",
     "test:node": "node --test test/*.test.js test/marcbachmann/*.test.js",
     "typecheck": "bunx -p typescript@5.9.3 tsc --noEmit --strict --target esnext --module nodenext --moduleResolution nodenext test/types.check.ts",
-    "fuzz": "CEL_FUZZ_RUNS=${CEL_FUZZ_RUNS:-100000} bun test test/fuzz.test.js",
+    "fuzz": "CEL_FUZZ_RUNS=${CEL_FUZZ_RUNS:-100000} bun test --timeout 3600000 test/fuzz.test.js",
     "bench": "bun run bench/compare.js"
   },
   "engines": {

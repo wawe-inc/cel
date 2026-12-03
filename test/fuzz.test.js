@@ -1,7 +1,7 @@
 // Random expressions of a typed environment, held to what the library promises of any expression: it checks or
 // is refused with an error of the library's own, it evaluates to a value or an EvaluationError and nothing else, its
 // time follows its cost, the estimate of its cost is no less than what it spends over data within the sizes given,
-// and analyze(), validate() and an environment made of toJSON() agree with check(). A run in CI tries a few thousand;
+// and analyze(), validate() and an environment made of toJSON() agree with check(). A run in CI tries ten thousand;
 // CEL_FUZZ_RUNS and CEL_FUZZ_SEED try more, or others.
 
 import { describe, it } from 'node:test'
@@ -10,7 +10,7 @@ import {
   Environment, Budget, LexError, ParseError, CheckError, CompileError, EvaluationError,
 } from '../src/index.js'
 
-const RUNS = Number(process.env.CEL_FUZZ_RUNS ?? 2500)
+const RUNS = Number(process.env.CEL_FUZZ_RUNS ?? 10000)
 const SEED = Number(process.env.CEL_FUZZ_SEED ?? 20261203)
 
 const env = new Environment({ limits: { maxCost: 200_000 } })
