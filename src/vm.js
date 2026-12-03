@@ -14,6 +14,26 @@ import * as D from './decimal.js'
 import { Decimal, DecimalError } from './decimal.js'
 import { parseType, TypeParseError } from './types.js'
 
+// The opcodes as constants of the module, which the dispatch loops switch on: V8 compiles a switch of them to a jump
+// table, where it compared `case OP.X` after `case OP.X` and took a loop's pass half again as long. (callBuiltin
+// keeps `case BUILTIN.X`: JavaScriptCore ran a call a quarter slower with constants there.)
+const {
+  ACCUM_DONE: OP_ACCUM_DONE, ACCUM_LIST: OP_ACCUM_LIST, ACCUM_MAP: OP_ACCUM_MAP, ADAPT: OP_ADAPT, ADD: OP_ADD,
+  ADD_DOUBLE: OP_ADD_DOUBLE, ADD_INT: OP_ADD_INT, ADD_UINT: OP_ADD_UINT, APPEND: OP_APPEND, AS_UINT: OP_AS_UINT,
+  BUILD_LIST: OP_BUILD_LIST, BUILD_MAP: OP_BUILD_MAP, CALL: OP_CALL, DIV: OP_DIV, DIV_UINT: OP_DIV_UINT, EQ: OP_EQ,
+  GE: OP_GE, GT: OP_GT, HAS_FIELD: OP_HAS_FIELD, IN: OP_IN, INDEX: OP_INDEX, INSERT: OP_INSERT,
+  ITER_INIT: OP_ITER_INIT, ITER_INIT2: OP_ITER_INIT2, ITER_NEXT: OP_ITER_NEXT, ITER_NEXT2: OP_ITER_NEXT2,
+  ITER_POP: OP_ITER_POP, JUMP: OP_JUMP, JUMP_IF_FALSE: OP_JUMP_IF_FALSE, JUMP_IF_FALSE_K: OP_JUMP_IF_FALSE_K,
+  JUMP_IF_TRUE: OP_JUMP_IF_TRUE, JUMP_IF_TRUE_K: OP_JUMP_IF_TRUE_K, LE: OP_LE, LOAD_LOCAL: OP_LOAD_LOCAL,
+  LOAD_VAR: OP_LOAD_VAR, LOAD_VAR_OR_TYPE: OP_LOAD_VAR_OR_TYPE, LOGICAL_AND: OP_LOGICAL_AND,
+  LOGICAL_OR: OP_LOGICAL_OR, LT: OP_LT, MOD: OP_MOD, MOD_UINT: OP_MOD_UINT, MUL: OP_MUL, MUL_DOUBLE: OP_MUL_DOUBLE,
+  MUL_UINT: OP_MUL_UINT, NEG: OP_NEG, NEQ: OP_NEQ, NOT: OP_NOT, OPT_CHAIN: OP_OPT_CHAIN,
+  OPT_ELEMENT: OP_OPT_ELEMENT, OPT_HAS_VALUE: OP_OPT_HAS_VALUE, OPT_INDEX: OP_OPT_INDEX, OPT_NONE: OP_OPT_NONE,
+  OPT_OF: OP_OPT_OF, OPT_OF_NON_ZERO: OP_OPT_OF_NON_ZERO, OPT_OR_VALUE: OP_OPT_OR_VALUE, OPT_SELECT: OP_OPT_SELECT,
+  POP: OP_POP, PUSH_CONST: OP_PUSH_CONST, RETURN: OP_RETURN, SELECT: OP_SELECT, SIZE: OP_SIZE,
+  STORE_LOCAL: OP_STORE_LOCAL, SUB: OP_SUB, SUB_UINT: OP_SUB_UINT,
+} = OP
+
 // ---------------------------------------------------------------------------
 // EvaluationError
 // ---------------------------------------------------------------------------
@@ -69,12 +89,12 @@ class ErrorValue {
 function isOpt(v)    { return v instanceof Optional }
 function isError(v)  { return v instanceof ErrorValue }
 
-// The instruction running, which an error takes as where it arose: the dispatch loops set it as each begins. A
-// check after every instruction instead read a property of whatever object was on top, which JavaScriptCore
-// cannot cache, and took 40% of a loop's pass.
-let errPc = -1
+// The instruction running, which an error takes as where it arose: the dispatch loops set it as each begins, through
+// a constant of their own, which JavaScriptCore writes a tenth of a loop's pass faster than a variable of the module.
+// A check after every instruction instead read a property of whatever object was on top, and took 40% of a pass.
+const errAt = { pc: -1 }
 
-function celError(msg) { return new ErrorValue(msg, errPc) }
+function celError(msg) { return new ErrorValue(msg, errAt.pc) }
 
 const QUOTE_ESCAPES = {
   '\\': '\\\\', '"': '\\"', '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
@@ -412,10 +432,10 @@ function celUintArith(op, a, b) {
   }
   if (!isInt(a) || !isInt(b) || a < 0n || b < 0n) return celError(`no such overload: ${show(a)} and ${show(b)} as uint`)
   switch (op) {
-    case OP.ADD_UINT: return checkUintOverflow(a + b)
-    case OP.SUB_UINT: return checkUintOverflow(a - b)
-    case OP.MUL_UINT: return checkUintOverflow(a * b)
-    case OP.DIV_UINT: return b === 0n ? celError('division by zero') : a / b
+    case OP_ADD_UINT: return checkUintOverflow(a + b)
+    case OP_SUB_UINT: return checkUintOverflow(a - b)
+    case OP_MUL_UINT: return checkUintOverflow(a * b)
+    case OP_DIV_UINT: return b === 0n ? celError('division by zero') : a / b
     default:          return b === 0n ? celError('modulo by zero') : a % b
   }
 }
@@ -2638,7 +2658,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   }
   const locals = program.localCount > 0 ? new Array(program.localCount) : NO_LOCALS
   // an evaluation a custom function or a getter runs leaves the instruction of the one it runs in as it was
-  const outerPc = errPc
+  const outerPc = errAt.pc
   const decimalsBefore = decimalsMade
 
   try {
@@ -2662,7 +2682,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
       budgetMax = outerBudgetMax
       evaluating = outerProgram
     }
-    errPc = outerPc
+    errAt.pc = outerPc
     if (adaptedLists !== null) adaptedLists = null
     if (fromPool) {
       // Clear the slots the program can reach, which decode() measured, so evaluate-scoped intermediates are
@@ -2684,6 +2704,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
   const len = opcodes.length
 
   let sp = -1
+  const here = errAt
 
   // Program counter
   let pc = 0
@@ -2695,46 +2716,46 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
   while (pc < len) {
     const op = opcodes[pc]
     const operand = operands[pc]
-    errPc = pc++
+    here.pc = pc++
 
     switch (op) {
       // ── Push / Load ───────────────────────────────────────────────────────
-      case OP.PUSH_CONST: {
+      case OP_PUSH_CONST: {
         stack[++sp] = consts[operand]
         uintFlags[sp] = constUintFlags[operand]
         break
       }
 
-      case OP.LOAD_VAR: {
+      case OP_LOAD_VAR: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : celError(`no such variable: '${varTable[operand]}'`)
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.LOAD_VAR_OR_TYPE: {
+      case OP_LOAD_VAR_OR_TYPE: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : varTable[operand]
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.LOAD_LOCAL: {
+      case OP_LOAD_LOCAL: {
         const v = locals[operand]
         stack[++sp] = v !== undefined ? v : celError('no value: an element left undefined, or a local read before it is written')
         uintFlags[sp] = 0
         break
       }
 
-      case OP.STORE_LOCAL: {
+      case OP_STORE_LOCAL: {
         locals[operand] = stack[sp--]
         break
       }
 
-      case OP.POP: {
+      case OP_POP: {
         sp--
         break
       }
 
-      case OP.RETURN: {
+      case OP_RETURN: {
         program.cost = cost
         const result = stack[sp]
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
@@ -2742,12 +2763,12 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Jumps ─────────────────────────────────────────────────────────────
-      case OP.JUMP: {
+      case OP_JUMP: {
         pc += operand
         break
       }
 
-      case OP.JUMP_IF_FALSE: {
+      case OP_JUMP_IF_FALSE: {
         const cond = stack[sp--]
         // Errors and non-bool: don't jump (fall through to evaluate other branch)
         if (cond === false) pc += operand
@@ -2755,14 +2776,14 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      case OP.JUMP_IF_TRUE: {
+      case OP_JUMP_IF_TRUE: {
         const cond = stack[sp--]
         if (cond === true) pc += operand
         else if (!isBool(cond) && !isError(cond)) throw new EvaluationError(`JUMP_IF_TRUE requires bool, got ${celTypeName(cond)}`, pc - 1)
         break
       }
 
-      case OP.JUMP_IF_FALSE_K: {
+      case OP_JUMP_IF_FALSE_K: {
         // Peek (keep on stack)
         const cond = stack[sp]
         // false → jump (short-circuit); error/non-bool → fall through (evaluate right)
@@ -2771,7 +2792,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      case OP.JUMP_IF_TRUE_K: {
+      case OP_JUMP_IF_TRUE_K: {
         // Peek (keep on stack)
         const cond = stack[sp]
         // true → jump (short-circuit); error/non-bool → fall through (evaluate right)
@@ -2781,7 +2802,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Arithmetic ────────────────────────────────────────────────────────
-      case OP.ADD: {
+      case OP_ADD: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
         const bothUint = aIsUint && bIsUint
@@ -2795,7 +2816,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.SUB: {
+      case OP_SUB: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
         const bothUint = aIsUint && bIsUint
@@ -2808,7 +2829,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.MUL: {
+      case OP_MUL: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
         const bothUint = aIsUint && bIsUint
@@ -2821,7 +2842,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.DIV: {
+      case OP_DIV: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
         stack[sp] = celDiv(a, b)
@@ -2830,7 +2851,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.MOD: {
+      case OP_MOD: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
         stack[sp] = celMod(a, b)
@@ -2839,7 +2860,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.NEG: {
+      case OP_NEG: {
         if (uintFlags[sp]) {
           stack[sp] = celError('no such overload: -uint')
         } else {
@@ -2853,7 +2874,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       // Emitted by the compiler when both operand numeric types are statically
       // known. Skips the typeof-chain dispatch in celAdd/celMul. Error
       // propagation still requires isError checks at the top of each case.
-      case OP.ADD_DOUBLE: {
+      case OP_ADD_DOUBLE: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { uintFlags[sp] = 0; break }
         if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
@@ -2861,7 +2882,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         uintFlags[sp] = 0
         break
       }
-      case OP.MUL_DOUBLE: {
+      case OP_MUL_DOUBLE: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { uintFlags[sp] = 0; break }
         if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
@@ -2869,13 +2890,13 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         uintFlags[sp] = 0
         break
       }
-      case OP.ADD_UINT: case OP.SUB_UINT: case OP.MUL_UINT: case OP.DIV_UINT: case OP.MOD_UINT: {
+      case OP_ADD_UINT: case OP_SUB_UINT: case OP_MUL_UINT: case OP_DIV_UINT: case OP_MOD_UINT: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
         uintFlags[sp] = isInt(stack[sp]) ? 1 : 0
         break
       }
-      case OP.AS_UINT: {
+      case OP_AS_UINT: {
         const v = stack[sp]
         if (isInt(v)) {
           stack[sp] = BigInt.asUintN(64, v)
@@ -2883,12 +2904,12 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         }
         break
       }
-      case OP.ADAPT: {
+      case OP_ADAPT: {
         stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
         cost += spent
         { uintFlags[sp] = 0; break }
       }
-      case OP.ADD_INT: {
+      case OP_ADD_INT: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { uintFlags[sp] = 0; break }
         if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
@@ -2898,7 +2919,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Comparison ────────────────────────────────────────────────────────
-      case OP.EQ: {
+      case OP_EQ: {
         const b = stack[sp--]; const a = stack[sp]
         if (typeof a === 'object' && a !== null) {
           stack[sp] = eqCharged(a, b, maxCost - cost, maxCost)
@@ -2909,7 +2930,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         }
         { uintFlags[sp] = 0; break }
       }
-      case OP.NEQ: {
+      case OP_NEQ: {
         const b = stack[sp--]; const a = stack[sp]
         let r
         if (typeof a === 'object' && a !== null) {
@@ -2922,25 +2943,25 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         stack[sp] = isError(r) ? r : !r
         { uintFlags[sp] = 0; break }
       }
-      case OP.LT: {
+      case OP_LT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(a, b)
         { uintFlags[sp] = 0; break }
       }
-      case OP.LE: {
+      case OP_LE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(a, b)
         { uintFlags[sp] = 0; break }
       }
-      case OP.GT: {
+      case OP_GT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(b, a)
         { uintFlags[sp] = 0; break }
       }
-      case OP.GE: {
+      case OP_GE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(b, a)
@@ -2948,27 +2969,27 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Logic ─────────────────────────────────────────────────────────────
-      case OP.NOT: {
+      case OP_NOT: {
         stack[sp] = celNot(stack[sp])
         { uintFlags[sp] = 0; break }
       }
 
       // ── Collections ───────────────────────────────────────────────────────
-      case OP.BUILD_LIST: {
+      case OP_BUILD_LIST: {
         const n = operand
         const list = new Array(n)
         for (let i = n - 1; i >= 0; i--) list[i] = stack[sp--]
         stack[++sp] = buildList(list)
         { uintFlags[sp] = 0; break }
       }
-      case OP.BUILD_MAP: {
+      case OP_BUILD_MAP: {
         // keys and values were pushed in turn: k0, v0, k1, v1, ...
         const base = sp - operand * 2 + 1
         stack[base] = buildMap(stack, base, operand)
         sp = base
         { uintFlags[sp] = 0; break }
       }
-      case OP.INDEX: {
+      case OP_INDEX: {
         const idx = stack[sp--]; const obj = stack[sp]
         if (Array.isArray(obj) && typeof idx === 'bigint') {
           const i = Number(idx)
@@ -2979,7 +3000,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         }
         { uintFlags[sp] = 0; break }
       }
-      case OP.IN: {
+      case OP_IN: {
         const container = stack[sp--]; const val = stack[sp]
         if ((cost += sizeOf(container) + (typeof val === 'string' ? val.length : 0)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = inCharged(val, container, maxCost - cost, maxCost)
@@ -2988,17 +3009,17 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Field access ──────────────────────────────────────────────────────
-      case OP.SELECT: {
+      case OP_SELECT: {
         stack[sp] = celSelect(stack[sp], consts[operand])
         { uintFlags[sp] = 0; break }
       }
-      case OP.HAS_FIELD: {
+      case OP_HAS_FIELD: {
         stack[sp] = celHasField(stack[sp], consts[operand])
         { uintFlags[sp] = 0; break }
       }
 
       // ── Function call ─────────────────────────────────────────────────────
-      case OP.CALL: {
+      case OP_CALL: {
         const builtinId = operand >>> 16
         const argc = operand & 0xFFFF
         for (let i = 0; i < argc; i++) cost += sizeOf(stack[sp - i])
@@ -3020,7 +3041,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      case OP.SIZE: {
+      case OP_SIZE: {
         const v = stack[sp]
         if ((typeof v === 'string' || isStruct(v)) && (cost += sizeOf(v)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celSize(v)
@@ -3028,8 +3049,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       // ── Comprehension ─────────────────────────────────────────────────────
-      case OP.ITER_INIT:
-      case OP.ITER_INIT2: {
+      case OP_ITER_INIT:
+      case OP_ITER_INIT2: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
         const iter = iterOver(stack[sp], op === OP.ITER_INIT2)
         stack[sp] = iter
@@ -3039,8 +3060,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      case OP.ITER_NEXT:
-      case OP.ITER_NEXT2: {
+      case OP_ITER_NEXT:
+      case OP_ITER_NEXT2: {
         const iter = stack[sp]
         // a pass costs the instructions of the loop's body, which its exit jumps over
         if ((cost += 1 + operand) > maxCost) throw costExceeded(maxCost, pc - 1)
@@ -3055,34 +3076,34 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.ITER_POP: {
+      case OP_ITER_POP: {
         sp--
         break
       }
 
       // ── Optional types ────────────────────────────────────────────────────
-      case OP.OPT_NONE: {
+      case OP_OPT_NONE: {
         stack[++sp] = new Optional(undefined)
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_OF: {
+      case OP_OPT_OF: {
         stack[sp] = optOf(stack[sp])
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_OR_VALUE: {
+      case OP_OPT_OR_VALUE: {
         const def = stack[sp--]
         stack[sp] = optOrValue(stack[sp], def)
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_SELECT: {
+      case OP_OPT_SELECT: {
         stack[sp] = celOptSelect(stack[sp], consts[operand])
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_ELEMENT: {
+      case OP_OPT_ELEMENT: {
         stack[sp] = optElement(stack[sp])
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_CHAIN: {
+      case OP_OPT_CHAIN: {
         const offset = operand
         const top = stack[sp]
         if (isOpt(top) && top.value === undefined) {
@@ -3091,52 +3112,52 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      case OP.OPT_INDEX: {
+      case OP_OPT_INDEX: {
         const key = stack[sp--]
         if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celOptIndex(stack[sp], key)
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.OPT_OF_NON_ZERO: {
+      case OP_OPT_OF_NON_ZERO: {
         if (isStruct(stack[sp]) && (cost += sizeOf(stack[sp])) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = optOfNonZero(stack[sp])
         { uintFlags[sp] = 0; break }
       }
-      case OP.OPT_HAS_VALUE: {
+      case OP_OPT_HAS_VALUE: {
         stack[sp] = optHasValue(stack[sp])
         { uintFlags[sp] = 0; break }
       }
 
       // ── Commutative logical operators ─────────────────────────────────────
-      case OP.LOGICAL_AND: {
+      case OP_LOGICAL_AND: {
         const right = stack[sp--]
         stack[sp] = logicalAnd(stack[sp], right)
         { uintFlags[sp] = 0; break }
       }
-      case OP.LOGICAL_OR: {
+      case OP_LOGICAL_OR: {
         const right = stack[sp--]
         stack[sp] = logicalOr(stack[sp], right)
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.ACCUM_LIST:
-      case OP.ACCUM_MAP: {
+      case OP_ACCUM_LIST:
+      case OP_ACCUM_MAP: {
         stack[++sp] = op === OP.ACCUM_LIST ? new Accum() : new AccumMap()
         { uintFlags[sp] = 0; break }
       }
-      case OP.APPEND: {
+      case OP_APPEND: {
         const v = stack[sp--]
         stack[sp] = accumAppend(stack[sp], v)
         if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
         { uintFlags[sp] = 0; break }
       }
-      case OP.ACCUM_DONE: {
+      case OP_ACCUM_DONE: {
         stack[sp] = accumDone(stack[sp])
         { uintFlags[sp] = 0; break }
       }
 
-      case OP.INSERT: {
+      case OP_INSERT: {
         const v = stack[sp--]; const k = stack[sp--]
         stack[sp] = accumInsert(stack[sp], k, v)
         if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
@@ -3167,6 +3188,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
   const len = opcodes.length
 
   let sp = -1
+  const here = errAt
   let pc = 0
 
   // a loop's pass costs the instructions of its body, and a value an instruction makes or reads whole costs its
@@ -3176,44 +3198,44 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
   while (pc < len) {
     const op = opcodes[pc]
     const operand = operands[pc]
-    errPc = pc++
+    here.pc = pc++
 
     switch (op) {
       // ── Push / Load ───────────────────────────────────────────────────────
-      case OP.PUSH_CONST: {
+      case OP_PUSH_CONST: {
         stack[++sp] = consts[operand]
         break
       }
 
-      case OP.LOAD_VAR: {
+      case OP_LOAD_VAR: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : celError(`no such variable: '${varTable[operand]}'`)
         break
       }
 
-      case OP.LOAD_VAR_OR_TYPE: {
+      case OP_LOAD_VAR_OR_TYPE: {
         const v = vars[operand]
         stack[++sp] = v !== undefined ? v : varTable[operand]
         break
       }
 
-      case OP.LOAD_LOCAL: {
+      case OP_LOAD_LOCAL: {
         const v = locals[operand]
         stack[++sp] = v !== undefined ? v : celError('no value: an element left undefined, or a local read before it is written')
         break
       }
 
-      case OP.STORE_LOCAL: {
+      case OP_STORE_LOCAL: {
         locals[operand] = stack[sp--]
         break
       }
 
-      case OP.POP: {
+      case OP_POP: {
         sp--
         break
       }
 
-      case OP.RETURN: {
+      case OP_RETURN: {
         program.cost = cost
         const result = stack[sp]
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
@@ -3221,33 +3243,33 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Jumps ─────────────────────────────────────────────────────────────
-      case OP.JUMP: {
+      case OP_JUMP: {
         pc += operand
         break
       }
 
-      case OP.JUMP_IF_FALSE: {
+      case OP_JUMP_IF_FALSE: {
         const cond = stack[sp--]
         if (cond === false) pc += operand
         else if (!isBool(cond) && !isError(cond)) throw new EvaluationError(`JUMP_IF_FALSE requires bool, got ${celTypeName(cond)}`, pc - 1)
         break
       }
 
-      case OP.JUMP_IF_TRUE: {
+      case OP_JUMP_IF_TRUE: {
         const cond = stack[sp--]
         if (cond === true) pc += operand
         else if (!isBool(cond) && !isError(cond)) throw new EvaluationError(`JUMP_IF_TRUE requires bool, got ${celTypeName(cond)}`, pc - 1)
         break
       }
 
-      case OP.JUMP_IF_FALSE_K: {
+      case OP_JUMP_IF_FALSE_K: {
         const cond = stack[sp]
         if (cond === false) pc += operand
         else if (!isBool(cond) && !isError(cond)) stack[sp] = celError(`no such overload`)
         break
       }
 
-      case OP.JUMP_IF_TRUE_K: {
+      case OP_JUMP_IF_TRUE_K: {
         const cond = stack[sp]
         if (cond === true) pc += operand
         else if (!isBool(cond) && !isError(cond)) stack[sp] = celError(`no such overload`)
@@ -3255,68 +3277,68 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Arithmetic (no uint path — program has no uint consts) ────────────
-      case OP.ADD: {
+      case OP_ADD: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'object' || typeof a === 'string') && (cost += sizeOf(a) + sizeOf(b)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celAdd(a, b)
         break
       }
-      case OP.SUB: {
+      case OP_SUB: {
         const b = stack[sp--]; const a = stack[sp]
         stack[sp] = celSub(a, b)
         break
       }
-      case OP.MUL: {
+      case OP_MUL: {
         const b = stack[sp--]; const a = stack[sp]
         stack[sp] = celMul(a, b)
         break
       }
-      case OP.DIV: {
+      case OP_DIV: {
         const b = stack[sp--]; const a = stack[sp]
         stack[sp] = celDiv(a, b)
         break
       }
-      case OP.MOD: {
+      case OP_MOD: {
         const b = stack[sp--]; const a = stack[sp]
         stack[sp] = celMod(a, b)
         break
       }
-      case OP.NEG: {
+      case OP_NEG: {
         stack[sp] = celNeg(stack[sp])
         break
       }
 
       // ── Typed arithmetic (compile-time specialization) ────────────────────
-      case OP.ADD_DOUBLE: {
+      case OP_ADD_DOUBLE: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { break }
         if (isError(b)) { stack[sp] = b; break }
         stack[sp] = a + b
         break
       }
-      case OP.MUL_DOUBLE: {
+      case OP_MUL_DOUBLE: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { break }
         if (isError(b)) { stack[sp] = b; break }
         stack[sp] = a * b
         break
       }
-      case OP.ADD_UINT: case OP.SUB_UINT: case OP.MUL_UINT: case OP.DIV_UINT: case OP.MOD_UINT: {
+      case OP_ADD_UINT: case OP_SUB_UINT: case OP_MUL_UINT: case OP_DIV_UINT: case OP_MOD_UINT: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
         break
       }
-      case OP.AS_UINT: {
+      case OP_AS_UINT: {
         const v = stack[sp]
         if (isInt(v)) stack[sp] = BigInt.asUintN(64, v)
         break
       }
-      case OP.ADAPT: {
+      case OP_ADAPT: {
         stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
         cost += spent
         break
       }
-      case OP.ADD_INT: {
+      case OP_ADD_INT: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { break }
         if (isError(b)) { stack[sp] = b; break }
@@ -3325,7 +3347,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Comparison ────────────────────────────────────────────────────────
-      case OP.EQ: {
+      case OP_EQ: {
         const b = stack[sp--]; const a = stack[sp]
         if (typeof a === 'object' && a !== null) {
           stack[sp] = eqCharged(a, b, maxCost - cost, maxCost)
@@ -3336,7 +3358,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         }
         break
       }
-      case OP.NEQ: {
+      case OP_NEQ: {
         const b = stack[sp--]; const a = stack[sp]
         let r
         if (typeof a === 'object' && a !== null) {
@@ -3349,25 +3371,25 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         stack[sp] = isError(r) ? r : !r
         break
       }
-      case OP.LT: {
+      case OP_LT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(a, b)
         break
       }
-      case OP.LE: {
+      case OP_LE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(a, b)
         break
       }
-      case OP.GT: {
+      case OP_GT: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLt(b, a)
         break
       }
-      case OP.GE: {
+      case OP_GE: {
         const b = stack[sp--]; const a = stack[sp]
         if ((typeof a === 'string' || typeof a === 'object') && (cost += sizeOf(a)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celLe(b, a)
@@ -3375,27 +3397,27 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Logic ─────────────────────────────────────────────────────────────
-      case OP.NOT: {
+      case OP_NOT: {
         stack[sp] = celNot(stack[sp])
         break
       }
 
       // ── Collections ───────────────────────────────────────────────────────
-      case OP.BUILD_LIST: {
+      case OP_BUILD_LIST: {
         const n = operand
         const list = new Array(n)
         for (let i = n - 1; i >= 0; i--) list[i] = stack[sp--]
         stack[++sp] = buildList(list)
         break
       }
-      case OP.BUILD_MAP: {
+      case OP_BUILD_MAP: {
         // keys and values were pushed in turn: k0, v0, k1, v1, ...
         const base = sp - operand * 2 + 1
         stack[base] = buildMap(stack, base, operand)
         sp = base
         break
       }
-      case OP.INDEX: {
+      case OP_INDEX: {
         const idx = stack[sp--]; const obj = stack[sp]
         if (Array.isArray(obj) && typeof idx === 'bigint') {
           const i = Number(idx)
@@ -3406,7 +3428,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         }
         break
       }
-      case OP.IN: {
+      case OP_IN: {
         const container = stack[sp--]; const val = stack[sp]
         if ((cost += sizeOf(container) + (typeof val === 'string' ? val.length : 0)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = inCharged(val, container, maxCost - cost, maxCost)
@@ -3415,17 +3437,17 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Field access ──────────────────────────────────────────────────────
-      case OP.SELECT: {
+      case OP_SELECT: {
         stack[sp] = celSelect(stack[sp], consts[operand])
         break
       }
-      case OP.HAS_FIELD: {
+      case OP_HAS_FIELD: {
         stack[sp] = celHasField(stack[sp], consts[operand])
         break
       }
 
       // ── Function call ─────────────────────────────────────────────────────
-      case OP.CALL: {
+      case OP_CALL: {
         const builtinId = operand >>> 16
         const argc = operand & 0xFFFF
         for (let i = 0; i < argc; i++) cost += sizeOf(stack[sp - i])
@@ -3442,7 +3464,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      case OP.SIZE: {
+      case OP_SIZE: {
         const v = stack[sp]
         if ((typeof v === 'string' || isStruct(v)) && (cost += sizeOf(v)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celSize(v)
@@ -3450,8 +3472,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Comprehension ─────────────────────────────────────────────────────
-      case OP.ITER_INIT:
-      case OP.ITER_INIT2: {
+      case OP_ITER_INIT:
+      case OP_ITER_INIT2: {
         // a range that cannot be iterated is the comprehension's result: the operand jumps past it
         const iter = iterOver(stack[sp], op === OP.ITER_INIT2)
         stack[sp] = iter
@@ -3460,8 +3482,8 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      case OP.ITER_NEXT:
-      case OP.ITER_NEXT2: {
+      case OP_ITER_NEXT:
+      case OP_ITER_NEXT2: {
         const iter = stack[sp]
         // a pass costs the instructions of the loop's body, which its exit jumps over
         if ((cost += 1 + operand) > maxCost) throw costExceeded(maxCost, pc - 1)
@@ -3476,34 +3498,34 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      case OP.ITER_POP: {
+      case OP_ITER_POP: {
         sp--
         break
       }
 
       // ── Optional types ────────────────────────────────────────────────────
-      case OP.OPT_NONE: {
+      case OP_OPT_NONE: {
         stack[++sp] = new Optional(undefined)
         break
       }
-      case OP.OPT_OF: {
+      case OP_OPT_OF: {
         stack[sp] = optOf(stack[sp])
         break
       }
-      case OP.OPT_OR_VALUE: {
+      case OP_OPT_OR_VALUE: {
         const def = stack[sp--]
         stack[sp] = optOrValue(stack[sp], def)
         break
       }
-      case OP.OPT_SELECT: {
+      case OP_OPT_SELECT: {
         stack[sp] = celOptSelect(stack[sp], consts[operand])
         break
       }
-      case OP.OPT_ELEMENT: {
+      case OP_OPT_ELEMENT: {
         stack[sp] = optElement(stack[sp])
         break
       }
-      case OP.OPT_CHAIN: {
+      case OP_OPT_CHAIN: {
         const offset = operand
         const top = stack[sp]
         if (isOpt(top) && top.value === undefined) {
@@ -3512,52 +3534,52 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      case OP.OPT_INDEX: {
+      case OP_OPT_INDEX: {
         const key = stack[sp--]
         if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = celOptIndex(stack[sp], key)
         break
       }
 
-      case OP.OPT_OF_NON_ZERO: {
+      case OP_OPT_OF_NON_ZERO: {
         if (isStruct(stack[sp]) && (cost += sizeOf(stack[sp])) > maxCost) throw costExceeded(maxCost, pc - 1)
         stack[sp] = optOfNonZero(stack[sp])
         break
       }
-      case OP.OPT_HAS_VALUE: {
+      case OP_OPT_HAS_VALUE: {
         stack[sp] = optHasValue(stack[sp])
         break
       }
 
       // ── Commutative logical operators ─────────────────────────────────────
-      case OP.LOGICAL_AND: {
+      case OP_LOGICAL_AND: {
         const right = stack[sp--]
         stack[sp] = logicalAnd(stack[sp], right)
         break
       }
-      case OP.LOGICAL_OR: {
+      case OP_LOGICAL_OR: {
         const right = stack[sp--]
         stack[sp] = logicalOr(stack[sp], right)
         break
       }
 
-      case OP.ACCUM_LIST:
-      case OP.ACCUM_MAP: {
+      case OP_ACCUM_LIST:
+      case OP_ACCUM_MAP: {
         stack[++sp] = op === OP.ACCUM_LIST ? new Accum() : new AccumMap()
         break
       }
-      case OP.APPEND: {
+      case OP_APPEND: {
         const v = stack[sp--]
         stack[sp] = accumAppend(stack[sp], v)
         if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
         break
       }
-      case OP.ACCUM_DONE: {
+      case OP_ACCUM_DONE: {
         stack[sp] = accumDone(stack[sp])
         break
       }
 
-      case OP.INSERT: {
+      case OP_INSERT: {
         const v = stack[sp--]; const k = stack[sp--]
         stack[sp] = accumInsert(stack[sp], k, v)
         if (++cost > maxCost) throw costExceeded(maxCost, pc - 1)
