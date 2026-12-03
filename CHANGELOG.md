@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `dyn()` of a variable declared `uint` stays a uint, as 2.4.0 had it only for a literal: `type(dyn(u))` was `int`, and `dyn(u) - dyn(2u)` gave `-1`. A value the host gave out of uint's range is refused there.
+- `estimateCost` counts a value declared `dyn` as large as its size, as documented: `x + x` was estimated at 0 however long `x` was, and `size(x)` of no given size at 32 where it is unbounded.
 
 ## [2.4.0] - 2026-12-03
 

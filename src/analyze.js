@@ -359,7 +359,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         // size() reads a string whole, and a map's or an object's keys, and only the length of a list
         if (name === 'size' && nodes.length === 1) {
           const kind = typeOf(parts[0])?.kind
-          const read = kind === 'list' ? 0 : ['string', 'bytes'].includes(kind) ? deepOf(parts[0], false) : (parts[0].items?.length ?? hint(parts[0].path) ?? parts[0].size ?? (kind === 'map' ? unknown(parts[0].path ?? `the map at ${node.line ?? 1}:${node.col ?? 1}`) : stringSize))
+          const read = kind === 'list' ? 0 : ['string', 'bytes'].includes(kind) ? deepOf(parts[0], false) : (parts[0].items?.length ?? hint(parts[0].path) ?? parts[0].size ?? (kind === 'map' || kind === 'dyn' ? unknown(parts[0].path ?? `the value at ${node.line ?? 1}:${node.col ?? 1}`) : stringSize))
           return { path: null, cost: parts[0].cost + read, size: undefined }
         }
         // a call is charged the length of each argument and of its result
@@ -436,7 +436,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         } else if (['<', '<=', '>', '>='].includes(node.op)) {
           // an ordering of strings or bytes reads the left one whole
           if (['string', 'bytes', 'dyn'].includes(typeOf(left)?.kind)) cost += top(left)
-        } else if (node.op === '+' && ['list', 'string', 'bytes'].includes(node.ctype?.kind)) {
+        } else if (node.op === '+' && ['list', 'string', 'bytes', 'dyn'].includes(node.ctype?.kind)) {
           size = deepOf(left, false) + deepOf(right, false)
           cost += size
         }

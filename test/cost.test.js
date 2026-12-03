@@ -217,6 +217,18 @@ describe('estimateCost', () => {
     }
   })
 
+  it('counts a value declared dyn as large as its size, and unbounded without one', () => {
+    const loose = new Environment().registerVariable('x', 'dyn').registerVariable('y', 'map<string, dyn>')
+    const long = 'a'.repeat(1000)
+    for (const [src, activation, sizes] of [['x + x', { x: long }, { x: 1000 }], ['y.a + y.a', { y: { a: long } }, { y: 1, 'y.a': 1000 }], ['size(x)', { x: long }, { x: 1000 }]]) {
+      const budget = new Budget()
+      loose.run(src, activation, { budget })
+      assert.ok(loose.estimateCost(src, { sizes }).max >= budget.spent, src)
+    }
+    assert.deepEqual(loose.estimateCost('x + x'), { max: Infinity, unbounded: ['x'] })
+    assert.deepEqual(loose.estimateCost('size(x)'), { max: Infinity, unbounded: ['x'] })
+  })
+
   it('takes sizes of 0 or more, and throws what check() throws', () => {
     assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
     assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)
