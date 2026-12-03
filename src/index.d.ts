@@ -289,6 +289,15 @@ export class Environment {
   ): this;
 
   /**
+   * Every issue of an expression, without throwing, as cel-go's Compile reports them. With `options.type`, a type or
+   * a list of them, the result must be of one of them (dyn fits any).
+   */
+  validate(src: string, options?: { type?: string | string[] }): {
+    type: string | null;
+    issues: Array<{ code: string; message: string; line?: number; col?: number; subject?: string; type?: string; args?: string[] }>;
+  };
+
+  /**
    * A child environment, as cel-go's Extend makes one: it holds the parent's declarations, options and functions,
    * and what it registers is its own. Its compile cache starts empty.
    */

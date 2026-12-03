@@ -29,7 +29,7 @@ export class Budget {
   }
 }
 
-import { build } from './pipeline.js'
+import { build, validate } from './pipeline.js'
 import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
@@ -440,6 +440,27 @@ export class Environment {
    */
   check(src) {
     return this._compiled(src).type
+  }
+
+  /**
+   * Every issue of an expression, without throwing, as cel-go's Compile reports them: an editor or a validator shows
+   * them all with where each is. With `options.type`, a type or a list of them, the result must be of one of them
+   * (dyn is taken as fitting).
+   *
+   * @param {string} src
+   * @param {{ type?: string | string[] }} [options]
+   * @returns {{ type: string | null, issues: Array<{ code: string, message: string, line?: number, col?: number,
+   *   subject?: string }> }}
+   */
+  validate(src, options = {}) {
+    const config = this.toConfig()
+    const { type, issues } = validate(src, config)
+    const expected = options.type === undefined ? [] : [options.type].flat()
+    const wanted = expected.map(t => this._known(typeOf(t, 'options.type'), 'options.type'))
+    if (type !== null && wanted.length > 0 && !wanted.some(t => isAssignable(t, type, new Map()))) {
+      issues.push({ code: 'type_mismatch', message: `the expression is of ${format(type)}, where ${expected.join(' or ')} is expected`, line: 1, col: 1 })
+    }
+    return { type: type === null ? null : format(type), issues }
   }
 
   /**

@@ -263,6 +263,35 @@ describe('registerType', () => {
   })
 })
 
+describe('validate', () => {
+  const env = new Environment()
+    .registerEnum('Status', ['NEW', 'SHIPPED'])
+    .registerType('Order', { qty: 'int', status: 'Status', price: 'decimal' })
+    .registerVariable('orders', 'list<Order>')
+
+  it('gives every issue with where it is, rather than throwing the first', () => {
+    const { type, issues } = env.validate('orders.exists(o, o.qtty > 1 && o.status == "SHIPED") && ordrs.size() > 0 && sizee(orders) > 1')
+    assert.equal(type, null)
+    assert.deepEqual(issues.map(i => [i.code, i.subject, i.line, i.col]), [
+      ['unknown_field', 'qtty', 1, 19], ['enum_value', 'SHIPED', 1, 44], ['unknown_variable', 'ordrs', 1, 57], ['unknown_function', 'sizee', 1, 77],
+    ])
+    assert.equal(issues[0].message, "no field 'qtty' on Order (did you mean 'qty'?)")
+  })
+
+  it('gives a syntax error, or one the checker cannot go past, as its last issue', () => {
+    assert.deepEqual(env.validate('1 +').issues, [{ code: 'syntax', message: "unexpected token 'EOF'", line: 1, col: 4 }])
+    assert.deepEqual(env.validate('orders.all(o)').issues.map(i => i.code), ['invalid'])
+    assert.deepEqual(env.validate('orders.exist(o, o.x)').issues.map(i => [i.code, i.subject]), [['unknown_function', 'exist']])
+  })
+
+  it('holds the result to an expected type, or one of several, dyn fitting any', () => {
+    assert.deepEqual(env.validate('orders.size()', { type: 'bool' }), { type: 'int', issues: [{ code: 'type_mismatch', message: 'the expression is of int, where bool is expected', line: 1, col: 1 }] })
+    assert.deepEqual(env.validate('orders[0].price * 2', { type: ['int', 'uint', 'double', 'decimal'] }), { type: 'decimal', issues: [] })
+    assert.deepEqual(env.validate('dyn(1)', { type: 'bool' }), { type: 'dyn', issues: [] })
+    assert.equal(env.check('orders.size()'), 'int')
+  })
+})
+
 describe('extend', () => {
   const parent = new Environment({ limits: { maxCost: 10_000 } })
     .registerType('Order', { id: 'string', qty: 'double' })

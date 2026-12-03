@@ -18,7 +18,7 @@ import {
 } from './types.js'
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
 import { CompileError } from './compiler.js'
-import { locate, codeOf, didYouMean, CHECK_CODES } from './errors.js'
+import { locate, codeOf, didYouMean, nearest, CHECK_CODES } from './errors.js'
 
 export class CheckError extends Error {
   constructor(msg, line, col) {
@@ -310,7 +310,7 @@ function mentionsDecimal(t) {
  * @returns {{ ast: object, type: object }}
  * @throws {CheckError}
  */
-export function check(ast, config = null) {
+export function check(ast, config = null, issues) {
   const typed = config !== null && config !== undefined
   const variables = typed ? config.variables ?? null : null
   const objects = typed ? config.objects ?? new Map() : new Map()
@@ -328,9 +328,15 @@ export function check(ast, config = null) {
     throw Object.assign(new CheckError(msg, node.line, node.col), details)
   }
 
-  // a type error: thrown with an environment, dyn without one
+  // an error the checking may go on past, its node taken as dyn: thrown, or where `issues` gathers them, kept
+  function report(error) {
+    if (issues === undefined) throw error
+    issues.push(error)
+  }
+
+  // a type error: reported with an environment, dyn without one
   function mistyped(node, msg, details) {
-    if (typed) fail(node, msg, details)
+    if (typed) report(Object.assign(new CheckError(msg, node.line, node.col), details))
     return DYN
   }
 
@@ -442,7 +448,7 @@ export function check(ast, config = null) {
     if (type.enum === undefined || node.type !== 'StringLit' || type.enum.values.has(node.value)) return
     const values = [...type.enum.values]
     const listed = values.length > 12 ? `${values.slice(0, 12).join(', ')}…` : values.join(', ')
-    fail(node, `'${node.value}' is no value of ${type.enum.name} (${listed})${didYouMean(node.value, values)}`, { subject: node.value, type: type.enum.name })
+    mistyped(node, `'${node.value}' is no value of ${type.enum.name} (${listed})${didYouMean(node.value, values)}`, { subject: node.value, type: type.enum.name })
   }
 
   // A registered overload of an operator that takes the operands, where no operand is or holds dyn: a value of an
@@ -668,7 +674,7 @@ export function check(ast, config = null) {
     // an undeclared name, where variables are declared: the compiler's error, with where it is and what it may misspell
     if (typed && variables !== null) {
       const known = [...variables.keys(), ...constants.keys(), ...[...scopeNames(scope)]]
-      throw Object.assign(new CompileError(`Undeclared variable: '${name}'${didYouMean(name, known)}`, node.line, node.col), { subject: name })
+      report(Object.assign(new CompileError(`Undeclared variable: '${name}'${didYouMean(name, known)}`, node.line, node.col), { subject: name }))
     }
     return { node, type: DYN }
   }
@@ -713,7 +719,7 @@ export function check(ast, config = null) {
     if (!custom && (LIBRARY.functions.has(name) || variadic)) requireAvailable(node, name)
     // an unknown name is the mistake, before what its arguments name
     if (typed && !custom && !builtin && !variadic) {
-      fail(node, `unknown function '${name}'${didYouMean(name, [...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC, 'has'].filter(available))}`, { subject: name })
+      mistyped(node, `unknown function '${name}'${didYouMean(name, [...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC, 'has'].filter(available))}`, { subject: name })
     }
     const args = rawArgs.map(a => walk(a, scope))
     const out = { ...node, type: 'Call', name, args: args.map(a => a.node) }
@@ -796,8 +802,11 @@ export function check(ast, config = null) {
     if (!custom && LIBRARY.methods.has(method)) requireAvailable(node, method)
     // an unknown name is the mistake, before what its arguments name, as a loop variable of a misspelt macro
     if (typed && !custom && !builtin) {
-      const known = [...customMethods.keys(), ...LIBRARY.methods.keys(), ...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy'].filter(available)
-      fail(node, `unknown method '${method}'${didYouMean(method, known)}`, { subject: method })
+      const macros = [...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy'].filter(available)
+      const known = [...customMethods.keys(), ...LIBRARY.methods.keys(), ...macros].filter(available)
+      mistyped(node, `unknown method '${method}'${didYouMean(method, known)}`, { subject: method })
+      // a misspelt macro's arguments name its loop variables, which would each be reported undeclared
+      if (nearest(method, macros) !== null) return { node: { ...node, receiver: walk(receiver, scope).node }, type: DYN }
     }
     const recv = walk(receiver, scope)
     const walkedArgs = args.map(a => walk(a, scope))

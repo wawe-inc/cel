@@ -184,6 +184,22 @@ env.registerMethod('reverse', 0, (receiver) => [...receiver].reverse().join(''))
 env.registerMethod('string.shout(): string', (s) => s.toUpperCase() + '!')
 ```
 
+### `env.validate(src, options?)`
+
+Every issue of an expression, without throwing, as cel-go's `Compile` reports them, for an editor or a validator to show them all where they are. The checker goes on past an error it can, taking the node as `dyn`; a syntax error, or one it cannot go past (a macro given the wrong arguments), is the last issue. `options.type`, a type or a list of them, holds the result to them (`dyn` fits any).
+
+```js
+env.validate('orders.exists(o, o.qtty > 1) && sizee(orders) > 1', { type: 'bool' })
+// {
+//   type: null,
+//   issues: [
+//     { code: 'unknown_field', message: "no field 'qtty' on Order (did you mean 'qty'?)", line: 1, col: 19, subject: 'qtty' },
+//     { code: 'unknown_function', message: "unknown function 'sizee' (did you mean 'size'?)", line: 1, col: 33, subject: 'sizee' },
+//   ],
+// }
+env.validate('order.total', { type: ['int', 'uint', 'double', 'decimal'] })  // { type: 'decimal', issues: [] }
+```
+
 ### `env.extend()`
 
 A child environment, as cel-go's `Extend` makes one: it holds the parent's declarations, options and functions, and what it registers is its own, so a declaration of one document's values (an enum of its ids) is cheap to add. Its compile cache starts empty, as its declarations may change what an expression means.

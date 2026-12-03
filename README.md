@@ -71,6 +71,7 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | `registerOperator(signature, impl)` | an operator for types the standard library leaves it out for: `'Vec + Vec'`, `'Money * int: Money'` |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |
 | `check(src)` | the type of the expression's result |
+| `validate(src, { type })` | every issue, with where each is, without throwing |
 | `toJSON()` / `Environment.fromJSON(json)` | the declarations as JSON, and an environment of them that checks alike |
 | `run(src, activation, { budget })` | an evaluation within a `Budget` that several share, charged what it spent |
 | `compile(src)` / `program(src)` / `run(src, activation)` | compile, compile to a callable, or evaluate once |
