@@ -206,6 +206,17 @@ describe('estimateCost', () => {
     assert.deepEqual(env.estimateCost('1 + 2 == 3'), { max: 0, unbounded: [] })
   })
 
+  it('counts a time zone\'s formatter, and a list of the host\'s timestamps read as strings', () => {
+    const zoned = new Environment().registerVariable('ats', 'list<timestamp>').registerVariable('zone', 'string')
+    const ats = Array(10).fill('2025-07-01T00:00:00Z')
+    for (const src of ['ats.all(t, t.getHours("Europe/Paris") >= 0)', 'ats.all(t, t.getHours(zone) >= 0)', 'ats.all(t, t.getHours("+05:30") >= 0)', 'size(ats) > 0']) {
+      const budget = new Budget()
+      zoned.run(src, { ats, zone: 'America/Lima' }, { budget })
+      const { max } = zoned.estimateCost(src, { sizes: { ats: 10, 'ats[]': 20, zone: 12 } })
+      assert.ok(max >= budget.spent, `${src}: estimate ${max} under ${budget.spent}`)
+    }
+  })
+
   it('takes sizes of 0 or more, and throws what check() throws', () => {
     assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
     assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)

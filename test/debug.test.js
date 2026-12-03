@@ -18,6 +18,14 @@ describe('Environment.enableDebug()', () => {
     assert.equal(result, env)
   })
 
+  it('gives positions to an expression compiled before it was enabled, and compiles with them apart', () => {
+    const env = new Environment()
+    assert.throws(() => env.run('a / b', { a: 1n, b: 0n }), (e) => e.line === undefined)
+    assert.ok(env.compile('a / b', { debugInfo: true }).length > env.compile('a / b').length)
+    env.enableDebug()
+    assert.throws(() => env.run('a / b', { a: 1n, b: 0n }), (e) => e.line === 1 && e.col === 3)
+  })
+
   it('does not affect non-error evaluation', () => {
     const env = new Environment().enableDebug()
     assert.equal(env.run('1 + 2'), 3n)

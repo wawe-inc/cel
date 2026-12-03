@@ -91,3 +91,4 @@ const money = new Environment({ homogeneousAggregateLiterals: true })
 const total: unknown = money.run('stock.qty * 2', { stock: { qty: '1.5', receivedAt: '1751378410000000000' } })
 const opened: CelTimestamp = { __celTimestamp: true, ms: 1751378410000, ns: 1 }
 const held: CelDuration = { __celDuration: true, ms: 1500 }
+const _patternCode: EvaluationError['code'] = 'invalid_pattern'

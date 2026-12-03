@@ -36,6 +36,7 @@ All notable changes to this project will be documented in this file.
 - In an environment, a decimal behind `dyn` in arithmetic the checker typed as another number (`dyn(d) + 1`, an `int`) is an error, as a value that fits no overload it chose is in cel-go; it gave a decimal the checker had not typed.
 - `line` and `col` are enumerable fields of an error: under Bun, JavaScriptCore's own `line` of every `Error` hid ours, and gave an `EvaluationError` without debug info the line of the VM it was thrown in.
 - A misspelt method or function, as `orders.exist(o, …)`, is reported as itself rather than as its loop variable undeclared.
+- `env.enableDebug()` gives positions to the errors of an expression compiled before it was called, and `compile(src, { debugInfo: true })` is cached apart from `compile(src)`: either took the other's bytecode from the cache.
 
 ## [2.2.0] - 2026-12-03
 

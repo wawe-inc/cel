@@ -12,6 +12,8 @@ import { compilePattern, MAX_PROGRAM, RegexError } from './regex.js'
 
 const NAVIGATING = new Set(['Select', 'OptSelect', 'Index', 'OptIndex'])
 const IDENT_LIKE = /^[A-Za-z_][A-Za-z0-9_]*$/
+const TIME_ZONED = new Set(['getFullYear', 'getMonth', 'getDate', 'getDayOfMonth', 'getDayOfWeek', 'getDayOfYear', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds'])
+const FIXED_OFFSET = /^[+-]?\d{2}:\d{2}$/
 
 /**
  * @param {object} ast - a checked AST
@@ -178,6 +180,20 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
   // the type a walked value has: dyn() keeps its argument's
   const typeOf = (out) => out.typed ?? out.node.ctype
 
+  // a timestamp's getter in a named zone reads through a formatter, which the VM builds once a zone (4,096) while it
+  // keeps no more than 64: a zone the expression writes is built once, unless it writes more zones than are kept
+  const zones = new Set()
+  const zoneOf = (node) => node.type === 'RCall' && TIME_ZONED.has(node.method) && node.args.length === 1 &&
+    node.receiver.ctype?.kind === 'timestamp' ? node.args[0] : null
+  ;(function scan(v) {
+    if (v === null || typeof v !== 'object' || typeof v.kind === 'string') return
+    if (Array.isArray(v)) { for (const x of v) scan(x); return }
+    const zone = typeof v.type === 'string' ? zoneOf(v) : null
+    if (zone?.type === 'StringLit' && !FIXED_OFFSET.test(zone.value)) zones.add(zone.value)
+    for (const x of Object.values(v)) scan(x)
+  })(ast)
+  const builtOnce = zones.size <= 64
+
   // what a value of `type` at `path` holds however deep: its elements and entries and its strings' characters, or,
   // `text`, the characters writing it takes. `size` is its own size where known without a hint, `each` its
   // elements' path where it was built of them, `seen` the object types it lies within.
@@ -237,11 +253,20 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     }
   }
 
-  // a value of the host read as its declared type: a string by its length, a list whole as deep as it goes
-  const adapting = (node, path) => {
-    if (node.adapt === undefined) return 0
-    return node.adapt.kind === 'list' ? deep(node.adapt, path, undefined, null, false) : hint(path) ?? stringSize
+  // the strings a list of the host holds where a decimal, a timestamp or a duration is declared, which reading it
+  // as its type is charged
+  function hostStrings(type, path) {
+    switch (type.kind) {
+      case 'list': return (hint(path) ?? 0) * hostStrings(type.elem, path === null ? null : `${path}[]`)
+      case 'optional': return hostStrings(type.of, path)
+      case 'decimal': case 'timestamp': case 'duration': return hint(path) ?? stringSize
+      default: return 0
+    }
   }
+
+  // a value of the host read as its declared type: a string by its length, a list whole as deep as it goes
+  const converted = (type, path) => type.kind === 'list' ? deep(type, path, undefined, null, false) + hostStrings(type, path) : hint(path) ?? stringSize
+  const adapting = (node, path) => node.adapt === undefined ? 0 : converted(node.adapt, path)
 
   // the path a node's value is at, where it is one, as walk() finds it, without charging anything
   function pathOf(node, scope) {
@@ -313,7 +338,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const body = loopBodies.get(node) ?? 0
         const accumulates = node.accuInit.type === 'AccumList' || node.accuInit.type === 'AccumMap'
         // a map's value of a declared type is read as it each pass
-        const converting = node.adaptValue === undefined ? 0 : node.adaptValue.kind === 'list' ? deep(node.adaptValue, element, undefined, null, false) : hint(element) ?? stringSize
+        const converting = node.adaptValue === undefined ? 0 : converted(node.adaptValue, element)
         // every pass and the one that ends the loop are charged the body; a map lists its keys, and its values for two
         // variables, as the loop begins
         const listed = node.iterRange.ctype?.kind === 'list' ? 0 : (node.iterVar2 !== undefined ? 2 : 1) * n
@@ -374,6 +399,8 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         }
         // a custom function is given its arguments converted for the host, each list and map, however deep
         if (node.overloadId !== undefined) working += sum(parts.map(p => ['list', 'map'].includes(p.node.ctype?.kind) ? deepOf(p, false) : 0))
+        const zone = zoneOf(node)
+        if (zone !== null && !(zone.type === 'StringLit' && FIXED_OFFSET.test(zone.value))) working += 256 + (zone.type === 'StringLit' && builtOnce ? 0 : 4096)
         const kind = node.ctype?.kind
         const result = kind === 'type' ? typeName
           : ['list', 'map', 'string', 'bytes'].includes(kind) ? (size ?? (['string', 'bytes'].includes(kind) ? stringSize : unknown(`the result of ${name} at ${node.line ?? 1}:${node.col ?? 1}`)))
@@ -409,7 +436,8 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
   }
 
   const { cost } = walk(ast, new Map())
-  return { max: unbounded.size > 0 ? Infinity : cost, unbounded: [...unbounded].sort() }
+  const max = cost + (builtOnce ? 4096 * zones.size : 0)
+  return { max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort() }
 }
 
 // the value a list-building loop's step appends, where it appends one

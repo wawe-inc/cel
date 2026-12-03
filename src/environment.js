@@ -155,6 +155,7 @@ export class Environment {
     }
     this._homogeneous = options.homogeneousAggregateLiterals === true
     this._cache = new Map()           // source string → { bytes, type }
+    this._debugCache = new Map()      // the same, compiled with source positions
     this._configDirty = true          // invalidate cache on registration
     this._cachedConfig = null
     const maxCost = this._limits && this._limits.maxCost
@@ -424,6 +425,7 @@ export class Environment {
   /** @private Invalidate caches when declarations change. */
   _invalidate() {
     this._cache.clear()
+    this._debugCache.clear()
     this._configDirty = true
     this._cachedConfig = null
   }
@@ -431,13 +433,15 @@ export class Environment {
   /** @private Compile and check, cached by source. */
   _compiled(src, options = {}) {
     const useCache = options.cache !== false
-    if (useCache && this._cache.has(src)) return this._cache.get(src)
+    const debug = this._debug || options.debugInfo === true
+    const cache = debug ? this._debugCache : this._cache
+    if (useCache && cache.has(src)) return cache.get(src)
 
-    const entry = build(src, this.toConfig(), this._debug || options.debugInfo || false)
+    const entry = build(src, this.toConfig(), debug)
 
     if (useCache) {
-      if (this._cache.size >= CACHE_LIMIT) this._cache.delete(this._cache.keys().next().value)
-      this._cache.set(src, entry)
+      if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value)
+      cache.set(src, entry)
     }
     return entry
   }

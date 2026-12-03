@@ -369,7 +369,7 @@ export class Environment {
    * Compile a CEL expression within this environment.
    *
    * @param src - CEL expression
-   * @param options - compilation options (debugInfo only)
+   * @param options - compilation options: `debugInfo`, which only an environment with `enableDebug()` reads, and `cache`
    * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
    */
   compile(
@@ -470,7 +470,7 @@ export class CompileError extends Error {
 
 /** Runtime evaluation error, the cost limit's included. */
 export class EvaluationError extends Error {
-  code: 'cost_exceeded' | 'division_by_zero' | 'no_such_field' | 'no_such_key' | 'index_out_of_bounds' | 'overflow'
+  code: 'cost_exceeded' | 'division_by_zero' | 'no_such_field' | 'no_such_key' | 'index_out_of_bounds' | 'overflow' | 'invalid_pattern'
     | 'null_value' | 'no_such_overload' | 'no_such_variable' | 'malformed_program' | 'too_deep' | 'invalid_argument';
   /** Internal instruction index where the error occurred. */
   instrIndex?: number;
