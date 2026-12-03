@@ -263,6 +263,51 @@ describe('registerType', () => {
   })
 })
 
+describe('registerOperator', () => {
+  const env = new Environment()
+    .registerType('Vec', { x: 'double', y: 'double' })
+    .registerType('Money', { amount: 'decimal', currency: 'string' })
+    .registerVariable('a', 'Vec').registerVariable('b', 'Vec').registerVariable('m', 'Money').registerVariable('d', 'dyn')
+    .registerOperator('Vec + Vec', (p, q) => ({ x: p.x + q.x, y: p.y + q.y }))
+    .registerOperator('Vec * double', (p, k) => ({ x: p.x * k, y: p.y * k }))
+    .registerOperator('Vec < Vec', (p, q) => p.x < q.x)
+    .registerOperator('-Vec', (p) => ({ x: -p.x, y: -p.y }))
+    .registerOperator('Money * int: Money', (p, n) => ({ amount: String(Number(p.amount) * Number(n)), currency: p.currency }))
+    .registerOperator('string * int', (s, n) => s.repeat(Number(n)))
+  const activation = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 }, m: { amount: '1.50', currency: 'EUR' } }
+
+  it('types and calls an overload for the operands it takes', () => {
+    assert.equal(env.check('a + b'), 'Vec')
+    assert.deepEqual(env.run('a + b', activation), { x: 4, y: 6 })
+    assert.equal(env.run('(a * 2.0).y', activation), 4)
+    assert.equal(env.check('a < b'), 'bool')
+    assert.equal(env.run('a < b', activation), true)
+    assert.equal(env.run('(-a).x', activation), -1)
+    assert.equal(env.run('"ab" * 3'), 'ababab')
+    assert.deepEqual(env.run('[a, b].map(v, v * 2.0).map(v, v.x)', activation), [2, 6])
+  })
+
+  it('reads its result as the type it gives', () => {
+    assert.equal(env.check('(m * 3).amount'), 'decimal')
+    assert.equal(env.run('(m * 3).amount + decimal("0.5")', activation), '5')
+  })
+
+  it('leaves the built-in operators as they were, and an operand of dyn to them', () => {
+    assert.equal(env.run('1 + 2'), 3n)
+    assert.equal(env.run('[1] + [2]').length, 2)
+    assert.throws(() => env.check('a + 1'), /no such overload: Vec \+ int/)
+    assert.throws(() => env.check('d + a'), CheckError)
+  })
+
+  it('refuses one the standard library has, a comparison of no bool, an unknown operator and one registered twice', () => {
+    for (const signature of ['int + int', 'list<Vec> + list<Vec>', 'dyn + dyn', '!bool', 'Vec < Vec: int', 'Vec ^ Vec', 'Vec == Vec', 'Vec + Vec']) {
+      assert.throws(() => env.registerOperator(signature, () => 0), EnvironmentError, signature)
+    }
+    assert.throws(() => env.registerOperator('Vec + Vec', () => 0), /operator 'Vec \+ Vec' is already registered/)
+    assert.throws(() => new Environment().registerOperator('Nope + Nope', () => 0).check('1'), /unknown type 'Nope'/)
+  })
+})
+
 describe('registerVariable', () => {
   it('rejects a type that does not parse', () => {
     assert.throws(() => new Environment().registerVariable('x', 'list<int'), EnvironmentError)

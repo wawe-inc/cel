@@ -253,8 +253,8 @@ function replaceSelected(node, from, to) {
   return node === from ? to : { ...node, object: replaceSelected(node.object, from, to) }
 }
 
-// Whether a value may hold what the host gave: one made of literals, and of the library's functions, selections and
-// indexes of them, holds only what the expression made
+// Whether a value may hold what the host gave: one made of literals, and of the library's functions, operators,
+// selections and indexes of them, holds only what the expression made
 function fromHost(node) {
   switch (node.type) {
     case 'IntLit': case 'UintLit': case 'FloatLit': case 'StringLit': case 'BytesLit': case 'BoolLit': case 'NullLit':
@@ -262,8 +262,8 @@ function fromHost(node) {
     case 'List': return node.elements.some(fromHost)
     case 'OptElement': return fromHost(node.expr)
     case 'Map': return node.entries.some(e => fromHost(e.value))
-    case 'Unary': return fromHost(node.operand)
-    case 'Binary': return fromHost(node.left) || fromHost(node.right)
+    case 'Unary': return node.overloadId !== undefined || fromHost(node.operand)
+    case 'Binary': return node.overloadId !== undefined || fromHost(node.left) || fromHost(node.right)
     case 'Ternary': return fromHost(node.then) || fromHost(node.else)
     case 'Select': case 'OptSelect': case 'Index': case 'OptIndex': return fromHost(node.object)
     case 'Call': return node.overloadId !== undefined || node.args.some(fromHost)
@@ -274,6 +274,16 @@ function fromHost(node) {
 // null and optional.none() hold nothing an equality compares
 function holdsNothing(node) {
   return node.type === 'NullLit' || (node.type === 'Call' && node.name === 'optional.none')
+}
+
+function holdsDyn(t) {
+  switch (t.kind) {
+    case 'dyn': return true
+    case 'list': return holdsDyn(t.elem)
+    case 'map': return holdsDyn(t.key) || holdsDyn(t.value)
+    case 'optional': return holdsDyn(t.of)
+    default: return false
+  }
 }
 
 // Whether a type is or holds a decimal: only then may an operator take one of the decimal extension's overloads
@@ -306,6 +316,7 @@ export function check(ast, config = null) {
   const constants = typed ? config.constants ?? new Map() : new Map()
   const customFunctions = typed ? config.customFunctions ?? new Map() : new Map()
   const customMethods = typed ? config.customMethods ?? new Map() : new Map()
+  const customOperators = typed ? config.customOperators ?? new Map() : new Map()
   const allowed = typed ? config.library ?? null : null
   const homogeneous = typed && config.homogeneousAggregateLiterals === true
   const dotted = variables !== null && [...variables.keys()].some(n => n.includes('.'))
@@ -409,6 +420,17 @@ export function check(ast, config = null) {
     return (custom ?? []).some(fits) || (builtin ?? []).some(fits)
   }
 
+  // A registered overload of an operator that takes the operands, where no operand is or holds dyn: a value of an
+  // object type is a plain object, which says nothing of the type it was declared, so evaluation cannot choose one
+  function customOperator(node, name, operands) {
+    const overloads = customOperators.get(name)
+    if (overloads === undefined || operands.some(o => holdsDyn(o.type))) return null
+    const r = resolve(overloads, null, operands.map(o => o.type))
+    if (r === null) return null
+    if (r.ambiguous) fail(node, `ambiguous operator '${node.op}' for ${describeArgs(operands.map(o => o.type))}`)
+    return r
+  }
+
   function describeArgs(args) {
     return args.map(format).join(', ')
   }
@@ -435,6 +457,8 @@ export function check(ast, config = null) {
       case 'Unary': {
         const operand = walk(node.operand, scope)
         const name = node.op === '!' ? '!_' : '-_'
+        const custom = customOperator(node, name, [operand])
+        if (custom !== null) return { node: adapt({ ...node, operand: operand.node, overloadId: custom.id }, custom.type), type: custom.type }
         const table = mentionsDecimal(operand.type) ? LIBRARY.operators : LIBRARY.plainOperators
         const r = resolve(null, table.get(name), [operand.type])
         const type = r ? r.type : mistyped(node, `no such overload: ${node.op}${format(operand.type)}`)
@@ -445,6 +469,10 @@ export function check(ast, config = null) {
         const left = walk(node.left, scope)
         const right = walk(node.right, scope)
         const name = BINARY_OPS[node.op]
+        const custom = customOperator(node, name, [left, right])
+        if (custom !== null) {
+          return { node: adapt({ ...node, left: left.node, right: right.node, overloadId: custom.id }, custom.type), type: custom.type }
+        }
         // the decimal extension's overloads apply where an operand is or holds a decimal, so an operand of dyn takes
         // the overloads it took without them: dyn + int is an int, as it was
         const table = mentionsDecimal(left.type) || mentionsDecimal(right.type) ? LIBRARY.operators : LIBRARY.plainOperators

@@ -14,9 +14,9 @@ export class EnvironmentError extends Error {
 import { build } from './pipeline.js'
 import { decode } from './bytecode.js'
 import { evaluate as evalProgram, evaluateDebug as evalProgramDebug } from './vm.js'
-import { LIBRARY_NAMES } from './library.js'
+import { LIBRARY, LIBRARY_NAMES } from './library.js'
 import {
-  DYN, parseType, parseSignature, equals, objectNames, isReservedTypeName,
+  DYN, BOOL, parseType, parseSignature, equals, objectNames, isReservedTypeName, isAssignable, format,
 } from './types.js'
 
 // Decoded program cache: Uint8Array reference → decoded program object
@@ -106,6 +106,7 @@ export class Environment {
     this._constants = new Map()       // name → {tag, value}
     this._functions = new Map()       // name → [{id, impl, arity, receiver, params, result}]  (overloads)
     this._methods = new Map()         // name → [{id, impl, arity, receiver, params, result}]  (overloads)
+    this._operators = new Map()       // '_+_', '-_' … → [{id, impl, arity, params, result}]  (overloads)
     this._types = new Map()           // object type name → { field: type string }
     this._declaredVars = null         // null = permissive; Map name → type string = strict
     this._nextCustomId = CUSTOM_ID_BASE
@@ -220,6 +221,60 @@ export class Environment {
     return this
   }
 
+  /**
+   * Overload an operator for types the standard library leaves it out for, as cel-js's registerOperator:
+   *
+   *   registerOperator('Vec + Vec', (a, b) => ({ x: a.x + b.x, y: a.y + b.y }))  — the result is the left type
+   *   registerOperator('Money * int: Money', impl)                                — or the one written
+   *   registerOperator('Vec < Vec', impl)                                         — a comparison gives a bool
+   *   registerOperator('-Vec', impl)
+   *
+   * It takes `+ - * / %`, `< <= > >=`, and `-` and `!` of one operand. It applies where the checker knows its
+   * operands to be of those types: an operand of dyn takes the built-in operator, as a plain object does not say
+   * which registered type it is.
+   *
+   * @param {string} signature
+   * @param {Function} impl
+   * @returns {this}
+   */
+  registerOperator(signature, impl) {
+    if (typeof impl !== 'function') throw new EnvironmentError(`impl for '${signature}' must be a function`)
+    const fail = (why) => { throw new EnvironmentError(`operator '${signature}': ${why}`) }
+    if (typeof signature !== 'string') fail('a signature is a string')
+    const [head, resultSrc, extra] = signature.split(':')
+    if (extra !== undefined) fail('one result type at most')
+    const read = (src) => {
+      let type
+      try { type = parseType(src.trim()) } catch (e) { fail(e.message) }
+      checkKeys(type, `operator '${signature}'`)
+      return type
+    }
+    let op, params
+    const unary = /^\s*([-!])\s*([^\s].*)$/.exec(head)
+    if (unary !== null) {
+      op = unary[1]
+      params = [read(unary[2])]
+    } else {
+      const at = head.search(/ (?:<=|>=|[-+*\/%<>]) /)
+      if (at < 0) fail("expected 'Type op Type', 'op Type' or either with ': Result'")
+      op = head.slice(at + 1).match(/^(?:<=|>=|[-+*\/%<>])/)[0]
+      params = [read(head.slice(0, at)), read(head.slice(at + op.length + 2))]
+    }
+    const relational = params.length === 2 && ['<', '<=', '>', '>='].includes(op)
+    const result = resultSrc !== undefined ? read(resultSrc) : relational ? BOOL : params[0]
+    if (relational && result.kind !== 'bool') fail('a comparison gives a bool')
+    const name = params.length === 1 ? `${op}_` : `_${op}_`
+    // the standard library's overloads stay its own: one of them taking these operands is no gap to fill
+    for (const o of LIBRARY.operators.get(name) ?? []) {
+      const bindings = new Map()
+      if (o.params.length === params.length && o.params.every((p, i) => isAssignable(p, params[i], bindings))) {
+        fail(`the standard library has ${params.length === 1 ? op + format(params[0]) : `${format(params[0])} ${op} ${format(params[1])}`}`)
+      }
+    }
+    this._add(this._operators, { name, signature, impl, arity: params.length, receiver: null, params, result, untyped: false })
+    return this
+  }
+
   /** @private */
   _overload(nameOrSignature, arityOrImpl, impl, method) {
     if (typeof arityOrImpl === 'number') {
@@ -258,6 +313,7 @@ export class Environment {
       o.arity === overload.arity && (o.untyped || overload.untyped || (
         equals(o.receiver ?? DYN, overload.receiver ?? DYN) && o.params.every((p, i) => equals(p, overload.params[i]))
       )))
+    if (clash && into === this._operators) throw new EnvironmentError(`operator '${overload.signature}' is already registered`)
     if (clash) {
       const what = overload.receiver ? 'method' : 'function'
       throw new EnvironmentError(`${what} '${overload.name}' with arity ${overload.arity} is already registered`)
@@ -391,9 +447,9 @@ export class Environment {
       }
     }
 
-    for (const overloads of [...this._functions.values(), ...this._methods.values()]) {
+    for (const overloads of [...this._functions.values(), ...this._methods.values(), ...this._operators.values()]) {
       for (const o of overloads) {
-        for (const t of [o.receiver ?? DYN, ...o.params, o.result]) this._known(t, `'${o.name}'`)
+        for (const t of [o.receiver ?? DYN, ...o.params, o.result]) this._known(t, `'${o.signature ?? o.name}'`)
       }
     }
 
@@ -404,7 +460,7 @@ export class Environment {
         functionTable[id - CUSTOM_ID_BASE] = impl
       }
     }
-    for (const overloads of this._methods.values()) {
+    for (const overloads of [...this._methods.values(), ...this._operators.values()]) {
       for (const { id, impl } of overloads) {
         functionTable[id - CUSTOM_ID_BASE] = impl
       }
@@ -414,6 +470,7 @@ export class Environment {
       constants: new Map(this._constants),
       customFunctions: new Map(this._functions),
       customMethods: new Map(this._methods),
+      customOperators: new Map(this._operators),
       declaredVars: this._declaredVars ? new Map(this._declaredVars) : null,
       variables,
       objects,

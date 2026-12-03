@@ -184,6 +184,21 @@ env.registerMethod('reverse', 0, (receiver) => [...receiver].reverse().join(''))
 env.registerMethod('string.shout(): string', (s) => s.toUpperCase() + '!')
 ```
 
+### `env.registerOperator(signature, impl)`
+
+Overload an operator for types the standard library leaves it out for, as cel-js's `registerOperator` does. The signature is `Left op Right` or `op Operand`, with `: Result` if the result is not the left operand's type; a comparison gives a `bool`.
+
+```js
+env.registerType('Vec', { x: 'double', y: 'double' })
+  .registerOperator('Vec + Vec', (a, b) => ({ x: a.x + b.x, y: a.y + b.y }))
+  .registerOperator('Vec * double', (v, k) => ({ x: v.x * k, y: v.y * k }))
+  .registerOperator('Vec < Vec', (a, b) => Math.hypot(a.x, a.y) < Math.hypot(b.x, b.y))
+  .registerOperator('-Vec', (v) => ({ x: -v.x, y: -v.y }))
+  .registerOperator('string * int', (s, n) => s.repeat(Number(n)))
+```
+
+It takes `+ - * / %`, `< <= > >=`, and `-` and `!` of one operand; `==`, `!=` and `in` stay CEL's. An operator the standard library has for the operands (`int + int`, `list<Vec> + list<Vec>`) is refused, so an overload never changes what a built-in expression means. It applies where the checker knows its operands to be of those types: a value of an object type is a plain object, which does not say which type it was declared, so an operand of `dyn` takes the built-in operator. The implementation is called as a custom function is, and its result read as the type it gives.
+
 ### `env.registerConstant(name, type, value)`
 
 Register a compile-time constant. Constants are substituted directly into bytecode — zero runtime cost.

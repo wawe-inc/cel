@@ -438,6 +438,11 @@ export function compile(ast, options = {}) {
 
       case 'Unary': {
         const { op, operand } = node
+        if (node.overloadId !== undefined) {
+          compileNode(operand)
+          emit(OP.CALL, node.overloadId, 1)
+          break
+        }
         if (op === '!') {
           // Constant fold: !BoolLit
           if (operand.type === 'BoolLit') {
@@ -594,6 +599,14 @@ export function compile(ast, options = {}) {
 
   function compileBinary(node) {
     const { op, left, right } = node
+
+    // an operator registered for these operands calls its implementation
+    if (node.overloadId !== undefined) {
+      compileNode(left)
+      compileNode(right)
+      emit(OP.CALL, node.overloadId, 2)
+      return
+    }
 
     // Short-circuit: &&
     // Use JUMP_IF_FALSE_K (peek/keep) so 'false' stays on stack as result when jumping.

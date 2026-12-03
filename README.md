@@ -66,6 +66,7 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | `registerFunction(signature, impl)` | a typed function: `'clamp(double, double, double): double'`, or a method: `'Order.total(double): double'` |
 | `registerFunction(name, arity, impl)` | a function of `dyn` arguments |
 | `registerMethod(…)` | a method, by signature or by name and arity |
+| `registerOperator(signature, impl)` | an operator for types the standard library leaves it out for: `'Vec + Vec'`, `'Money * int: Money'` |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |
 | `check(src)` | the type of the expression's result |
 | `compile(src)` / `program(src)` / `run(src, activation)` | compile, compile to a callable, or evaluate once |

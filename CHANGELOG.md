@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `env.registerOperator(signature, impl)`, as cel-js has it: `'Vec + Vec'`, `'Money * int: Money'`, `'Vec < Vec'` or `'-Vec'` overloads `+ - * / %`, `< <= > >=`, or `-` and `!` of one operand, for types the standard library leaves the operator out for. It applies where the checker knows the operands' types; an operand of `dyn` takes the built-in operator.
 - A variable may have a dotted name, `registerVariable('a.b', ...)`: an expression that selects `a.b.c` reads the variable of the longest of its prefixes declared, as cel-spec resolves qualified names, and a loop or `cel.bind` variable hides them.
 - `google.protobuf.Timestamp`, `google.protobuf.Duration` and `optional_type` are type identifiers: `type(timestamp(s)) == google.protobuf.Timestamp`.
 - The conformance tests moved from google/cel-spec to cel-expr/cel-conformance; ported again from there, with its new lists and sets extension tests, 1,919 of 2,068 pass.

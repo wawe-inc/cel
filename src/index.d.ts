@@ -94,6 +94,7 @@ export interface EnvironmentConfig {
   constants: Map<string, { tag: number; value: unknown }>;
   customFunctions: Map<string, FunctionOverload[]>;
   customMethods: Map<string, FunctionOverload[]>;
+  customOperators: Map<string, FunctionOverload[]>;
   declaredVars: Map<string, string> | null;
   variables: Map<string, object> | null;
   objects: Map<string, Map<string, object>>;
@@ -245,6 +246,17 @@ export class Environment {
     arity: number,
     impl: (receiver: any, ...args: any[]) => unknown,
   ): this;
+
+  /**
+   * Overload an operator for types the standard library leaves it out for: `'Vec + Vec'` (its result the left
+   * type), `'Money * int: Money'`, `'Vec < Vec'` (a bool) or `'-Vec'`. It takes `+ - * / %`, `< <= > >=`, and `-`
+   * and `!` of one operand, and applies where the checker knows the operands' types: an operand of dyn takes the
+   * built-in operator.
+   *
+   * @param signature - `Left op Right`, or `op Operand`, with `: Result` if it likes
+   * @param impl - `(left, right) => result`, or `(operand) => result`
+   */
+  registerOperator(signature: string, impl: (...operands: any[]) => unknown): this;
 
   /**
    * Declare a variable of a type. Calling this at least once enables strict mode:
