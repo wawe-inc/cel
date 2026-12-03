@@ -769,8 +769,9 @@ export function compile(ast, options = {}) {
           return foldInt(l / r)
         }
         case '%': {
-          if (r === 0n) return null
-          return { tag: TAG_INT64, value: l % r }  // mod can't overflow if inputs are in range
+          // the least int modulo -1 overflows, as cel-go has it
+          if (r === 0n || (l === INT64_MIN && r === -1n)) return null
+          return { tag: TAG_INT64, value: l % r }
         }
         case '==': return { tag: TAG_BOOL, value: l === r }
         case '!=': return { tag: TAG_BOOL, value: l !== r }

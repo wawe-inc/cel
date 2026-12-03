@@ -31,6 +31,10 @@ Bytecode an earlier version wrote no longer decodes, as the format is now versio
 - The bytecode format is version 3, of the new loop instructions.
 - Compiling in an environment takes half the time: `env.program()`, `env.run()` and `env.check()` build the program the VM runs from the compiler's output, where they wrote bytecode only to read it back, and `compile()` writes the bytes when asked for them. `compile(src, { debugInfo: true })` outside an environment is cached apart from `compile(src)`.
 
+### Fixed
+
+- `-9223372036854775808 % -1` is an overflow error, as cel-go has it: the compiler folded it to `0`.
+
 ## [2.3.0] - 2026-12-03
 
 ### Added
