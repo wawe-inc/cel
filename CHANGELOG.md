@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-03
 
 ### Removed
 
@@ -26,8 +26,8 @@ Bytecode an earlier version wrote no longer decodes, as the format is now versio
 
 ### Changed
 
-- Loops run a third faster under Bun and Node (`l.exists(v, v > 3)` 46% faster under Bun, `l.all(v, v >= 0)` over 100 elements 42% under Node): the element goes straight to the loop's variable, and one instruction ends a pass, storing its step and jumping back, so a pass runs half the instructions it did. As a pass costs the instructions of its body, it costs about half as much: `orders.all(o, o.qty > 0)` over 100 orders costs 606 where it cost 1,212, so a `maxCost` admits about twice the passes, and `estimateCost` is as much lower.
-- Under Bun, every instruction is dispatched through a jump table, where JavaScriptCore compared the opcode with the cases one by one: indexing, field access and list literals run a tenth faster.
+- Evaluating is faster under Bun and Node. Loops take half the time or less: `l.exists(v, v > 3)` runs 2.5× faster under Bun and 2× under Node, `l.all(v, v >= 0)` over 100 elements 3× and 2.7×. The element goes straight to the loop's variable, and one instruction ends a pass, storing its step and jumping back, so a pass runs half the instructions it did. Other expressions run 9–34% faster under Bun and 6–13% under Node, as the dispatch loops switch on integer literals, which both engines compile to a jump table.
+- A loop's pass costs about half as much, as a pass costs the instructions of its body: `orders.all(o, o.qty > 0)` over 100 orders costs 606 where it cost 1,212, so a `maxCost` admits about twice the passes, and `estimateCost` is as much lower.
 - An operator of literals folds to a constant however deep it is, of uints as well: `x * (60 * 60 * 24)` multiplies by one constant, where only the innermost operator folded, and `5u + 3u` is `8u`.
 - The bytecode format is version 3, of the new loop instructions.
 - Compiling in an environment takes half the time: `env.program()`, `env.run()` and `env.check()` build the program the VM runs from the compiler's output, where they wrote bytecode only to read it back, and `compile()` writes the bytes when asked for them. `compile(src, { debugInfo: true })` outside an environment is cached apart from `compile(src)`.
