@@ -84,22 +84,24 @@ function typeOf(src, what) {
   } catch (e) {
     throw new EnvironmentError(`${what}: ${e.message}`)
   }
-  checkKeys(type, what)
+  checkKeys(type, what, true)
   return type
 }
 
-// CEL's map keys: an int, a uint, a bool or a string; one of a decimal, a timestamp or a double would be read as the
-// host spelt it
+// CEL's map keys: an int, a uint, a bool or a string, an enum's among them; one of a decimal, a timestamp or a double
+// would be read as the host spelt it. `named` lets a name pass, which may be an enum registered later.
 const MAP_KEYS = new Set(['int', 'uint', 'bool', 'string', 'dyn'])
 
-function checkKeys(t, what) {
+function checkKeys(t, what, named = false) {
   switch (t.kind) {
     case 'map':
-      if (!MAP_KEYS.has(t.key.kind)) throw new EnvironmentError(`${what}: a map's key is int, uint, bool or string, got ${t.key.kind}`)
-      checkKeys(t.value, what)
+      if (!MAP_KEYS.has(t.key.kind) && !(named && t.key.kind === 'object')) {
+        throw new EnvironmentError(`${what}: a map's key is int, uint, bool, string or an enum, got ${format(t.key)}`)
+      }
+      checkKeys(t.value, what, named)
       break
-    case 'list': checkKeys(t.elem, what); break
-    case 'optional': checkKeys(t.of, what); break
+    case 'list': checkKeys(t.elem, what, named); break
+    case 'optional': checkKeys(t.of, what, named); break
   }
 }
 
@@ -288,7 +290,7 @@ export class Environment {
     const read = (src) => {
       let type
       try { type = parseType(src.trim()) } catch (e) { fail(e.message) }
-      checkKeys(type, `operator '${signature}'`)
+      checkKeys(type, `operator '${signature}'`, true)
       return resolveEnums(type, this._enums)
     }
     let op, params
@@ -343,7 +345,7 @@ export class Environment {
       throw new EnvironmentError(`signature '${nameOrSignature}': ${e.message}`)
     }
     for (const t of [sig.receiver, ...sig.params, sig.result]) {
-      if (t !== null) checkKeys(t, `signature '${nameOrSignature}'`)
+      if (t !== null) checkKeys(t, `signature '${nameOrSignature}'`, true)
     }
     return { ...sig, src: nameOrSignature, impl: arityOrImpl, arity: sig.params.length, untyped: false }
   }
@@ -610,6 +612,7 @@ export class Environment {
     for (const name of objectNames(resolved)) {
       if (!this._types.has(name)) throw new EnvironmentError(`${what}: unknown type '${name}'`)
     }
+    checkKeys(resolved, what)
     return resolved
   }
 }

@@ -199,9 +199,9 @@ describe('decimal: safety', () => {
   })
   it('is no map key', () => {
     assertCelError('{decimal("1"): 1}')
-    assert.throws(() => new Environment().registerVariable('m', 'map<decimal, int>'), /a map's key is int, uint, bool or string/)
-    assert.throws(() => new Environment().registerFunction('prices(): map<decimal, string>', () => new Map()), /a map's key is int, uint, bool or string/)
-    assert.throws(() => new Environment().registerFunction('at(list<map<timestamp, int>>): int', () => 0n), /a map's key is int, uint, bool or string/)
+    assert.throws(() => new Environment().registerVariable('m', 'map<decimal, int>'), /a map's key is int, uint, bool, string or an enum/)
+    assert.throws(() => new Environment().registerFunction('prices(): map<decimal, string>', () => new Map()), /a map's key is int, uint, bool, string or an enum/)
+    assert.throws(() => new Environment().registerFunction('at(list<map<timestamp, int>>): int', () => 0n), /a map's key is int, uint, bool, string or an enum/)
   })
   it('charges the string it reads', () => {
     const env = new Environment({ limits: { maxCost: 1000 } }).registerVariable('s', 'string')

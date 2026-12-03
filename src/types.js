@@ -34,6 +34,8 @@ export function list(elem)       { return Object.freeze({ kind: 'list', elem }) 
 export function map(key, value)  { return Object.freeze({ kind: 'map', key, value }) }
 export function optional(of)     { return Object.freeze({ kind: 'optional', of }) }
 export function object(name)     { return Object.freeze({ kind: 'object', name }) }
+/** `t` that may be null as well, `decimal?`: null compares with it, as with cel-go's wrapper types */
+export function nullable(t)      { return t.nullable === true ? t : Object.freeze({ ...t, nullable: true }) }
 export function param(name)      { return Object.freeze({ kind: 'param', name }) }
 
 const PRIMITIVES = new Map([
@@ -58,7 +60,7 @@ export function isReservedTypeName(name) {
 // Parsing
 // ---------------------------------------------------------------------------
 
-const TYPE_TOKEN = /\s*(?:([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)|([<>,]))/y
+const TYPE_TOKEN = /\s*(?:([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)|([<>,?]))/y
 
 /**
  * Parse a type string. A name no type of its own is an object type, or with `params`, a single
@@ -99,8 +101,8 @@ export function parseTypeAt(src, pos, options = {}) {
     let args = []
     if (peekSign('<')) {
       next()
-      args.push(one())
-      while (peekSign(',')) { next(); args.push(one()) }
+      args.push(maybe())
+      while (peekSign(',')) { next(); args.push(maybe()) }
       const close = next()
       if (!close || close.sign !== '>') throw new TypeParseError(`expected '>' in type '${src}'`)
     }
@@ -118,7 +120,14 @@ export function parseTypeAt(src, pos, options = {}) {
     if (options.params && /^[A-Z]$/.test(name)) return param(name)
     return object(name)
   }
-  const type = one()
+  // `T?`, a type that may be null as well
+  function maybe() {
+    const type = one()
+    if (!peekSign('?')) return type
+    next()
+    return nullable(type)
+  }
+  const type = maybe()
   return { type, end: at }
 }
 
@@ -127,6 +136,11 @@ export function parseTypeAt(src, pos, options = {}) {
 // ---------------------------------------------------------------------------
 
 export function format(t) {
+  const written = formatBare(t)
+  return t.nullable === true ? `${written}?` : written
+}
+
+function formatBare(t) {
   switch (t.kind) {
     case 'list':     return `list<${format(t.elem)}>`
     case 'map':      return `map<${format(t.key)}, ${format(t.value)}>`
@@ -148,7 +162,10 @@ export function resolveEnums(t, enums) {
     case 'list':     return list(resolveEnums(t.elem, enums))
     case 'map':      return map(resolveEnums(t.key, enums), resolveEnums(t.value, enums))
     case 'optional': return optional(resolveEnums(t.of, enums))
-    case 'object':   return enums.get(t.name) ?? t
+    case 'object': {
+      const named = enums.get(t.name)
+      return named === undefined ? t : t.nullable === true ? nullable(named) : named
+    }
     default:         return t
   }
 }
@@ -173,7 +190,7 @@ export function isNumeric(t) {
 
 /** Whether null may stand for a value of `t`: an object's or dyn's, not an optional's, which null is no value of. */
 export function isNullable(t) {
-  return t.kind === 'null_type' || t.kind === 'object' || t.kind === 'dyn'
+  return t.nullable === true || t.kind === 'null_type' || t.kind === 'object' || t.kind === 'dyn'
 }
 
 /** Every object type `t` refers to, however deep. */
@@ -231,6 +248,11 @@ export function isAssignable(to, from, bindings) {
 /** The least type both `a` and `b` fit, part by part, `dyn` where a part is; null where they do not fit one another. */
 export function widen(a, b) {
   if (a.kind === 'dyn' || b.kind === 'dyn') return DYN
+  // what one of them may be null, both together may be
+  if ((a.nullable === true) !== (b.nullable === true) && a.kind !== 'null_type' && b.kind !== 'null_type') {
+    const wider = widen({ ...a, nullable: false }, { ...b, nullable: false })
+    return wider === null ? null : nullable(wider)
+  }
   if (a.kind === 'null_type' && isNullable(b)) return b
   if (b.kind === 'null_type' && isNullable(a)) return a
   if (a.kind !== b.kind) return null
@@ -282,7 +304,7 @@ export function substitute(t, bindings) {
 
 /** The type of the elements of a list or map literal holding both `a` and `b`: `dyn` where they differ. */
 export function join(a, b) {
-  if (equals(a, b)) return a
+  if (equals(a, b)) return a.nullable === true || b.nullable !== true ? a : b
   if (a.kind === 'string' && b.kind === 'string') return STRING
   if (a.kind === 'null_type' && isNullable(b)) return b
   if (b.kind === 'null_type' && isNullable(a)) return a

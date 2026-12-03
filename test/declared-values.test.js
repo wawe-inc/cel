@@ -116,12 +116,25 @@ describe('declared values: null', () => {
     }
     assert.equal(stats.run('has(s.ratio) && s.ratio > 0.4', { s: { ratio: '0.5' } }), true)
   })
-  it('keeps null a value of an object\'s field and a map\'s, as CEL has it', () => {
-    assert.equal(stats.run('has(s.sub) && s.sub == null', given), true)
+  it('leaves a field of an object type that the host gives as null unset as well, which compares with null', () => {
+    assert.equal(stats.run('!has(s.sub) && s.sub == null', given), true)
+  })
+  it('keeps null a value of a map, whose has() tells whether it holds the key, as cel-spec has it', () => {
     assert.equal(stats.run('has(m.a)', given), true)
   })
+  it('takes a field declared T? as null, which compares with null, and fails arithmetic on it', () => {
+    const nullable = new Environment().registerType('Stats', { ratio: 'decimal?', at: 'timestamp?', n: 'int?', marks: 'list<decimal?>' }).registerVariable('s', 'Stats')
+    const s = { ratio: null, at: null, n: null, marks: ['1', null] }
+    assert.equal(nullable.check('s.ratio'), 'decimal?')
+    assert.equal(nullable.run('s.ratio == null && s.at == null && s.n == null && !has(s.ratio)', { s }), true)
+    assert.equal(nullable.run('s.ratio != null && s.ratio > 0.5', { s }), false)
+    assert.equal(nullable.run('s.ratio != null && s.ratio > 0.5', { s: { ...s, ratio: '0.75' } }), true)
+    assert.deepEqual(nullable.run('s.marks', { s }), ['1', null])
+    assert.throws(() => nullable.run('s.ratio > 0.5', { s }), /no such overload/)
+    assert.throws(() => nullable.run('s.ratio * 2', { s }), /no such overload/)
+  })
   it('points a comparison with null to has(), and a read of null to has() as well', () => {
-    assert.throws(() => stats.check('s.ratio == null'), /decimal == null_type: has\(s\.ratio\) tells whether the host gave it/)
+    assert.throws(() => stats.check('s.ratio == null'), /decimal == null_type: has\(s\.ratio\) tells whether the host gave it, or a field declared with a \? \(as decimal\?\) compares with null/)
     assert.throws(() => stats.run('s.ratio > 1', given), /the host gave null where a decimal was declared, which has\(\) tells/)
   })
 })

@@ -1970,6 +1970,7 @@ let adaptedLists = null
 // A value of the host read as the type it was declared, however deep: a list's elements as they are read whole,
 // an optional's value; what is of another kind is left for the operation that takes it to refuse
 function adaptValue(v, type) {
+  if (v === null && type.nullable === true) return v
   switch (type.kind) {
     case 'decimal': return adaptDecimal(v)
     case 'timestamp': return adaptTimestamp(v)

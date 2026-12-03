@@ -14,7 +14,7 @@
 import {
   DYN, NULL, BOOL, INT, UINT, DOUBLE, STRING, BYTES, TYPE,
   list, map, optional,
-  format, equals, isAssignable, substitute, join, widen, isNumeric, isNullable,
+  format, equals, isAssignable, substitute, join, widen, isNumeric,
 } from './types.js'
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
 
@@ -426,7 +426,7 @@ export function check(ast, config = null) {
     if (op !== '==' && op !== '!=') return ''
     const field = left.type === 'NullLit' ? right : right.type === 'NullLit' ? left : null
     if (field === null || field.type !== 'Select') return ''
-    return `: has(${qualifiedName(field) ?? `….${field.field}`}) tells whether the host gave it`
+    return `: has(${qualifiedName(field) ?? `….${field.field}`}) tells whether the host gave it, or a field declared with a ? (as decimal?) compares with null`
   }
 
   // a string literal compared with a value of an enum must be one of its values: the mistake an author makes most
@@ -498,8 +498,8 @@ export function check(ast, config = null) {
         if (node.op === '==' || node.op === '!=') {
           enumLiteral(left.type, right.node)
           enumLiteral(right.type, left.node)
-        } else if (node.op === 'in' && right.type.kind === 'list') {
-          enumLiteral(right.type.elem, left.node)
+        } else if (node.op === 'in' && (right.type.kind === 'list' || right.type.kind === 'map')) {
+          enumLiteral(right.type.kind === 'list' ? right.type.elem : right.type.key, left.node)
           if (right.node.type === 'List') for (const e of right.node.elements) enumLiteral(left.type, e)
         }
         if ((node.op === '==' || node.op === '!=' || node.op === 'in') && !holdsNothing(left.node) && !holdsNothing(right.node)) {
@@ -566,10 +566,9 @@ export function check(ast, config = null) {
         const object = walk(node.object, scope)
         // an optional receiver chains: its value is selected from, and a field that is itself optional nests
         const target = object.type.kind === 'optional' ? object.type.of : object.type
-        const field = fieldType(node, target, node.field)
-        const type = optional(field)
-        // a field of an object that the host gave as null is unset where null is no value of its type
-        const unsetNull = target.kind === 'object' && !isNullable(field)
+        const type = optional(fieldType(node, target, node.field))
+        // a field of an object that the host gave as null is unset
+        const unsetNull = target.kind === 'object'
         return { node: adapt({ ...node, object: object.node, unsetNull }, type), type }
       }
 
@@ -582,6 +581,7 @@ export function check(ast, config = null) {
         const target = object.type.kind === 'optional' ? object.type.of : object.type
         const r = resolve(null, LIBRARY.operators.get('_[_]'), [target, index.type])
         let type = r ? r.type : mistyped(node, `cannot index ${format(target)} by ${format(index.type)}`)
+        if (target.kind === 'map') enumLiteral(target.key, index.node)
         if (opt) type = optional(type)
         const out = { ...node, object: object.node, index: index.node }
         return { node: target.kind === 'map' ? adapt(out, type) : out, type }
@@ -817,9 +817,11 @@ export function check(ast, config = null) {
     if (DANGEROUS_FIELDS.has(arg.field)) fail(arg, `field name '${arg.field}' is not allowed`)
     const object = walk(arg.object, scope)
     const t = object.type.kind === 'optional' ? object.type.of : object.type
+    // a field of an object the host gave as null is unset, as an unset protobuf field is in cel-go
     let unsetNull = false
     if (t.kind === 'object') {
-      unsetNull = !isNullable(fieldType(arg, t, arg.field))
+      fieldType(arg, t, arg.field)
+      unsetNull = true
     } else if (t.kind !== 'map' && t.kind !== 'dyn') {
       mistyped(arg, `has() takes a field of a map or an object, got ${format(t)}`)
     }

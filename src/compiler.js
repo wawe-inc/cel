@@ -362,7 +362,7 @@ export function compile(ast, options = {}) {
   }
 
   function emitAdapt(type) {
-    emit(OP.ADAPT, ADAPT_KINDS[type.kind] ?? 3 + addConst(TAG_STRING, format(type)))
+    emit(OP.ADAPT, (type.nullable === true ? undefined : ADAPT_KINDS[type.kind]) ?? 3 + addConst(TAG_STRING, format(type)))
   }
 
   function _compileNodeInner(node) {

@@ -196,7 +196,7 @@ env.check('o.status == "SHIPED"')       // throws CheckError: 'SHIPED' is no val
 env.check('o.status == Status.SHIPPED')  // → 'bool'
 ```
 
-A value of an enum is a string wherever one is taken (`o.status.startsWith("S")`, `type(o.status) == string`), and beside another string it is one (`[o.status, "x"]` is a `list<string>`). The checker refuses a string literal of none of its values compared with it (`==`, `!=`), looked up among values of it (`in`) or passed for a parameter of it; `Status.SHIPPED` is the value `"SHIPPED"`, as a protobuf enum's constant is, unless `Status` names a variable. A value the host gives is not checked against the set at evaluation.
+An enum keys a map as a string does (`map<Status, int>`), and a string literal key is held to its values: `stock["LOST"]` is a `CheckError`, while `stock[order.status]` takes any string. A value of an enum is a string wherever one is taken (`o.status.startsWith("S")`, `type(o.status) == string`), and beside another string it is one (`[o.status, "x"]` is a `list<string>`). The checker refuses a string literal of none of its values compared with it (`==`, `!=`), looked up among values of it (`in`) or passed for a parameter of it; `Status.SHIPPED` is the value `"SHIPPED"`, as a protobuf enum's constant is, unless `Status` names a variable. A value the host gives is not checked against the set at evaluation.
 
 ### `env.registerOperator(signature, impl)`
 
@@ -363,6 +363,7 @@ A type is written as a string:
 | `list<T>` | `Array` of T; `list` alone is `list<dyn>` |
 | `map<K, V>` | `Map`, or a plain object for string keys; `map` alone is `map<dyn, dyn>` |
 | `optional<T>` | values of `optional.of()` and the `?.` / `[?…]` operators |
+| `T?` | a `T` or `null`, as `decimal?`: compares with `null`, as cel-go's wrapper types |
 | `type` | a type, as `int` or `type(x)`: the host gets its name, `'int'`; a timestamp's is `google.protobuf.Timestamp`, a duration's `google.protobuf.Duration` and an optional's `optional_type`, each also an identifier |
 | `dyn` | anything: what is done with it is checked at evaluation |
 | `Order` | an object type registered with `registerType()` |
@@ -468,7 +469,9 @@ Pass variables as a plain object. Use the correct JavaScript types:
 
 A plain object is read by its own properties only, and is a map to `[]`, `in`, `size()`, iteration and `==` alike. A `Map` is read by its own `has()` and `get()`, so a subclass may give keys it does not hold a value. A variable missing from the activation (`undefined`) is an error where it is read.
 
-In an environment, a field of an object type declared of a type `null` is no value of (a number, a string, a decimal, a timestamp, a list…) is unset where the host gives it as `null`, as where it leaves it out, as an unset protobuf field is in cel-go: `has(stats.ratio)` is `false` and `stats.?ratio` is none, so `has(stats.ratio) && stats.ratio > 0.4` tests a value that may not be measured yet. Comparing such a field with `null` is a `CheckError` that points to `has()`. A field of an object type keeps `null` as a value (`stats.parent == null`), and so does a map, whose `has()` tells whether it holds the key.
+In an environment, a field of an object type that the host gives as `null` is unset, as one it leaves out, as an unset protobuf field is in cel-go: `has(stats.ratio)` is `false` and `stats.?ratio` is none, so `has(stats.ratio) && stats.ratio > 0.4` tests a value that may not be measured yet. A map keeps `null` as a value: its `has()` tells whether it holds the key, as cel-spec has it.
+
+A type written with a `?`, as `decimal?`, `int?` or `timestamp?`, may be `null` as well, as cel-go's wrapper types (`google.protobuf.DoubleValue`) may: it compares with `null` (`stats.ratio != null && stats.ratio > 0.4`), and arithmetic or a comparison on a `null` is an error at evaluation. Comparing a field of a type without the `?` with `null` is a `CheckError` that points to `has()` and the `?`. A field of an object type compares with `null` as it is.
 
 In an environment, a value declared `decimal`, `timestamp` or `duration` may be in any of the forms above: it is read as one where an expression reads it, so the host passes its data as JSON or a database gives it. A variable or field is converted as it is read, a list whole (it is charged its length), a map's values and an object's fields one by one, so a `Map` subclass keeps what it gives for a key it does not hold. A value that is none is an error where it is read: `not a decimal: 'many'`. Without declarations nothing is converted: a string stays a string. An `int` stays a `BigInt`: converting every read of one would slow a typed expression by a tenth to a fifth.
 

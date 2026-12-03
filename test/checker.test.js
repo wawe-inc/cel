@@ -333,6 +333,13 @@ describe('registerEnum', () => {
     assert.equal(new Environment().registerEnum('Status', ['NEW']).registerVariable('Status', 'map<string, int>').run('Status.NEW', { Status: { NEW: 7n } }), 7n)
   })
 
+  it('keys a map, whose string literal keys must be its values', () => {
+    const keyed = new Environment().registerVariable('stock', 'map<Status, int>').registerEnum('Status', ['NEW', 'SHIPPED']).registerVariable('s', 'string')
+    assert.equal(keyed.run('stock["NEW"] + stock[s]', { stock: { NEW: 2n, SHIPPED: 1n }, s: 'SHIPPED' }), 3n)
+    for (const src of ['stock["LOST"]', 'stock[?"LOST"]', '"LOST" in stock']) assert.throws(() => keyed.check(src), /'LOST' is no value of Status/, src)
+    assert.throws(() => new Environment().registerType('Order', {}).registerVariable('m', 'map<Order, int>').check('m'), /a map's key is int, uint, bool, string or an enum, got Order/)
+  })
+
   it('is a plain string beside another string, in a literal or a branch', () => {
     assert.equal(env.check('[o.status, "x"]'), 'list<string>')
     assert.equal(env.check('true ? o.status : s'), 'string')
