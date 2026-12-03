@@ -618,9 +618,9 @@ Evaluation stops as soon as the cost passes the limit, so nested loops, values t
 
 **`library`** narrows what expressions may call. It takes these names:
 
-- functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`
-- methods: `contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
-- macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
+- functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `optional.unwrap`
+- methods: `contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `unwrapOpt`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
+- macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `transformMapEntry`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
 
 Operators and custom functions are always available. `libraryNames` exports the list, sorted. With `exclude`, a name a new version adds is allowed silently: compare `libraryNames` with a list you keep in a test, so an upgrade that adds a name fails it.
 
@@ -725,6 +725,7 @@ From the loosest to the tightest:
 | `x.?f`, `x[?k]` | the field or entry as an optional |
 | `[?x, …]`, `{?k: x, …}` | an element or entry included only if `x` holds a value |
 | `o.optMap(v, expr)`, `o.optFlatMap(v, expr)` | `expr` of the value, if there is one |
+| `optional.unwrap(list)`, `list.unwrapOpt()` | the values of a list of optionals, those of none left out |
 
 Selecting through an optional stays optional: `order.?lines[0].qty` is none if the order has no lines. `has(o.f)` of none is `false`.
 
@@ -747,10 +748,14 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 | `s.format(list)` | the list's values put into the clauses below |
 | `strings.quote(s)` | `s` in double quotes, escaped so it prints as it reads |
 | `base64.encode(b)`, `base64.decode(s)` | standard base64 |
+| `base64.encodeUrl(b)`, `base64.decodeUrl(s)` | base64url, `-` and `_` for `+` and `/`, written padded and read either way |
+| `regex.replace(s, re, r)`, `regex.replace(s, re, r, n)` | each match, or the first `n`, replaced by `r`, in which `\1` is the first group's text, `\0` the match's and `\\` a backslash |
+| `regex.extract(s, re)` | the first match as an optional, or its group's text where `re` has one group; none where there is no match |
+| `regex.extractAll(s, re)` | every match, or its group's text where `re` has one group |
 
 Strings index and compare by code point, not by UTF-16 unit.
 
-`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). It refuses what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error: a `CheckError` where the pattern is a literal, an `EvaluationError` where it is computed.
+`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). The `regex.` functions find matches as Go's regexp does: leftmost, a group's text as the branches are tried in order, a lazy repeat (`+?`) the shortest. They refuse what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error: a `CheckError` where the pattern is a literal, an `EvaluationError` where it is computed.
 
 `format` clauses:
 
@@ -777,6 +782,7 @@ A field whose name is not an identifier goes in backticks: ``headers.`content-ty
 | `list.sortBy(x, key)` | sorted by `key`; equal keys keep their order |
 | `e.all(i, v, p)`, `e.exists(i, v, p)`, `e.existsOne(i, v, p)` | with two variables: index and element, or key and value |
 | `e.transformList(i, v, e2)`, `e.transformMap(k, v, e2)` | a list or map of `e2`; each also takes a filter before `e2` |
+| `e.transformMapEntry(k, v, m)` | a map of the entries of each map `m` gives (`{v: k}` turns a map around); a key given twice is an error; takes a filter before `m` |
 | `has(x.f)` | whether the field is set |
 | `cel.bind(x, value, e)` | `e` with `x` bound to `value` |
 
@@ -796,6 +802,7 @@ These follow cel-go's lists and sets extensions.
 | `lists.range(n)` | `[0, 1, …, n - 1]`, `n` up to 1,000,000 |
 | `sets.contains(a, b)` | whether every element of `b` is in `a` |
 | `sets.equivalent(a, b)`, `sets.intersects(a, b)` | whether each contains the other; whether they share an element |
+| `a.hasAll(b)`, `a.hasAny(b)`, `a.hasExactly(b)`, `a.hasOnly(b)` | `sets.contains(a, b)`, `sets.intersects(a, b)`, `sets.equivalent(a, b)`, and whether every element of `a` is in `b` |
 
 ### Timestamps
 

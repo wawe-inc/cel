@@ -113,6 +113,8 @@ const FUNCTIONS = [
   'list<A>.reverse(): list<A>', 'list<A>.slice(int, int): list<A>', 'list<A>.sort(): list<A>',
   'list<A>.distinct(): list<A>', 'list<A>.flatten(): list<dyn>', 'list<A>.flatten(int): list<dyn>',
   'list<A>.first(): optional<A>', 'list<A>.last(): optional<A>',
+  'list<A>.hasAll(list<A>): bool', 'list<A>.hasAny(list<A>): bool', 'list<A>.hasExactly(list<A>): bool', 'list<A>.hasOnly(list<A>): bool',
+  'optional.unwrap(list<optional<A>>): list<A>', 'list<optional<A>>.unwrapOpt(): list<A>',
   'lists.range(int): list<int>',
   'sets.contains(list<A>, list<A>): bool', 'sets.equivalent(list<A>, list<A>): bool',
   'sets.intersects(list<A>, list<A>): bool',
@@ -125,6 +127,10 @@ const FUNCTIONS = [
   'list<string>.join(): string', 'list<string>.join(string): string',
   'strings.quote(string): string',
   'base64.encode(bytes): string', 'base64.decode(string): bytes',
+  'base64.encodeUrl(bytes): string', 'base64.decodeUrl(string): bytes',
+  // cel-go's regex extension
+  'regex.replace(string, string, string): string', 'regex.replace(string, string, string, int): string',
+  'regex.extract(string, string): optional<string>', 'regex.extractAll(string, string): list<string>',
 
   ...['getFullYear', 'getMonth', 'getDayOfMonth', 'getDate', 'getDayOfWeek', 'getDayOfYear'].flatMap(m => [
     `timestamp.${m}(): int`, `timestamp.${m}(string): int`,
@@ -162,7 +168,7 @@ export const VARIADIC_NUMERIC = new Set(['math.greatest', 'math.least'])
 
 /** Macros, by the name an expression calls them by. */
 export const MACROS = new Set([
-  'has', 'all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap',
+  'has', 'all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap', 'transformMapEntry',
   'sortBy', 'optMap', 'optFlatMap', 'cel.bind',
 ])
 

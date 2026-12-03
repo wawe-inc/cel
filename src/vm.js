@@ -7,7 +7,7 @@
 // Comprehension variables live in a locals array sized by the program: LOAD_LOCAL and
 // STORE_LOCAL read and write a slot, so nested loops keep their variables apart.
 
-import { compilePattern, regexMatch, RegexError } from './regex.js'
+import { compilePattern, regexMatch, regexReplace, regexExtract, regexExtractAll, RegexError } from './regex.js'
 import { locate, codeOf, EVALUATION_CODES } from './errors.js'
 import { OP, BUILTIN } from './bytecode.js'
 import * as D from './decimal.js'
@@ -757,17 +757,22 @@ const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 const BASE64_INDEX = new Int8Array(128).fill(-1)
 for (let i = 0; i < 64; i++) BASE64_INDEX[BASE64.charCodeAt(i)] = i
 
-function base64Encode(bytes) {
+// and its URL-safe alphabet, base64url, which encodeUrl writes padded and decodeUrl reads either way, as Go's does
+const BASE64_URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+const BASE64_URL_INDEX = new Int8Array(128).fill(-1)
+for (let i = 0; i < 64; i++) BASE64_URL_INDEX[BASE64_URL.charCodeAt(i)] = i
+
+function base64Encode(bytes, alphabet = BASE64) {
   let out = ''
   for (let i = 0; i < bytes.length; i += 3) {
     const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    out += BASE64[n >> 18] + BASE64[(n >> 12) & 63] +
-      (i + 1 < bytes.length ? BASE64[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? BASE64[n & 63] : '=')
+    out += alphabet[n >> 18] + alphabet[(n >> 12) & 63] +
+      (i + 1 < bytes.length ? alphabet[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? alphabet[n & 63] : '=')
   }
   return out
 }
 
-function base64Decode(text) {
+function base64Decode(text, index = BASE64_INDEX) {
   // Go skips line breaks; padding is all or nothing, and the bits past the last byte are not checked
   const s = text.replace(/[\r\n]/g, '')
   let end = s.length
@@ -777,7 +782,7 @@ function base64Decode(text) {
   let bits = 0; let acc = 0; let o = 0
   for (let i = 0; i < end; i++) {
     const c = s.charCodeAt(i)
-    const d = c < 128 ? BASE64_INDEX[c] : -1
+    const d = c < 128 ? index[c] : -1
     if (d < 0) return null
     acc = ((acc << 6) | d) & 0xFFFFFF; bits += 6
     if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255 }
@@ -1118,16 +1123,42 @@ let evaluating = null
 
 // A pattern's program: one the expression writes is compiled once for the program it is in, as cel-go compiles a
 // constant pattern as it plans the program, and kept as long as the program is; one it computes, on each call
-function patternOf(program, pattern) {
+function patternOf(program, pattern, captures = false) {
   let literals = program.patterns
   if (literals === null) {
     literals = program.patterns = new Map()
     for (const c of program.consts) if (typeof c === 'string') literals.set(c, null)
   }
-  if (!literals.has(pattern)) return compilePattern(pattern)
-  let prog = literals.get(pattern)
-  if (prog === null) literals.set(pattern, prog = compilePattern(pattern))
-  return prog
+  if (!literals.has(pattern)) return compilePattern(pattern, captures)
+  let progs = literals.get(pattern)
+  if (progs === null) literals.set(pattern, progs = [null, null])
+  const k = captures ? 1 : 0
+  return progs[k] ??= compilePattern(pattern, captures)
+}
+
+// cel-go's regex extension, its patterns compiled with their groups
+function regexCall(id, argc, stack, sp) {
+  const base = sp - argc + 1
+  const s = stack[base]; const pat = stack[base + 1]
+  if (!isStr(s) || !isStr(pat)) return celError('regex functions require strings')
+  try {
+    if (id === BUILTIN.REGEX_REPLACE) {
+      const repl = stack[base + 2]
+      const count = argc === 4 ? stack[base + 3] : -1n
+      if (!isStr(repl) || !isInt(count)) return celError('regex.replace() requires strings and an int count')
+      // a count of 0 replaces nothing, the pattern not even read, as cel-go has it
+      if (count === 0n) return s
+      return regexReplace(patternOf(evaluating, pat, true), s, repl, count < 0n ? -1 : Number(count), charge)
+    }
+    if (id === BUILTIN.REGEX_EXTRACT) {
+      const v = regexExtract(patternOf(evaluating, pat, true), pat, s, charge)
+      return v === null ? NONE : new Optional(v)
+    }
+    return regexExtractAll(patternOf(evaluating, pat, true), pat, s, charge)
+  } catch (e) {
+    if (e instanceof RegexError) return celError(e.message)
+    throw e
+  }
 }
 
 // RE2, as cel-spec has it, in time linear in the string, each step charged what it runs: a helper of its own, as
@@ -1170,6 +1201,7 @@ function callBuiltin(id, argc, stack, sp) {
       return recv.endsWith(sub)
     }
     case BUILTIN.STRING_MATCHES: return stringMatches(stack[sp - 1], stack[sp])
+    case BUILTIN.REGEX_REPLACE: case BUILTIN.REGEX_EXTRACT: case BUILTIN.REGEX_EXTRACT_ALL: return regexCall(id, argc, stack, sp)
     case BUILTIN.STRING_SUBSTRING: {
       if (argc === 2) {
         const start = stack[sp]; const recv = stack[sp - 1]
@@ -1374,6 +1406,33 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(v)) return celError('base64.decode() requires string')
       return base64Decode(v) ?? celError('base64.decode() cannot read its argument')
     }
+    case BUILTIN.BASE64_ENCODE_URL: {
+      const v = stack[sp]
+      if (!isBytes(v)) return celError('base64.encodeUrl() requires bytes')
+      return base64Encode(v, BASE64_URL)
+    }
+    case BUILTIN.BASE64_DECODE_URL: {
+      const v = stack[sp]
+      if (!isStr(v)) return celError('base64.decodeUrl() requires string')
+      return base64Decode(v, BASE64_URL_INDEX) ?? celError('base64.decodeUrl() cannot read its argument')
+    }
+    case BUILTIN.LIST_HAS_ONLY: {
+      const b = stack[sp]; const a = stack[sp - 1]
+      if (!isList(a) || !isList(b)) return celError('hasOnly() requires lists')
+      return containsAll(b, a)
+    }
+    // the values of the optionals of a list, those of none left out; the CALL charged the list and the result
+    case BUILTIN.OPT_UNWRAP: {
+      const list = stack[sp]
+      if (!isList(list)) return celError('optional.unwrap() requires a list of optionals')
+      const out = []
+      for (const o of list) {
+        if (!isOpt(o)) return isError(o) ? o : celError(`optional.unwrap() requires a list of optionals, got ${celTypeName(o)}`)
+        if (o.value !== undefined) out.push(o.value)
+      }
+      return out
+    }
+    case BUILTIN.MAP_INSERT_ALL: return insertAll(stack[sp - 1], stack[sp])
     case BUILTIN.STRINGS_QUOTE: {
       const v = stack[sp]
       if (!isStr(v)) return celError('strings.quote() requires string')
@@ -2224,6 +2283,17 @@ function accumAppend(acc, v) {
 
 function accumDone(acc) {
   return acc instanceof Accum || acc instanceof AccumMap ? acc.items : acc
+}
+
+// transformMapEntry's step: each entry of the map its expression gave, a key the result holds an error
+function insertAll(acc, m) {
+  if (isError(m)) return m
+  if (!isMap(m) && !isStruct(m)) return celError(`transformMapEntry takes an expression of a map, got ${celTypeName(m)}`)
+  for (const [k, v] of isMap(m) ? m : Object.entries(m)) {
+    const out = accumInsert(acc, k, v)
+    if (isError(out)) return out
+  }
+  return acc
 }
 
 function accumInsert(acc, k, v) {

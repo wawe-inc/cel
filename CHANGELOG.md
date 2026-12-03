@@ -21,6 +21,8 @@ Bytecode of version 2 that holds `**`, `^`, `math.max` or `math.min` no longer d
 
 - A literal that could never be read is a `CheckError` where it is written, as cel-go's literal validators report one: a pattern RE2 refuses (`s.matches("(")`, code `invalid_pattern`), and a `timestamp()`, `duration()` or `decimal()` of a string it cannot parse (`invalid_literal`). `env.validate()` lists them with the rest.
 - The global form of `matches`, `matches(s, pattern)`, which cel-spec has beside the method.
+- cel-go's regex extension: `regex.replace(s, pattern, replacement[, count])`, `regex.extract(s, pattern)` and `regex.extractAll(s, pattern)`, matches found leftmost-first as Go's regexp finds them (a lazy repeat the shortest, a group as its branches are tried in order) on this library's engine, in time linear in the string a search, and charged as `matches` is. A literal pattern of more than one group is refused by `extract` and `extractAll` at the check.
+- From cel-go's other extensions: `list.hasAll`, `hasAny`, `hasExactly` and `hasOnly`; `optional.unwrap(list)` and `list.unwrapOpt()`; `base64.encodeUrl` and `base64.decodeUrl`; and the comprehension `transformMapEntry(k, v, {…})`, a map of the entries each element gives.
 
 ### Changed
 

@@ -14,7 +14,7 @@ const MAX_DEPTH = 1000
 export const MAX_PROGRAM = 10_000
 
 // instructions
-const CHAR = 0, CLASS = 1, ANY = 2, SPLIT = 3, JMP = 4, ASSERT = 5, MATCH = 6
+const CHAR = 0, CLASS = 1, ANY = 2, SPLIT = 3, JMP = 4, ASSERT = 5, MATCH = 6, SAVE = 7
 
 const PERL = {
   d: [[0x30, 0x39]],
@@ -142,10 +142,10 @@ function alt(parts) {
   return sized({ t: 'alt', parts, size: sum(parts) + 2 * (parts.length - 1) })
 }
 
-function repeat(node, min, max, counted) {
+function repeat(node, min, max, counted, lazy) {
   const s = node.size
   const size = s === 0 ? 0 : min * s + (max === Infinity ? s + 2 : (max - min) * (s + 1))
-  return sized({ t: 'repeat', node, min, max, counted, size })
+  return sized({ t: 'repeat', node, min, max, counted, lazy, size })
 }
 
 function sized(node) {
@@ -164,7 +164,7 @@ function repeatValid(node, n) {
     if (m > n) return false
     if (m > 0) n = Math.floor(n / m)
   }
-  if (node.t === 'repeat') return repeatValid(node.node, n)
+  if (node.t === 'repeat' || node.t === 'capture') return repeatValid(node.node, n)
   if (node.t === 'cat' || node.t === 'alt') return node.parts.every(p => repeatValid(p, n))
   return true
 }
@@ -173,6 +173,7 @@ function parse(pattern) {
   const cps = Array.from(pattern, c => c.codePointAt(0))
   let i = 0
   let depth = 0
+  let groups = 0
   const orbits = new Map()
   const fail = (why) => { throw new RegexError(`invalid regular expression: ${why}`) }
   const is = (ch, k = 0) => cps[i + k] === ch.codePointAt(0)
@@ -197,7 +198,7 @@ function parse(pattern) {
       if (c !== null) {
         if (repeated) fail('a repeat of a repeat')
         if (parts.length === 0) fail(`a repeat of nothing at ${i}`)
-        parts.push(quantified(parts.pop(), c))
+        parts.push(quantified(parts.pop(), c, flags))
         repeated = true
         continue
       }
@@ -251,6 +252,8 @@ function parse(pattern) {
   function group(flags, start, flagged) {
     i = start + 1
     let inner = flags
+    // a group of its own, numbered in the order it opens, unless it only sets flags or is (?:…)
+    let index = 0
     if (flagged) {
       inner = { ...flags }
       let on = true
@@ -260,18 +263,20 @@ function parse(pattern) {
       }
       i++
     } else if (is('?')) {
-      if (is('P', 1) && is('<', 2)) { i += 3; name() }
-      else if (is('<', 1) && !is('=', 2) && !is('!', 2)) { i += 2; name() }
+      if (is('P', 1) && is('<', 2)) { i += 3; name(); index = ++groups }
+      else if (is('<', 1) && !is('=', 2) && !is('!', 2)) { i += 2; name(); index = ++groups }
       else if (is('=', 1) || is('!', 1) || (is('<', 1) && (is('=', 2) || is('!', 2)))) fail('lookaround, which RE2 does not take')
       else if (is('>', 1)) fail('an atomic group, which RE2 does not take')
       else fail(`an unknown group ${show(start, start + 3)}`)
+    } else {
+      index = ++groups
     }
     if (++depth > MAX_DEPTH) fail(`groups nested more than ${MAX_DEPTH} deep`)
     const node = alternation(inner)
     depth--
     if (!is(')')) fail('a missing )')
     i++
-    return node
+    return index === 0 ? node : sized({ t: 'capture', index, node, size: node.size + 2 })
   }
 
   function name() {
@@ -310,13 +315,14 @@ function parse(pattern) {
     return is('{') ? counts() : null
   }
 
-  function quantified(node, { min, max, counted, end }) {
+  function quantified(node, { min, max, counted, end }, flags) {
     if (counted && (min > MAX_REPEAT || (max !== Infinity && max > MAX_REPEAT))) fail(`a repeat count above ${MAX_REPEAT}`)
     if (max < min) fail('a repeat count whose maximum is below its minimum')
     i = end
-    // lazy matching finds a match where greedy does; only whether one exists is asked
-    if (is('?')) i++
-    const r = repeat(node, min, max, counted)
+    // a lazy repeat, or a greedy one under (?U), tries the fewest first: which match is found, not whether one is
+    const lazy = is('?')
+    if (lazy) i++
+    const r = repeat(node, min, max, counted, lazy !== (flags.U === true))
     if (counted && (min >= 2 || max >= 2) && !repeatValid(r, MAX_REPEAT)) fail(`repeats whose counts multiply past ${MAX_REPEAT}`)
     return r
   }
@@ -491,7 +497,7 @@ function parse(pattern) {
 
   const tree = alternation({})
   if (i < cps.length) fail(is(')') ? 'an unopened )' : `an unexpected '${String.fromCodePoint(cps[i])}'`)
-  return tree
+  return { tree, groups }
 }
 
 function inRanges(ranges, cp) {
@@ -511,8 +517,21 @@ function classHas(node, cp) {
   return node.re === null ? node.negated : node.re.test(String.fromCodePoint(cp))
 }
 
-// tree → program of [op, a, b] instructions, as many as the tree's size counted
-function compileProgram(tree) {
+// whether a node may match the empty string
+function nullable(node) {
+  switch (node.t) {
+    case 'empty': case 'assert': return true
+    case 'cat': return node.parts.every(nullable)
+    case 'alt': return node.parts.some(nullable)
+    case 'repeat': return node.min === 0 || nullable(node.node)
+    case 'capture': return nullable(node.node)
+    default: return false
+  }
+}
+
+// tree → program of [op, a, b] instructions, as many as the tree's size counted; with `captures`, each group's bounds
+// saved as it is entered and left, else none (matches() asks only whether there is a match)
+function compileProgram(tree, captures) {
   const prog = []
   const emit = (op, a, b) => prog.push([op, a, b]) - 1
   function gen(node) {
@@ -522,6 +541,11 @@ function compileProgram(tree) {
       case 'any': emit(ANY, node.newline); return
       case 'assert': emit(ASSERT, node.kind); return
       case 'cat': for (const p of node.emit) gen(p); return
+      case 'capture':
+        if (captures) emit(SAVE, 2 * node.index)
+        gen(node.node)
+        if (captures) emit(SAVE, 2 * node.index + 1)
+        return
       case 'alt': {
         const jumps = []
         for (let k = 0; k < node.parts.length - 1; k++) {
@@ -537,22 +561,41 @@ function compileProgram(tree) {
       }
       case 'repeat': {
         if (node.size === 0) return
-        for (let k = 0; k < node.min; k++) gen(node.node)
-        if (node.max === Infinity) {
+        // a split tries its first branch first: the body for a greedy repeat, the way out for a lazy one
+        const [into, out] = node.lazy ? [2, 1] : [1, 2]
+        // as Go's regexp compiles them, so a match prefers what Go's does: x{n,} as n - 1 copies and x+, and x* of
+        // an x that may match nothing as (x+)? (golang.org/issue/46123)
+        const plus = () => {
+          const top = prog.length
+          gen(node.node)
+          const back = emit(SPLIT, 0, 0)
+          prog[back][into] = top
+          prog[back][out] = prog.length
+        }
+        if (node.max === Infinity && node.min > 0) {
+          for (let k = 1; k < node.min; k++) gen(node.node)
+          plus()
+        } else if (node.max === Infinity && nullable(node.node)) {
           const split = emit(SPLIT, 0, 0)
-          prog[split][1] = prog.length
+          prog[split][into] = prog.length
+          plus()
+          prog[split][out] = prog.length
+        } else if (node.max === Infinity) {
+          const split = emit(SPLIT, 0, 0)
+          prog[split][into] = prog.length
           gen(node.node)
           emit(JMP, split)
-          prog[split][2] = prog.length
+          prog[split][out] = prog.length
         } else {
+          for (let k = 0; k < node.min; k++) gen(node.node)
           const splits = []
           for (let k = node.min; k < node.max; k++) {
             const split = emit(SPLIT, 0, 0)
-            prog[split][1] = prog.length
+            prog[split][into] = prog.length
             splits.push(split)
             gen(node.node)
           }
-          for (const s of splits) prog[s][2] = prog.length
+          for (const s of splits) prog[s][out] = prog.length
         }
       }
     }
@@ -562,9 +605,12 @@ function compileProgram(tree) {
   return prog
 }
 
-/** A pattern's program. Throws RegexError. */
-export function compilePattern(pattern) {
-  return compileProgram(parse(pattern))
+/** A pattern's program, with its groups' bounds saved where `captures` asks, and their count as `groups`. Throws RegexError. */
+export function compilePattern(pattern, captures = false) {
+  const { tree, groups } = parse(pattern)
+  const prog = compileProgram(tree, captures)
+  prog.groups = groups
+  return prog
 }
 
 /**
@@ -635,4 +681,187 @@ export function regexMatch(prog, s, charge) {
     next = swap
   }
   return false
+}
+
+function holdsAt(kind, cps, at) {
+  const before = at > 0 ? cps[at - 1] : -1
+  const after = at < cps.length ? cps[at] : -1
+  switch (kind) {
+    case 'bot': return at === 0
+    case 'eot': return at === cps.length
+    case 'bol': return at === 0 || before === 10
+    case 'eol': return at === cps.length || after === 10
+    case 'word': return isWord(before) !== isWord(after)
+    default: return isWord(before) === isWord(after)
+  }
+}
+
+/**
+ * The leftmost match of a program compiled with captures, searched for from code point `from`, and among those
+ * starting there the one Go's regexp prefers, the threads run in the order their branches are tried: the bounds of
+ * the match and of each group, as code point offsets (-1 for a group it did not take), or null. Each step is charged
+ * as matches() charges it, and each group's bounds copied the length copied.
+ */
+function search(prog, cps, from, charge) {
+  charge(prog.length)
+  const width = 2 * (prog.groups + 1)
+  const seen = new Int32Array(prog.length)
+  const stack = []
+  let stamp = 0
+  let visited = 0
+
+  // the threads `pc` leads to at `at` without reading a code point, in the order they are tried
+  function add(list, pc, caps, at) {
+    stack.push(pc, caps)
+    while (stack.length > 0) {
+      const c = stack.pop()
+      const p = stack.pop()
+      if (seen[p] === stamp) continue
+      seen[p] = stamp
+      visited++
+      const [op, a, b] = prog[p]
+      switch (op) {
+        case JMP: stack.push(a, c); break
+        case SPLIT: stack.push(b, c, a, c); break
+        case ASSERT: if (holdsAt(a, cps, at)) stack.push(p + 1, c); break
+        case SAVE: {
+          const d = c.slice()
+          d[a] = at
+          visited += width
+          stack.push(p + 1, d)
+          break
+        }
+        default: list.push(p, c)
+      }
+    }
+  }
+
+  const start = (at) => { const c = new Array(width).fill(-1); c[0] = at; return c }
+  let current = []
+  let next = []
+  let matched = null
+  stamp++
+  add(current, 0, start(from), from)
+  // until a match is found, a thread starts at every code point, though none of the last runs on
+  for (let at = from; current.length > 0 || (matched === null && at <= cps.length); at++) {
+    charge(1 + current.length / 2 + visited)
+    visited = 0
+    stamp++
+    next.length = 0
+    const cp = at < cps.length ? cps[at] : -1
+    for (let k = 0; k < current.length; k += 2) {
+      const p = current[k]
+      const [op, a] = prog[p]
+      if (op === MATCH) {
+        // a match: the threads after this one are tried after it, and give way to it
+        matched = current[k + 1].slice()
+        matched[1] = at
+        break
+      }
+      if (cp === -1) continue
+      const takes = op === CHAR ? cp === a : op === CLASS ? classHas(a, cp) : op === ANY ? (a || cp !== 10) : false
+      if (takes) add(next, p + 1, current[k + 1], at + 1)
+    }
+    // until one is found, a match may begin at the next code point, tried after every thread already running
+    if (matched === null && at < cps.length) add(next, 0, start(at + 1), at + 1)
+    const swap = current
+    current = next
+    next = swap
+  }
+  return matched
+}
+
+// Every match from the start, as Go's regexp finds them for its All functions: each searched for where the last
+// ended, an empty one taking a code point more, and none empty where the last ended
+function searchAll(prog, cps, limit, charge) {
+  const out = []
+  let pos = 0
+  let prevEnd = -1
+  while (out.length < limit && pos <= cps.length) {
+    const m = search(prog, cps, pos, charge)
+    if (m === null) break
+    let accept = true
+    if (m[1] === pos) {
+      if (m[0] === prevEnd) accept = false
+      pos++
+    } else {
+      pos = m[1]
+    }
+    prevEnd = m[1]
+    if (accept) out.push(m)
+  }
+  return out
+}
+
+// a string's code points, and the offset in the string of each, its length at the end
+function codePoints(s) {
+  const cps = []
+  const at = []
+  for (let i = 0; i < s.length;) {
+    const cp = s.codePointAt(i)
+    cps.push(cp)
+    at.push(i)
+    i += cp > 0xffff ? 2 : 1
+  }
+  at.push(s.length)
+  return { cps, at }
+}
+
+function oneGroupAtMost(prog, pattern) {
+  if (prog.groups > 1) throw new RegexError(`regular expression has more than one capturing group: ${JSON.stringify(pattern)}`)
+}
+
+/**
+ * cel-go's regex.replace: each match of the first `count` (all where negative) replaced by `replacement`, in which
+ * \N is group N's text and \\ a backslash, read as each match is replaced; what it builds charged as it goes.
+ */
+export function regexReplace(prog, s, replacement, count, charge) {
+  const { cps, at } = codePoints(s)
+  const matches = searchAll(prog, cps, count < 0 ? Infinity : count, charge)
+  const repl = Array.from(replacement)
+  let out = ''
+  let last = 0
+  for (const m of matches) {
+    let piece = ''
+    for (let k = 0; k < repl.length; k++) {
+      if (repl[k] !== '\\') { piece += repl[k]; continue }
+      if (++k >= repl.length) throw new RegexError(`invalid replacement string: '${replacement}' \\ not allowed at end`)
+      if (repl[k] === '\\') { piece += '\\'; continue }
+      if (!/^[0-9]$/.test(repl[k])) throw new RegexError(`invalid replacement string: '${replacement}' \\ must be followed by a digit or \\`)
+      const g = Number(repl[k])
+      if (g > prog.groups) throw new RegexError(`replacement string references group ${g} but regex has only ${prog.groups} group(s)`)
+      if (m[2 * g] !== -1) piece += s.slice(at[m[2 * g]], at[m[2 * g + 1]])
+    }
+    const kept = s.slice(at[last], at[m[0]])
+    charge(kept.length + piece.length)
+    out += kept + piece
+    last = m[1]
+  }
+  return out + s.slice(at[last])
+}
+
+/** cel-go's regex.extract: the first match, or its one group's text where it has a group; null for none, or an empty group. */
+export function regexExtract(prog, pattern, s, charge) {
+  oneGroupAtMost(prog, pattern)
+  const { cps, at } = codePoints(s)
+  const m = search(prog, cps, 0, charge)
+  if (m === null) return null
+  const g = prog.groups === 1 ? 2 : 0
+  if (m[g] === -1) return null
+  const text = s.slice(at[m[g]], at[m[g + 1]])
+  return g === 2 && text === '' ? null : text
+}
+
+/** cel-go's regex.extractAll: every match, or its one group's text where it has a group and the text is not empty. */
+export function regexExtractAll(prog, pattern, s, charge) {
+  oneGroupAtMost(prog, pattern)
+  const { cps, at } = codePoints(s)
+  const out = []
+  for (const m of searchAll(prog, cps, Infinity, charge)) {
+    const g = prog.groups === 1 ? 2 : 0
+    if (m[g] === -1) continue
+    const text = s.slice(at[m[g]], at[m[g + 1]])
+    if (g === 0 || text !== '') out.push(text)
+  }
+  return out
 }

@@ -144,6 +144,7 @@ function children(node) {
     // the accumulating steps of map, filter and transformMap
     case 'Append': return [node.elem]
     case 'Insert': return [node.key, node.value]
+    case 'InsertAll': return [node.entries]
     case 'AccumDone': return [node.expr]
     default: return NAVIGATING.has(node.type) ? [node.object] : []
   }
@@ -383,19 +384,30 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
           case 'charAt': size = 2; break
           case 'string': size = ['string', 'bytes'].includes(typeOf(parts[0])?.kind) ? a : 48; break
           case 'bytes': size = 3 * a; break
-          case 'base64.encode': size = 4 * Math.ceil(a / 3); break
-          case 'base64.decode': size = a; break
+          case 'base64.encode': case 'base64.encodeUrl': size = 4 * Math.ceil(a / 3); break
+          case 'base64.decode': case 'base64.decodeUrl': size = a; break
           case 'strings.quote': size = 2 + 4 * a; break
           case 'join': size = deepOf(parts[0], false); working = size; break
           case 'flatten': working = deepOf(parts[0], false); size = working; break
-          case 'sets.contains': case 'sets.intersects': working = a * b * (1 + element(parts[0])); break
-          case 'sets.equivalent': working = 2 * a * b * (1 + element(parts[0])); break
+          case 'sets.contains': case 'sets.intersects': case 'hasAll': case 'hasAny': case 'hasOnly': working = a * b * (1 + element(parts[0])); break
+          case 'sets.equivalent': case 'hasExactly': working = 2 * a * b * (1 + element(parts[0])); break
+          case 'optional.unwrap': case 'unwrapOpt': size = a; break
           case 'format': working = sum(parts.map(p => deepOf(p, true))); size = working; break
           // the search, and the string it builds, as long as an empty string sought between every code point makes it
           case 'replace': size = a + (a + 1) * c; working = sum(sized) * Math.max(1, b) + size; break
           // the call is charged the program, and each code point of the string the threads its step runs and the
           // instructions it visits, each as many as the program's
           case 'matches': { const p = patternSize(nodes[1]); working = p + a * (1 + 2 * p); break }
+          // a search from where the last match ended runs each step at most the program, twice, and copies the
+          // bounds of each group a save of it reaches; extractAll and replace search again after every match
+          case 'regex.extract': { const r = searching(nodes[1]); working = r.program + (a + 2) * r.step; break }
+          case 'regex.extractAll': { const r = searching(nodes[1]); working = (a + 1) * (r.program + (a + 2) * r.step); size = a + 1; break }
+          case 'regex.replace': {
+            const r = searching(nodes[1])
+            size = a + (a + 1) * c * Math.max(1, a)
+            working = (a + 1) * (r.program + (a + 2) * r.step) + size
+            break
+          }
         }
         // a custom function is given its arguments converted for the host, each list and map, however deep
         if (node.overloadId !== undefined) working += sum(parts.map(p => ['list', 'map'].includes(p.node.ctype?.kind) ? deepOf(p, false) : 0))
@@ -421,6 +433,9 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
           const container = deepOf(right, false)
           const n = right.items?.length ?? hint(right.path) ?? right.size ?? 0
           cost += sought + container + n * sought
+        } else if (['<', '<=', '>', '>='].includes(node.op)) {
+          // an ordering of strings or bytes reads the left one whole
+          if (['string', 'bytes', 'dyn'].includes(typeOf(left)?.kind)) cost += top(left)
         } else if (node.op === '+' && ['list', 'string', 'bytes'].includes(node.ctype?.kind)) {
           size = deepOf(left, false) + deepOf(right, false)
           cost += size
@@ -428,6 +443,11 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         return { path: null, cost, size }
       }
       case 'HasMacro': return { path: null, cost: walk(node.expr.object, scope).cost, size: undefined }
+      // transformMapEntry's step, a call given the map being built and the map to merge into it
+      case 'InsertAll': {
+        const entries = walk(node.entries, scope)
+        return { path: null, cost: entries.cost + top(entries) + 2, size: undefined }
+      }
       default: {
         const parts = children(node).map(c => walk(c, scope))
         return { path: null, cost: sum(parts.map(p => p.cost)), size: undefined }
@@ -445,6 +465,23 @@ function appendedOf(step) {
   if (step.type === 'Append') return step.elem
   if (step.type === 'Ternary') return appendedOf(step.then) ?? appendedOf(step.else)
   return null
+}
+
+// what a search of a pattern compiled with its groups charges: its program, and each step's most
+function searching(node) {
+  let program = MAX_PROGRAM
+  let groups = MAX_PROGRAM / 2
+  if (node?.type === 'StringLit') {
+    try {
+      const prog = compilePattern(node.value, true)
+      program = prog.length
+      groups = prog.groups
+    } catch (e) {
+      if (!(e instanceof RegexError)) throw e
+      return { program: 0, step: 0 }
+    }
+  }
+  return { program, step: 1 + 2 * program + 2 * groups * 2 * (groups + 1) }
 }
 
 // the instructions of a pattern's program: a literal's compiled, any other's at most the most a program holds

@@ -18,7 +18,7 @@ What the fork adds:
 - **Sealed objects.** An expression reads only own properties. Nothing on a prototype is reachable.
 - **Exact decimals.** A `decimal` type that behaves like decimal.js at 34 significant digits: `stock.qty * stock.price == 0.3` holds where doubles would miss. It reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal`.
 - **Values in the host's forms.** A declared `decimal`, `timestamp` or `duration` can come as a string from JSON or a database, a `Date`, or a `BigInt`.
-- **The rest of CEL.** Nanosecond timestamps, optional chaining (`order.?lines[0].qty`), `optMap`, `{?key: value}`, two-variable comprehensions, cel-go's lists and sets extensions, `math.sqrt`, `math.sum`, every `format` clause, base64, quoted field names, and cel-go's `homogeneousAggregateLiterals` option.
+- **The rest of CEL.** Nanosecond timestamps, optional chaining (`order.?lines[0].qty`), `optMap`, `{?key: value}`, two-variable comprehensions with `transformMapEntry`, cel-go's lists, sets and regex extensions, `optional.unwrap`, base64url, `math.sqrt`, `math.sum`, every `format` clause, base64, quoted field names, and cel-go's `homogeneousAggregateLiterals` option.
 - **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors. 1,919 of 2,068 ported conformance tests pass; cel-vm passed 911 of 1,060.
 
 ## Install
@@ -121,10 +121,10 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 - **Types:** `int` (64-bit via BigInt), `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration` (to the nanosecond), `type`, and object types declared on an environment
 - **Operators:** `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
 - **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
-- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`, `upperAscii`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
-- **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `first`, `last`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
-- **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`counters.all(k, v, v >= 0.0)`)
-- **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
+- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`, `upperAscii`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`
+- **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
+- **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap`, `transformMapEntry` (`counters.all(k, v, v >= 0.0)`)
+- **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `optional.unwrap`, `unwrapOpt`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
 - **Field names:** an identifier, or any name in backticks: ``headers.`content-type` ``
 - **Timestamps and durations:** arithmetic, comparisons, `getFullYear`, `getMonth`, `getDayOfMonth`, `getDate`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, with time zones
 - **Math:** `math.greatest`, `math.least`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.sqrt`, `math.sum`, `math.bit*`

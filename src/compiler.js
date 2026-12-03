@@ -54,6 +54,12 @@ const METHOD_BUILTINS = {
   sort:       BUILTIN.LIST_SORT,
   distinct:   BUILTIN.LIST_DISTINCT,
   first:      BUILTIN.LIST_FIRST,
+  // a list's set relations, as the sets functions have them; hasOnly the receiver within the argument
+  hasAll:     BUILTIN.SETS_CONTAINS,
+  hasAny:     BUILTIN.SETS_INTERSECTS,
+  hasExactly: BUILTIN.SETS_EQUIVALENT,
+  hasOnly:    BUILTIN.LIST_HAS_ONLY,
+  unwrapOpt:  BUILTIN.OPT_UNWRAP,
   last:       BUILTIN.LIST_LAST,
   flatten:    BUILTIN.LIST_FLATTEN,
   // Timestamp / duration methods
@@ -104,6 +110,12 @@ const QUALIFIED_BUILTINS = {
   'strings.quote': BUILTIN.STRINGS_QUOTE,
   'base64.encode': BUILTIN.BASE64_ENCODE,
   'base64.decode': BUILTIN.BASE64_DECODE,
+  'base64.encodeUrl': BUILTIN.BASE64_ENCODE_URL,
+  'base64.decodeUrl': BUILTIN.BASE64_DECODE_URL,
+  'optional.unwrap': BUILTIN.OPT_UNWRAP,
+  'regex.replace': BUILTIN.REGEX_REPLACE,
+  'regex.extract': BUILTIN.REGEX_EXTRACT,
+  'regex.extractAll': BUILTIN.REGEX_EXTRACT_ALL,
   'math.sqrt': BUILTIN.MATH_SQRT,
   'math.sum': BUILTIN.MATH_SUM,
   'lists.range': BUILTIN.LISTS_RANGE,
@@ -222,6 +234,10 @@ function collectVarNames(node, boundNames, out) {
     case 'Append':
       collectVarNames(node.list, boundNames, out)
       collectVarNames(node.elem, boundNames, out)
+      break
+    case 'InsertAll':
+      collectVarNames(node.map,     boundNames, out)
+      collectVarNames(node.entries, boundNames, out)
       break
     case 'Insert':
       collectVarNames(node.map,   boundNames, out)
@@ -603,6 +619,13 @@ export function compile(ast, options = {}) {
         compileNode(node.key)
         compileNode(node.value)
         emit(OP.INSERT)
+        break
+      }
+      // transformMapEntry's step: every entry of the map its expression gives
+      case 'InsertAll': {
+        compileNode(node.map)
+        compileNode(node.entries)
+        emit(OP.CALL, BUILTIN.MAP_INSERT_ALL, 2)
         break
       }
 

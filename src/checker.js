@@ -154,8 +154,20 @@ function expandExistsOne(iterRange, iterVar, pred, srcNode) {
 // inserts into a map of its own alike
 function Append(elem) { return { type: 'Append', list: Ident(RESULT), elem } }
 function Insert(key, value) { return { type: 'Insert', map: Ident(RESULT), key, value } }
+function InsertAll(entries) { return { type: 'InsertAll', map: Ident(RESULT), entries } }
 const accumList = () => ({ type: 'AccumList' })
 const accumDone = () => ({ type: 'AccumDone', expr: Ident(RESULT) })
+
+// cel-go's transformMapEntry: each map the expression gives merged into the result, a key it repeats an error
+function expandTransformMapEntry(iterRange, iterVar, pred, f, srcNode) {
+  return makeComprehension(
+    iterVar, iterRange, RESULT, { type: 'AccumMap' },
+    BoolLit(true),
+    pred ? Ternary(pred, InsertAll(f), Ident(RESULT)) : InsertAll(f),
+    accumDone(),
+    srcNode,
+  )
+}
 
 function expandTransformMap(iterRange, iterVar, pred, f, srcNode) {
   return makeComprehension(
@@ -210,13 +222,13 @@ function expandOptMap(target, name, body, flat, srcNode) {
   ), srcNode)
 }
 
-const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap'])
+const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap', 'transformMapEntry'])
 
 // the arguments each comprehension takes, its variables counted; one more names a second variable, the index or
 // key with the element or value (cel-spec's two-variable comprehensions), except for map, whose third is a filter
 const COMPREHENSION_ARITY = {
   all: [2, 3], exists: [2, 3], exists_one: [2, 3], existsOne: [2, 3], filter: [2, 2], map: [2, 3],
-  transformList: [3, 4], transformMap: [3, 4],
+  transformList: [3, 4], transformMap: [3, 4], transformMapEntry: [3, 4],
 }
 const OPTIONAL_MACROS = new Set(['optMap', 'optFlatMap'])
 
@@ -764,16 +776,20 @@ export function check(ast, config = null, issues, annotate = false) {
     if (r.id === undefined && name === 'math.sum') out.sumOf = types[0].kind === 'list' ? types[0].elem.kind : 'dyn'
     // a type is its name at runtime, so type() of one is known here
     if (r.id === undefined && name === 'type' && types[0].kind === 'type') out.ofType = true
-    if (r.id === undefined && name === 'matches') validPattern(out.args[1])
+    if (r.id === undefined && (name === 'matches' || name.startsWith('regex.'))) validPattern(out.args[1], name === 'regex.extract' || name === 'regex.extractAll')
     if (r.id === undefined && LITERALS.has(name)) validLiteral(name, out.args[0])
     return { node: out, type: r.type }
   }
 
   // A literal a builtin cannot read is an error where it is written, as cel-go's literal validators have it: the
   // expression would fail wherever it reached it
-  function validPattern(node) {
+  function validPattern(node, oneGroup = false) {
     if (!typed || node?.type !== 'StringLit') return
-    try { compilePattern(node.value) } catch (e) {
+    try {
+      const prog = compilePattern(node.value)
+      // regex.extract and extractAll give a match or its one group's text
+      if (oneGroup && prog.groups > 1) mistyped(node, `invalid regular expression: more than one capturing group, which regex.extract and regex.extractAll refuse`)
+    } catch (e) {
       if (!(e instanceof RegexError)) throw e
       mistyped(node, e.message)
     }
@@ -1008,6 +1024,12 @@ export function check(ast, config = null, issues, annotate = false) {
         const f = walk(rest[rest.length - 1], inner)
         const key = range.type.kind === 'list' ? INT : range.type.kind === 'map' ? range.type.key : DYN
         return twoVars({ node: expandTransformMap(range.node, iterVar, p && p.node, f.node, node), type: map(key, f.type) })
+      }
+      case 'transformMapEntry': {
+        const p = rest.length === 2 ? predicate(rest[0]) : null
+        const f = walk(rest[rest.length - 1], inner)
+        const type = f.type.kind === 'map' ? f.type : f.type.kind === 'dyn' ? map(DYN, DYN) : mistyped(rest[rest.length - 1], `transformMapEntry takes an expression of a map, not ${format(f.type)}`)
+        return twoVars({ node: expandTransformMapEntry(range.node, iterVar, p && p.node, f.node, node), type: type.kind === 'map' ? type : map(DYN, DYN) })
       }
     }
     throw new CheckError(`unknown macro '${method}'`)

@@ -795,6 +795,33 @@ describe('sixth review: the work of the new functions charged, and their types h
   })
 })
 
+describe('cel-go\'s list, optional, encoder and comprehension extensions', () => {
+  it('relates lists as sets: hasAll, hasAny, hasExactly, hasOnly', () => {
+    for (const [src, want] of [
+      ['[1, 2, 3].hasAll([])', true], ['[1, 2.0, 3u].hasAll([1.0, 2u, 3])', true], ['[1, 2, 3].hasAll([2, 4])', false],
+      ['[[1], [2, 3]].hasAny([[1, 2], [2, 3.0]])', true], ['[1].hasAny([])', false], ['[1].hasExactly([1u, 1.0])', true],
+      ['[1, 2].hasExactly([1, 2, 3])', false], ['[1, 1, 2].hasOnly([1, 2, 3])', true], ['[1].hasOnly([])', false], ['[].hasOnly([1])', true],
+    ]) assert.equal(run(src), want, src)
+  })
+
+  it('unwraps a list of optionals, and writes base64url', () => {
+    assert.deepEqual(run('optional.unwrap([optional.of(1), optional.none(), optional.of(2)])'), [1n, 2n])
+    assert.deepEqual(run('[optional.of(1), optional.none()].unwrapOpt()'), [1n])
+    assert.equal(run('base64.encodeUrl(b"\\xff\\xff\\xff") + base64.encodeUrl(b"hello")'), '____aGVsbG8=')
+    assert.deepEqual(run('base64.decodeUrl("____")'), new Uint8Array([255, 255, 255]))
+    assert.deepEqual(run('base64.decodeUrl("aGVsbG8")'), new TextEncoder().encode('hello'))
+    assert.throws(() => run('base64.decodeUrl("+/")'), /cannot read/)
+  })
+
+  it('builds a map of the entries each element gives, a repeated key an error', () => {
+    assert.deepEqual(run('{"greeting": "hello"}.transformMapEntry(k, v, {v: k})'), new Map([['hello', 'greeting']]))
+    assert.deepEqual(run('[1, 2, 3].transformMapEntry(i, v, v > 1, {v: i})'), new Map([[2n, 1n], [3n, 2n]]))
+    assert.deepEqual(run('[1, 2].transformMapEntry(i, v, {v: i, v * 10: i})').size, 4)
+    assert.throws(() => run('{"a": "x", "b": "x"}.transformMapEntry(k, v, {v: k})'), /repeated key/)
+    assert.throws(() => new Environment().check('[1].transformMapEntry(i, v, v)'), /takes an expression of a map/)
+  })
+})
+
 describe('lists: first, last and math.sum', () => {
   const env = new Environment()
     .registerVariable('ints', 'list<int>').registerVariable('us', 'list<uint>').registerVariable('ds', 'list<double>').registerVariable('xs', 'list<dyn>')
@@ -905,6 +932,21 @@ describe('matches: RE2 in linear time', () => {
     ]) {
       assert.throws(() => m(pattern, 'a'), (e) => e instanceof EvaluationError && e.code === 'invalid_pattern', pattern.slice(0, 40))
     }
+  })
+
+  it('takes cel-go\'s regex extension, its matches leftmost-first as Go\'s regexp finds them', () => {
+    for (const [src, want] of [
+      ["regex.replace('hello world hello', 'hello', 'hi')", 'hi world hi'], ["regex.replace('banana', 'a', 'x', 1)", 'bxnana'],
+      ["regex.replace('banana', 'a', 'x', -12)", 'bxnxnx'], ["regex.replace('foo bar', '(fo)o (ba)r', '\\\\2 \\\\1')", 'ba fo'],
+      ["regex.replace('test', '(.)', '$2')", '$2$2$2$2'], ["regex.replace('baaab', 'a*', '-')", '-b-b-'], ["regex.replace('abc', '', '-')", '-a-b-c-'],
+      ["regex.replace('aé😀b', '.', '[\\\\0]')", '[a][é][😀][b]'], ["regex.extract('hello world', 'hello(.*)').value()", ' world'],
+      ["regex.extract('item-A, item-B', 'item-(\\\\w+)').value()", 'A'], ["regex.extract('aaa', 'a+?').value()", 'a'], ["regex.extract('aaa', '(?U)a+').value()", 'a'],
+      ["regex.extract('HELLO', 'hello').hasValue()", false], ["regex.extractAll('id:123, id:456', 'id:\\\\d+')", ['id:123', 'id:456']],
+      ["regex.extractAll('baaab', 'a*')", ['', 'aaa', '']], ["regex.extractAll('bb', '\\\\b')", ['', '']], ["regex.extractAll('ab', '(a)|b')", ['a']],
+    ]) assert.deepEqual(run(src), want, src)
+    assert.throws(() => run("regex.replace('test', '(.)', '\\\\2')"), /references group 2 but regex has only 1/)
+    assert.throws(() => new Environment().check("regex.extract('a', '(a)(b)')"), (e) => e.code === 'invalid_pattern')
+    assert.throws(() => run("regex.extract('a', p)", { p: '(a)(b)' }), /more than one capturing group/)
   })
 
   it('charges a call its program, and each step the instructions it visits', () => {
