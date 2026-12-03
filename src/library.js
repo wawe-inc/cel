@@ -155,7 +155,6 @@ const FUNCTIONS = [
 
   'optional.of(A): optional<A>',
   'optional.ofNonZeroValue(A): optional<A>',
-  'optional.ofNonZero(A): optional<A>',
   'optional.none(): optional<dyn>',
   'optional<A>.hasValue(): bool',
   'optional<A>.value(): A',

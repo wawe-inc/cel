@@ -618,7 +618,7 @@ Evaluation stops as soon as the cost passes the limit, so nested loops, values t
 
 **`library`** narrows what expressions may call. It takes these names:
 
-- functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `optional.unwrap`
+- functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `optional.unwrap`
 - methods: `contains`, `startsWith`, `endsWith`, `matches` (which names the function `matches(s, re)` as well), `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `unwrapOpt`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
 - macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `transformMapEntry`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
 
@@ -719,7 +719,7 @@ From the loosest to the tightest:
 |---|---|
 | `optional.of(x)` | an optional holding `x` |
 | `optional.none()` | an empty optional |
-| `optional.ofNonZeroValue(x)`, `optional.ofNonZero(x)` | `x`, or none if `x` is zero or empty |
+| `optional.ofNonZeroValue(x)` | `x`, or none if `x` is zero or empty |
 | `o.hasValue()`, `o.value()` | whether it holds a value; the value (an error for none) |
 | `o.orValue(v)`, `o.or(other)` | the value or `v`; the optional or `other` |
 | `x.?f`, `x[?k]` | the field or entry as an optional |

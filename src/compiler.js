@@ -860,7 +860,7 @@ export function compile(ast, options = {}) {
       emit(OP.OPT_OF)
       return
     }
-    if ((name === 'optional.ofNonZero' || name === 'optional.ofNonZeroValue') && args.length === 1) {
+    if (name === 'optional.ofNonZeroValue' && args.length === 1) {
       compileNode(args[0])
       emit(OP.OPT_OF_NON_ZERO)
       return

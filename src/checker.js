@@ -61,7 +61,10 @@ const UINT64_MAX = 2n ** 64n - 1n
 // the conversions whose string literal is read as the checker walks it
 const LITERALS = new Set(['timestamp', 'duration', 'decimal'])
 
-const RETIRED = new Map([['math.max', 'math.greatest'], ['math.min', 'math.least'], ['toLowerCase', 'lowerAscii'], ['toUpperCase', 'upperAscii']])
+const RETIRED = new Map([
+  ['math.max', 'math.greatest'], ['math.min', 'math.least'], ['toLowerCase', 'lowerAscii'], ['toUpperCase', 'upperAscii'],
+  ['optional.ofNonZero', 'optional.ofNonZeroValue'],
+])
 const hint = (name, known) => RETIRED.has(name) ? ` (did you mean '${RETIRED.get(name)}'?)` : didYouMean(name, known)
 
 const UINT_ARITHMETIC = new Set(['+', '-', '*', '/', '%'])

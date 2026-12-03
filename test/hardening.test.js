@@ -93,6 +93,7 @@ describe('integers that would grow without bound', () => {
     assert.equal(run('size([1, 2,]) + size({"a": 1,})'), 3n)
     assert.throws(() => env.check('math.max(1, 2)'), /unknown function 'math.max' \(did you mean 'math.greatest'\?\)/)
     assert.throws(() => env.check('"A".toLowerCase()'), /did you mean 'lowerAscii'/)
+    assert.throws(() => env.check('optional.ofNonZero(1)'), /did you mean 'optional.ofNonZeroValue'/)
   })
 })
 
