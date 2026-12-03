@@ -166,7 +166,8 @@ function children(node) {
  * @param {Map<object, number>} loopBodies - each loop's node to its body's instructions, as the compiler gave them
  * @param {Record<string, number>} sizes - path → the most elements, entries or characters the value there has
  * @param {number} stringSize
- * @returns {{ max: number, unbounded: string[] }}
+ * @returns {{ max: number, unbounded: string[], line: number, col: number }} - and where the cost lies: the loop that
+ *   costs the most, or the innermost whose walk found it unbounded
  */
 export function estimate(ast, constants, objects, loopBodies, sizes, stringSize) {
   const unbounded = new Set()
@@ -177,6 +178,9 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     return Object.hasOwn(sizes, anyIndex) ? sizes[anyIndex] : undefined
   }
   const unknown = (what) => { unbounded.add(what); return Infinity }
+  // where the cost lies: the loop that costs the most, and the innermost one whose walk first found it unbounded
+  let costliest = { cost: -1, node: null }
+  let unboundedAt = null
   // a type value is its name: a built-in's, google.protobuf.Timestamp the longest, or a declared object's
   const typeName = Math.max(25, ...[...objects.keys()].map(name => name.length))
   // the type a walked value has: dyn() keeps its argument's
@@ -334,6 +338,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
           const result = walk(node.result, inner)
           return { path: result.path, cost: init.cost + result.cost, size: result.size, each: result.each }
         }
+        const before = unbounded.size
         const range = walk(node.iterRange, scope)
         const n = range.items !== undefined ? range.items.length : hint(range.path) ?? range.size ?? unknown(range.path ?? `the list at ${node.line ?? 1}:${node.col ?? 1}`)
         const init = walk(node.accuInit, scope)
@@ -359,7 +364,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const appended = accumulates ? appendedOf(node.loopStep) : null
         const each = appended === null ? undefined : pathOf(appended, inner) ?? undefined
         const elem = appended !== null && each === undefined ? walk(appended, inner) : undefined
-        return { path: null, cost: range.cost + init.cost + loop + result.cost, size: accumulates ? n : undefined, each, elem }
+        const cost = range.cost + init.cost + loop + result.cost
+        if (cost > costliest.cost) costliest = { cost, node }
+        if (unbounded.size > before && unboundedAt === null) unboundedAt = node
+        return { path: null, cost, size: accumulates ? n : undefined, each, elem }
       }
       case 'Call':
       case 'RCall': {
@@ -467,7 +475,8 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
 
   const { cost } = walk(ast, new Map())
   const max = cost + (builtOnce ? 4096 * zones.size : 0)
-  return { max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort() }
+  const at = unbounded.size > 0 ? unboundedAt : costliest.node
+  return { max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort(), line: at?.line ?? 1, col: at?.col ?? 1 }
 }
 
 // the value a list-building loop's step appends, where it appends one

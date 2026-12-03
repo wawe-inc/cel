@@ -92,3 +92,5 @@ const total: unknown = money.run('stock.qty * 2', { stock: { qty: '1.5', receive
 const opened: CelTimestamp = { __celTimestamp: true, ms: 1751378410000, ns: 1 }
 const held: CelDuration = { __celDuration: true, ms: 1500 }
 const _patternCode: EvaluationError['code'] = 'invalid_pattern'
+const costly: { type: string | null } = money.validate('stock.qty > 1', { sizes: { stock: 1 }, stringSize: 16, maxCost: 1000 })
+const estimated: { max: number; unbounded: string[] } = money.estimateCost('stock.qty > 1', { sizes: { stock: 1 } })

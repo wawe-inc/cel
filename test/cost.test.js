@@ -242,6 +242,21 @@ describe('estimateCost', () => {
     assert.ok(shop.estimateCost('orders.exists(o, o.status == "NEW")', { sizes }).max < shop.estimateCost('orders.exists(o, o.id == "NEW")', { sizes }).max)
   })
 
+  it('is an issue of validate(), with sizes or a limit, where it may pass the limit', () => {
+    const shop = new Environment({ limits: { maxCost: 5000 } }).registerType('Line', { price: 'double' })
+      .registerType('Order', { lines: 'list<Line>' }).registerVariable('orders', 'list<Order>')
+    const src = 'orders.all(o, o.lines.all(l, l.price > 0.0))'
+    assert.deepEqual(shop.validate(src).issues, [])
+    assert.deepEqual(shop.validate(src, { sizes: { orders: 10, 'orders[].lines': 5 } }).issues, [])
+    assert.deepEqual(shop.validate(src, { sizes: { orders: 100, 'orders[].lines': 20 } }).issues,
+      [{ code: 'too_costly', message: 'it may cost 14115, past the limit of 5000', line: 1, col: 8 }])
+    assert.deepEqual(shop.validate(src, { sizes: { orders: 100 } }).issues,
+      [{ code: 'too_costly', message: 'its cost has no bound: no size is given for orders[].lines', line: 1, col: 23, subject: 'orders[].lines' }])
+    assert.deepEqual(shop.validate(src, { sizes: { orders: 100, 'orders[].lines': 20 }, maxCost: 1e9 }).issues, [])
+    assert.deepEqual(shop.validate('orders.all(o, o.qtty > 0)', { sizes: { orders: 100 } }).issues.map(i => i.code), ['unknown_field'])
+    assert.throws(() => shop.validate(src, { maxCost: 0 }), EnvironmentError)
+  })
+
   it('takes sizes of 0 or more, and throws what check() throws', () => {
     assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
     assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)

@@ -482,6 +482,12 @@ export class Environment {
    * @returns {{ max: number, unbounded: string[] }}
    */
   estimateCost(src, options = {}) {
+    const { max, unbounded } = this._estimate(src, options)
+    return { max, unbounded }
+  }
+
+  /** @private The estimate, and where its cost lies. */
+  _estimate(src, options) {
     const sizes = options.sizes ?? {}
     const stringSize = options.stringSize ?? 32
     for (const [path, size] of [...Object.entries(sizes), ['stringSize', stringSize]]) {
@@ -493,16 +499,31 @@ export class Environment {
   /**
    * Every issue of an expression, without throwing, as cel-go's Compile reports them: an editor or a validator shows
    * them all with where each is. With `options.type`, a type or a list of them, the result must be of one of them
-   * (dyn is taken as fitting).
+   * (dyn is taken as fitting). With `options.sizes` or `options.maxCost`, an expression that may cost more than the
+   * limit (`maxCost`, or the environment's) is an issue `too_costly`, as estimateCost() finds it.
    *
    * @param {string} src
-   * @param {{ type?: string | string[] }} [options]
+   * @param {{ type?: string | string[], sizes?: Record<string, number>, stringSize?: number, maxCost?: number }} [options]
    * @returns {{ type: string | null, issues: Array<{ code: string, message: string, line?: number, col?: number,
    *   subject?: string }> }}
    */
   validate(src, options = {}) {
     const config = this.toConfig()
     const { type, issues } = validate(src, config)
+    // with sizes or a limit, an expression that may cost more than the limit is an issue too, at the loop that costs
+    // the most, or the one whose list has no size
+    const limit = options.maxCost ?? this._maxCost
+    if (options.maxCost !== undefined && !(typeof options.maxCost === 'number' && options.maxCost > 0)) {
+      throw new EnvironmentError('options.maxCost must be a number above 0')
+    }
+    if ((options.sizes !== undefined || options.maxCost !== undefined) && issues.length === 0 && Number.isFinite(limit)) {
+      const { max, unbounded, line, col } = this._estimate(src, options)
+      if (max > limit) {
+        issues.push(unbounded.length > 0
+          ? { code: 'too_costly', message: `its cost has no bound: no size is given for ${unbounded.join(', ')}`, line, col, subject: unbounded[0] }
+          : { code: 'too_costly', message: `it may cost ${max}, past the limit of ${limit}`, line, col })
+      }
+    }
     const expected = options.type === undefined ? [] : [options.type].flat()
     const wanted = expected.map(t => this._known(typeOf(t, 'options.type'), 'options.type'))
     if (type !== null && wanted.length > 0 && !wanted.some(t => isAssignable(t, type, new Map()))) {

@@ -316,9 +316,11 @@ export class Environment {
 
   /**
    * Every issue of an expression, without throwing, as cel-go's Compile reports them. With `options.type`, a type or
-   * a list of them, the result must be of one of them (dyn fits any).
+   * a list of them, the result must be of one of them (dyn fits any). With `options.sizes` or `options.maxCost`, an
+   * expression that may cost more than the limit (`maxCost`, or the environment's) is an issue `too_costly`, as
+   * estimateCost() finds it, at the loop that costs the most, or at the loop over a list of no given size.
    */
-  validate(src: string, options?: { type?: string | string[] }): {
+  validate(src: string, options?: { type?: string | string[]; sizes?: Record<string, number>; stringSize?: number; maxCost?: number }): {
     type: string | null;
     issues: Array<{ code: string; message: string; line?: number; col?: number; subject?: string; type?: string; args?: string[] }>;
   };
