@@ -359,16 +359,10 @@ function celPow(a, b) {
 // The decimal extension's arithmetic, where an operand is a decimal: with a decimal or an int it is exact, with a
 // double it is the double's
 function decimalArith(op, a, b) {
-  if (isNum(a) || isNum(b)) {
-    const x = a instanceof Decimal ? D.toDouble(a) : a
-    const y = b instanceof Decimal ? D.toDouble(b) : b
-    if (isNum(x) && isNum(y) && op !== '%') return op === '+' ? x + y : op === '-' ? x - y : op === '*' ? x * y : x / y
-    return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
-  }
-  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : null
-  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : null
-  if (x === null || y === null) return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
   try {
+    const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? D.fromDouble(a) : null
+    const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? D.fromDouble(b) : null
+    if (x === null || y === null) return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
     switch (op) {
       case '+': return D.add(x, y)
       case '-': return D.sub(x, y)
@@ -386,15 +380,13 @@ function decimalArith(op, a, b) {
 function decimalCompare(a, b) {
   if (isNum(a) || isNum(b)) {
     if (!isNumber(a) || !isNumber(b)) return null
-    // a decimal is finite, though its nearest double may not be: it lies between the infinities
-    if (a === Infinity || b === -Infinity) return Number.isNaN(b) || Number.isNaN(a) ? NaN : 1
-    if (a === -Infinity || b === Infinity) return Number.isNaN(b) || Number.isNaN(a) ? NaN : -1
-    const x = a instanceof Decimal ? D.toDouble(a) : a
-    const y = b instanceof Decimal ? D.toDouble(b) : b
-    return x < y ? -1 : x > y ? 1 : x === y ? 0 : NaN
+    if (Number.isNaN(a) || Number.isNaN(b)) return NaN
+    // a decimal is finite: it lies between the infinities
+    if (a === Infinity || b === -Infinity) return 1
+    if (a === -Infinity || b === Infinity) return -1
   }
-  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : null
-  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : null
+  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? D.fromDouble(a) : null
+  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? D.fromDouble(b) : null
   return x === null || y === null ? null : D.compare(x, y)
 }
 

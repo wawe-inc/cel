@@ -664,14 +664,13 @@ env.run('stock.qty * stock.price == 0.3', { stock: { qty: '3', price: '0.1' } })
 
 | Operation | Result |
 |-----------|--------|
-| decimal `+ - * /` decimal, int or uint | decimal, rounded to 34 significant digits, half up |
-| decimal `%` decimal, int or uint | the remainder of a truncated division, with the dividend's sign, rounded alike; an error where the quotient would need more than 34 digits |
-| decimal `+ - * /` double | double |
+| decimal `+ - * /` any number | decimal, rounded to 34 significant digits, half up; a double is read by its shortest string, as decimal.js reads a number, so `price * 1.05` is exact |
+| decimal `%` any number | the remainder of a truncated division, with the dividend's sign, rounded alike; an error where the quotient would need more than 34 digits |
 | `-` decimal, `math.abs`, `math.sign` | decimal, exact |
 | `math.ceil`, `math.floor`, `math.round` (half away from zero), `math.trunc` | a whole decimal, exact |
 | `math.max`, `math.min`, `math.greatest`, `math.least` | decimal |
 | `math.sqrt` | double |
-| `== != < <= > >=` and `in` with any number | as their values compare; with a double, as the double the decimal is nearest, and between the infinities |
+| `== != < <= > >=` and `in` with any number | as their values compare, a double as the decimal of its shortest string (`decimal("0.1") == 0.1`), and between the infinities |
 | `sort()`, `sortBy`, `distinct()` | by value, `distinct()` against ints and doubles as well |
 | `decimal(x)`, `isDecimal(s)`, `double(d)`, `int(d)`, `uint(d)`, `string(d)` | see [Type Conversions](#type-conversions) |
 | `type(d)` | `decimal` |

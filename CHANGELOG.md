@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- A decimal with a double is a decimal, as decimal.js has it, where 2.1.0 made it a double: the double is read by its shortest string, so `price * 1.05` is exact where it was `10605.105000000001`, and `decimal("0.1") == 0.1` compares the decimal `0.1`. A double that is infinite or NaN in arithmetic with a decimal is an error.
+
 ## [2.2.0] - 2026-12-03
 
 ### Added

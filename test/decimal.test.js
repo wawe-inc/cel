@@ -17,9 +17,15 @@ describe('decimal: arithmetic', () => {
     assertCel('decimal("1.5") + 1u', '2.5')
     assertCel('decimal("7") / 2', '3.5')
   })
-  it('with a double is a double', () => {
-    assertCel('decimal("0.1") + 0.2', 0.30000000000000004)
-    assertCel('decimal("1.5") * 2.0', 3)
+  it('takes a double as decimal.js takes a number, by its shortest string', () => {
+    assertCel('decimal("0.1") + 0.2', '0.3')
+    assertCel('decimal("1.5") * 2.0', '3')
+    assertCel('decimal("10100.1") * 1.05', '10605.105')
+    assertCel('1.05 * decimal("10100.1")', '10605.105')
+    assertCel('decimal("7.5") % 2.0', '1.5')
+    assertCel('decimal("1") / 3.0', '0.3333333333333333333333333333333333')
+    assertCelError('decimal("1") + double("Infinity")')
+    assertCelError('decimal("1") * double("NaN")')
   })
   it('rounds a result to 34 significant digits, half up', () => {
     assertCel('decimal("1") / 3', '0.3333333333333333333333333333333333')
@@ -78,6 +84,12 @@ describe('decimal: comparison', () => {
   it('is found in a list of numbers', () => {
     assertCel('decimal("2") in [1, 2, 3]', true)
     assertCel('2 in [decimal("2.0")]', true)
+  })
+  it('compares with a double as with the decimal of its shortest string', () => {
+    assertCel('decimal("0.1") == 0.1', true)
+    assertCel('decimal("0.1000000000000000055511151231257827") == 0.1', false)
+    assertCel('decimal("0.3") == 0.1 + 0.2', false)
+    assertCel('decimal("0.30000000000000004") == 0.1 + 0.2', true)
   })
   it('lies between the infinities, and orders against NaN as a double does', () => {
     assertCel('decimal("1e400") == double("Infinity")', false)

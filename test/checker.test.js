@@ -499,7 +499,7 @@ describe('type checker — the decimal extension\'s overloads', () => {
     assert.equal(env.check('x + 1'), 'int')
     assert.equal(env.run('f(x + 1)', { x: 1n }), 'int:2')
     assert.equal(env.check('d + 1'), 'decimal')
-    assert.equal(env.check('x + d'), 'dyn')
+    assert.equal(env.check('x + d'), 'decimal')
     assert.equal(env.check('1 in [d]'), 'bool')
   })
 })

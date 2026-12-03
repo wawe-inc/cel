@@ -43,7 +43,7 @@ describe('declared values: decimals', () => {
     assert.equal(run('stocks[0].qty <= counters.qty / 2'), false)
   })
   it('takes a bigint or a number as well', () => {
-    assert.equal(run('limit + 0.5'), 100.5)
+    assert.equal(run('limit + 0.5'), '100.5')
     assert.equal(run('limit * 2'), '200')
     assert.equal(run('limit', { limit: 0.25 }), '0.25')
   })

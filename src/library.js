@@ -19,12 +19,10 @@ function crossNumeric(make) {
   return out
 }
 
-// the decimal extension's overloads of an operator: with a decimal or an int a decimal, with a double a double;
-// `exact` false leaves the double out
-function decimalArithmetic(op, exact = true) {
+// the decimal extension's overloads of an operator, of a decimal with a decimal or any other number, as decimal.js has it: a double is read by its shortest string
+function decimalArithmetic(op) {
   const out = [`${op}(decimal, decimal): decimal`]
-  for (const t of ['int', 'uint']) out.push(`${op}(decimal, ${t}): decimal`, `${op}(${t}, decimal): decimal`)
-  if (exact) out.push(`${op}(decimal, double): double`, `${op}(double, decimal): double`)
+  for (const t of ['int', 'uint', 'double']) out.push(`${op}(decimal, ${t}): decimal`, `${op}(${t}, decimal): decimal`)
   return out
 }
 
@@ -36,7 +34,7 @@ function decimalAgainst(make) {
 const OPERATORS = [
   ...each(NUMERIC, t => `_+_(${t}, ${t}): ${t}`),
   ...decimalArithmetic('_+_'), ...decimalArithmetic('_-_'), ...decimalArithmetic('_*_'), ...decimalArithmetic('_/_'),
-  ...decimalArithmetic('_%_', false),
+  ...decimalArithmetic('_%_'),
   '-_(decimal): decimal',
   '_+_(string, string): string',
   '_+_(bytes, bytes): bytes',
