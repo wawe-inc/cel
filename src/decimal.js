@@ -62,26 +62,47 @@ function make(coef, exp, round) {
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
 
-// Decimals read before, by what they were read from: a decimal is a value no operation changes, and the same strings
-// and ints are read again and again, a field each pass of a loop, an expression each step. Reading one costs some
-// 190 ns, finding it 6. Each holds 4,096 at most, emptied as it fills.
-const parsed = new Map()
-const ofInts = new Map()
-const CACHED = 4096
+// the most digits a double holds exactly: a coefficient of no more is read as a number, in a fraction of the time
+const EXACT = 15
 
 /** A decimal written in digits, with a point and an exponent if it likes ('-12.5', '1e3'), exactly; null where it is none. */
 export function parseDecimal(s) {
-  if (s.length > 64) return parseUncached(s)
-  let d = parsed.get(s)
-  if (d === undefined) {
-    d = parseUncached(s)
-    if (parsed.size >= CACHED) parsed.clear()
-    parsed.set(s, d)
-  }
-  return d
+  return plain(s) ?? parseWritten(s)
 }
 
-function parseUncached(s) {
+// '-1234.5': a sign, digits and a point, of 15 significant digits at most, as an amount is written, read with
+// arithmetic on a number, which holds such a coefficient exactly; undefined for any other form
+function plain(s) {
+  const n = s.length
+  if (n === 0 || n > EXACT + 3) return undefined
+  let i = 0
+  const sign = s.charCodeAt(0)
+  if (sign === 45 || sign === 43) i = 1
+  let coef = 0
+  let significant = 0
+  let digits = 0
+  let fraction = -1
+  for (; i < n; i++) {
+    const c = s.charCodeAt(i)
+    if (c >= 48 && c <= 57) {
+      coef = coef * 10 + (c - 48)
+      digits++
+      if (coef !== 0) significant++
+      if (fraction >= 0) fraction++
+    } else if (c === 46 && fraction < 0) {
+      fraction = 0
+    } else {
+      return undefined
+    }
+  }
+  if (digits === 0 || significant > EXACT) return undefined
+  if (coef === 0) return ZERO
+  let exp = fraction > 0 ? -fraction : 0
+  while (coef % 10 === 0) { coef /= 10; exp++ }
+  return new Decimal(BigInt(sign === 45 ? -coef : coef), exp)
+}
+
+function parseWritten(s) {
   const m = DECIMAL.exec(s)
   if (m === null) return null
   const int = m[2]; const frac = m[3] ?? ''
@@ -101,13 +122,15 @@ function parseUncached(s) {
 }
 
 export function fromBigInt(v) {
-  let d = ofInts.get(v)
-  if (d === undefined) {
-    d = make(v, 0, false)
-    if (ofInts.size >= CACHED) ofInts.clear()
-    ofInts.set(v, d)
+  // an int a double holds exactly loses its trailing zeros by arithmetic on a number
+  if (v > -1000000000000000n && v < 1000000000000000n) {
+    if (v === 0n) return ZERO
+    let n = Number(v)
+    let exp = 0
+    while (n % 10 === 0) { n /= 10; exp++ }
+    return new Decimal(exp === 0 ? v : BigInt(n), exp)
   }
-  return d
+  return make(v, 0, false)
 }
 
 /** A double as the shortest decimal that reads back as it, as JavaScript writes it: 0.1 is 0.1. */

@@ -22,7 +22,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - In an environment, a field of an object type that the host gives as `null` is unset as one it leaves out is: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as an unset protobuf field is in cel-go.
-- Reading a decimal is some three times faster in a loop: the decimals read from strings and ints are kept by what they were read from (4,096 of each at most), as a decimal is a value no operation changes.
+- Reading a decimal is some twice as fast: an amount of up to 15 significant digits (`'-1234.50'`) and an int are read with arithmetic on a number, which holds them exactly, rather than a regular expression and a big integer of a string.
 - A call of a custom function costs a nanosecond or two more: the VM charges what converting its arguments for the host spends, and tells a `Budget` what an evaluation spent before one threw.
 
 ### Fixed

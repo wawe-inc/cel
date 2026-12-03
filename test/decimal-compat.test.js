@@ -80,3 +80,33 @@ describe('decimal: as decimal.js', () => {
     })
   }
 })
+
+// amounts as hosts write them, which a parse of their own reads: a sign, digits and a point, of up to 18 characters
+function plainDecimal() {
+  const sign = random() < 0.2 ? '-' : random() < 0.05 ? '+' : ''
+  const whole = random() < 0.15 ? '' : random() < 0.1 ? '0'.repeat(1 + Math.floor(random() * 4)) + digits(1 + Math.floor(random() * 6)) : digits(1 + Math.floor(random() * 9))
+  const point = random() < 0.7 || whole === ''
+  const fraction = point ? (random() < 0.2 ? '0'.repeat(Math.floor(random() * 6)) : '') + (random() < 0.1 ? '' : digits(1 + Math.floor(random() * 8))) + (random() < 0.2 ? '0'.repeat(Math.floor(random() * 3)) : '') : ''
+  return `${sign}${whole}${point ? '.' : ''}${fraction}`
+}
+
+describe('decimal: amounts and ints read as decimal.js reads them', () => {
+  it('reads a plain amount, a zero, and what is none, as the full parse does', () => {
+    for (let i = 0; i < 20000; i++) {
+      const s = plainDecimal()
+      const valid = /\d/.test(s)
+      const got = ours(() => { const d = D.parseDecimal(s); return d === null ? 'none' : D.toString(d) })
+      assert.equal(got, valid ? theirs(() => new Reference(s)) : 'none', s)
+    }
+    for (const s of ['', '-', '+', '.', '-.', '1.2.3', '1e', '١٢', ' 1', '1 ']) assert.equal(D.parseDecimal(s), null, JSON.stringify(s))
+  })
+  it('makes an int a decimal as decimal.js does, about the edge of what a double holds', () => {
+    for (let i = 0; i < 20000; i++) {
+      const v = BigInt(Math.floor(random() * 2 ** 53)) * (random() < 0.5 ? -1n : 1n) * (random() < 0.3 ? 10n ** BigInt(Math.floor(random() * 6)) : 1n)
+      assert.equal(D.toString(D.fromBigInt(v)), new Reference(v.toString()).toString(), String(v))
+    }
+    for (const v of [0n, 999999999999999n, 1000000000000000n, -1000000000000000n, 9223372036854775807n, -9223372036854775808n]) {
+      assert.equal(D.toString(D.fromBigInt(v)), new Reference(v.toString()).toString(), String(v))
+    }
+  })
+})
