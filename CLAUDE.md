@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - If we diverge from cel-spec, document that in README.md
 - Any changes in the implementation/architecture must be reflected in IMPLEMENTATION.md
-- Any changes to usage must be documented in DOCS.md and in `src/index.d.ts` (checked by `bun run typecheck`)
+- Any changes to usage must be documented in DOCS.md and in `src/index.d.ts` (checked by `bun run typecheck`). The ```js examples of README.md and DOCS.md run as tests (`test/docs.test.js`): `expr // → value` asserts a value, `expr // throws Name: message` an error; write an illustration that cannot run as ```javascript
 - Any user-visible change goes in CHANGELOG.md under the next version
 - A built-in the VM implements must have its signatures in `src/library.js`, or a typed environment refuses it
 - **Safety is a feature:** nothing an expression can do may read a prototype, run unbounded under `maxCost`, or crash the VM. Add a test for every such path.
