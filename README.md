@@ -201,6 +201,7 @@ src/checker.js     — macro expansion, name resolution, type inference
 src/compiler.js    — AST → bytecode; constant folding, variable pre-resolution
 src/bytecode.js    — binary encode/decode with operand checks, Base64 serialisation
 src/vm.js          — while/switch dispatch loop with a cost counter
+src/errors.js      — error codes, locations and "did you mean"
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — Environment: declarations, library subset, limits
 src/index.js       — public API
