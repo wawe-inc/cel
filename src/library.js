@@ -116,6 +116,7 @@ const FUNCTIONS = [
   // cel-go's lists extension; sortBy is a macro over the internal @sortByKeys
   'list<A>.reverse(): list<A>', 'list<A>.slice(int, int): list<A>', 'list<A>.sort(): list<A>',
   'list<A>.distinct(): list<A>', 'list<A>.flatten(): list<dyn>', 'list<A>.flatten(int): list<dyn>',
+  'list<A>.first(): optional<A>', 'list<A>.last(): optional<A>',
   'lists.range(int): list<int>',
   'sets.contains(list<A>, list<A>): bool', 'sets.equivalent(list<A>, list<A>): bool',
   'sets.intersects(list<A>, list<A>): bool',
@@ -142,6 +143,8 @@ const FUNCTIONS = [
   ...['math.ceil', 'math.floor', 'math.round', 'math.trunc'].flatMap(f => [`${f}(double): double`, `${f}(decimal): decimal`]),
   'math.isNaN(double): bool', 'math.isInf(double): bool', 'math.isFinite(double): bool',
   ...each([...NUMERIC, 'decimal'], t => `math.sqrt(${t}): double`),
+  // the total of a list of numbers, which CEL has no fold to make: an extension of this library's
+  ...each([...NUMERIC, 'decimal'], t => `math.sum(list<${t}>): ${t}`),
   'math.bitAnd(int, int): int', 'math.bitAnd(uint, uint): uint',
   'math.bitOr(int, int): int', 'math.bitOr(uint, uint): uint',
   'math.bitXor(int, int): int', 'math.bitXor(uint, uint): uint',

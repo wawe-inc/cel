@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `list.first()` and `list.last()`, which give an optional, none of an empty list, as cel-go's lists have them.
+- `math.sum(list)`: the total of a list of ints, uints, doubles or decimals, of its type, an empty list's the zero of its type. CEL has no fold to add up a list with; this library adds one, next to `math.greatest`.
 - `env.toJSON()` and `Environment.fromJSON(json, implementations)`: an environment's declarations (options, object types, enums, variables, constants, and functions, methods and operators by signature) as plain JSON, and an environment of them that checks and compiles alike, as cel-go's environment config; a browser can check what a server evaluates.
 - In an environment, a field of an object type that the host gives as `null` is unset as one it leaves out is: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as an unset protobuf field is in cel-go.
 - Nullable types, written `decimal?`, `int?`, `timestamp?`…: a value that may be `null` as well, which compares with `null` as cel-go's wrapper types do; arithmetic on a `null` is an error at evaluation. Comparing a field without the `?` with `null` is refused with a pointer to `has()` and the `?`.

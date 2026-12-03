@@ -784,3 +784,31 @@ describe('sixth review: the work of the new functions charged, and their types h
     assert.deepEqual(run('base64.decode("aGVsbG9=")'), new TextEncoder().encode('hello'))
   })
 })
+
+describe('lists: first, last and math.sum', () => {
+  const env = new Environment()
+    .registerVariable('ints', 'list<int>').registerVariable('us', 'list<uint>').registerVariable('ds', 'list<double>').registerVariable('xs', 'list<dyn>')
+  it('give the first and the last element as an optional, none of an empty list', () => {
+    assert.deepEqual(env.run('[ints.first().value(), ints.last().value()]', { ints: [3n, 5n, 7n] }), [3n, 7n])
+    assert.equal(env.run('ints.first().hasValue() || ints.last().hasValue()', { ints: [] }), false)
+    assert.equal(env.check('ints.last()'), 'optional<int>')
+  })
+  it('sums a list of one kind of number to that kind, an empty one to its zero', () => {
+    assert.equal(env.run('math.sum(ints)', { ints: [1n, 2n, 3n] }), 6n)
+    assert.equal(env.run('math.sum(ds)', { ds: [0.5, 0.25] }), 0.75)
+    assert.equal(env.run('math.sum(ds)', { ds: [] }), 0)
+    assert.equal(env.run('type(math.sum(us)) == uint && math.sum(us) == 3u', { us: [1n, 2n] }), true)
+    assert.equal(env.check('math.sum(ds)'), 'double')
+  })
+  it('refuses what is no list of numbers, mixes CEL does not add, and overflow', () => {
+    assert.throws(() => env.check('math.sum(["a"])'), CheckError)
+    assert.throws(() => env.run('math.sum(xs)', { xs: [1n, 2.5] }), /no such overload/)
+    assert.throws(() => env.run('math.sum(xs)', { xs: ['a'] }), /takes numbers/)
+    assert.throws(() => env.run('math.sum(ints)', { ints: [9223372036854775807n, 1n] }), /overflow/)
+    assert.throws(() => env.run('math.sum(us)', { us: [18446744073709551615n, 1n] }), /overflow/)
+  })
+  it('charges the list it sums', () => {
+    const tight = new Environment({ limits: { maxCost: 1000 } }).registerVariable('ints', 'list<int>')
+    assert.throws(() => tight.run('math.sum(ints)', { ints: Array(5000).fill(1n) }), /cost limit/)
+  })
+})

@@ -397,7 +397,7 @@ new Environment({
 })
 ```
 
-The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `math.sum`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
@@ -603,6 +603,7 @@ cel-go's lists and sets extensions.
 | `list.slice(start, end)` | The elements from `start` up to `end`; `0 <= start <= end <= size` |
 | `list.reverse()` | The elements in reverse order |
 | `list.distinct()` | The elements without those equal to one before them: `[1, 1.0, 1u, 2].distinct()` is `[1, 2]` |
+| `list.first()`, `list.last()` | The first or the last element as an optional, none of an empty list, as cel-go has them: `orders.last().orValue(fallback)` |
 | `list.flatten()` / `list.flatten(depth)` | The elements of nested lists in place of the lists, one level deep or `depth` levels |
 | `lists.range(n)` | `[0, 1, …, n - 1]`, for an `n` of 1,000,000 at most |
 | `sets.contains(a, b)` | Whether every element of `b` equals one of `a` |
@@ -689,6 +690,7 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 | `math.abs(x)` | Absolute value (int/uint/double/decimal). Note: `math.abs(-2^63)` returns an overflow error |
 | `math.sign(x)` | Returns -1, 0, or 1 (same type as input) |
 | `math.sqrt(x)` | Square root as a double (int/uint/double/decimal); `NaN` of a negative number |
+| `math.sum(list)` | The total of a list of ints, uints, doubles or decimals, of its type; an empty list's is the zero of its type. CEL has no fold to add up a list with, so this library adds it: `math.sum(order.lines.map(l, l.price * l.qty))` |
 
 ### Testing
 
@@ -732,6 +734,7 @@ env.run('stock.qty * stock.price == 0.3', { stock: { qty: '3', price: '0.1' } })
 | `math.ceil`, `math.floor`, `math.round` (half away from zero), `math.trunc` | a whole decimal, exact |
 | `math.max`, `math.min`, `math.greatest`, `math.least` | decimal |
 | `math.sqrt` | double |
+| `math.sum` of a list of decimals | decimal, each sum rounded as `+` rounds it |
 | `== != < <= > >=` and `in` with any number | as their values compare, a double as the decimal of its shortest string (`decimal("0.1") == 0.1`), and between the infinities |
 | `sort()`, `sortBy`, `distinct()` | by value, `distinct()` against ints and doubles as well |
 | `decimal(x)`, `isDecimal(s)`, `double(d)`, `int(d)`, `uint(d)`, `string(d)` | see [Type Conversions](#type-conversions) |

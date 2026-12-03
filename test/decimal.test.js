@@ -168,6 +168,10 @@ describe('decimal: math', () => {
     assertCel('math.greatest(decimal("1.5"), decimal("2.5"), decimal("0.5"))', '2.5')
     assertCel('math.least([decimal("1.5"), decimal("0.25")])', '0.25')
   })
+  it('sums a list of them, rounding each sum as + does', () => {
+    assertCel('math.sum([decimal("1.10"), decimal("2.20")])', '3.3')
+    assertCel('math.sum([decimal("0.1"), 2, 0.2])', '2.3')
+  })
   it('sorts, and sorts by', () => {
     assertCel('[decimal("2"), decimal("0.5"), decimal("1.25")].sort()', ['0.5', '1.25', '2'])
     assertCel('[decimal("2"), decimal("0.5")].sortBy(d, -d)', ['2', '0.5'])

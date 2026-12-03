@@ -59,6 +59,7 @@ const UINT_ARITHMETIC = new Set(['+', '-', '*', '/', '%'])
 
 // functions whose uint result evaluation would give as an int, out of range where it is a bit pattern
 const UINT_RESULTS = new Set([
+  'math.sum',
   'math.bitAnd', 'math.bitOr', 'math.bitXor', 'math.bitNot', 'math.bitShiftLeft', 'math.bitShiftRight',
 ])
 
@@ -726,6 +727,7 @@ export function check(ast, config = null) {
     if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
       out.asUint = true
     }
+    if (r.id === undefined && name === 'math.sum') out.sumOf = types[0].kind === 'list' ? types[0].elem.kind : 'dyn'
     // a type is its name at runtime, so type() of one is known here
     if (r.id === undefined && name === 'type' && types[0].kind === 'type') out.ofType = true
     return { node: out, type: r.type }

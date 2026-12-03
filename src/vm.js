@@ -1285,6 +1285,28 @@ function callBuiltin(id, argc, stack, sp) {
       const recv = stack[sp]
       return isList(recv) ? distinct(recv) : celError('distinct() requires a list')
     }
+    case BUILTIN.LIST_FIRST:
+    case BUILTIN.LIST_LAST: {
+      const recv = stack[sp]
+      if (!isList(recv)) return celError(`${id === BUILTIN.LIST_FIRST ? 'first' : 'last'}() requires a list`)
+      return recv.length === 0 ? NONE : optOf(recv[id === BUILTIN.LIST_FIRST ? 0 : recv.length - 1])
+    }
+    // the total of a list of numbers, an empty one's the zero of the kind the checker found it to hold (int, uint,
+    // double, decimal, or dyn as int); the CALL charged the list's length
+    case BUILTIN.MATH_SUM: {
+      const list = stack[sp - 1]
+      const kind = stack[sp]
+      if (!isList(list)) return celError(`math.sum() requires a list, got ${celTypeName(list)}`)
+      if (list.length === 0) return kind === 2n ? 0 : kind === 3n ? D.fromBigInt(0n) : 0n
+      let total = list[0]
+      for (let i = 0; i < list.length; i++) {
+        const v = list[i]
+        if (!isNumber(v)) return isError(v) ? v : celError(`math.sum() takes numbers, got ${celTypeName(v)}`)
+        if (i > 0) total = kind === 1n ? celUintArith(OP.ADD_UINT, total, v) : celAdd(total, v)
+        if (isError(total)) return total
+      }
+      return total
+    }
     case BUILTIN.LIST_FLATTEN: {
       const recv = stack[sp - argc + 1]
       const depth = argc === 2 ? stack[sp] : 1n

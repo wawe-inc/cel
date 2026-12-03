@@ -54,6 +54,8 @@ const METHOD_BUILTINS = {
   slice:      BUILTIN.LIST_SLICE,
   sort:       BUILTIN.LIST_SORT,
   distinct:   BUILTIN.LIST_DISTINCT,
+  first:      BUILTIN.LIST_FIRST,
+  last:       BUILTIN.LIST_LAST,
   flatten:    BUILTIN.LIST_FLATTEN,
   // Timestamp / duration methods
   getFullYear:    BUILTIN.GET_FULL_YEAR,
@@ -94,12 +96,16 @@ const CALL_BUILTINS = {
 // duration, of 3 + the constant of its name for a type that holds them
 const ADAPT_KINDS = { decimal: 0, timestamp: 1, duration: 2 }
 
+// math.sum's operand: the kind of number it sums, as the VM reads it
+const SUM_KINDS = ['int', 'uint', 'double', 'decimal', 'dyn']
+
 // Qualified functions, as the checker names them
 const QUALIFIED_BUILTINS = {
   'strings.quote': BUILTIN.STRINGS_QUOTE,
   'base64.encode': BUILTIN.BASE64_ENCODE,
   'base64.decode': BUILTIN.BASE64_DECODE,
   'math.sqrt': BUILTIN.MATH_SQRT,
+  'math.sum': BUILTIN.MATH_SUM,
   'lists.range': BUILTIN.LISTS_RANGE,
   'sets.contains': BUILTIN.SETS_CONTAINS,
   'sets.equivalent': BUILTIN.SETS_EQUIVALENT,
@@ -870,6 +876,14 @@ export function compile(ast, options = {}) {
     }
 
     const builtinId = CALL_BUILTINS[name] ?? QUALIFIED_BUILTINS[name]
+    if (builtinId === BUILTIN.MATH_SUM) {
+      // the kind of number the checker found the list to hold, whose zero an empty list sums to
+      compileNode(args[0])
+      emit(OP.PUSH_CONST, addConst(TAG_INT64, BigInt(SUM_KINDS.indexOf(node.sumOf ?? 'dyn'))))
+      emit(OP.CALL, builtinId, 2)
+      if (node.asUint) emit(OP.AS_UINT)
+      return
+    }
     if (builtinId !== undefined) {
       for (const a of args) compileNode(a)
       // type() of a uint reads the mark on its argument; a bit function's uint result is marked after it
