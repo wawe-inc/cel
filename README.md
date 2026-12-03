@@ -184,7 +184,7 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 |------|--------|----------|--------|
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
 | **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment the checker's types make uint arithmetic run as uint; without one, only uint literals and `uint()` results are tracked | Distinct | A `BigInt` does not say which it is |
-| **Regex** | RE2's syntax, matched in time linear in the string by this library's own engine, and charged to the cost limit; Unicode classes (`\p{Greek}`) as JavaScript's tables have them | RE2 | No native RE2 in JS, and JavaScript's own `RegExp` backtracks without bound |
+| **Regex** | RE2's syntax, matched in time linear in the string by this library's own engine, and charged to the cost limit; Unicode classes (`\p{Greek}`) as JavaScript's tables have them, by the names RE2 takes, where Go's regexp also takes `\p{Letter}` and names in any case | RE2 | No native RE2 in JS, and JavaScript's own `RegExp` backtracks without bound |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; in an environment `type(int)` is `type`, without one `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
 | **Qualified names** | In an environment, `a.b.c` resolves to the longest variable declared of its prefixes, as cel-spec has it; without one, it is `a`'s field `b`'s field `c`. No container | A container resolves names within it | Containers serve protobuf packages |

@@ -870,10 +870,39 @@ describe('matches: RE2 in linear time', () => {
     ]) assert.equal(m(pattern, text), want, `${pattern} on ${JSON.stringify(text)}`)
   })
 
+  it('holds to RE2 where JavaScript parts from it, as Go\'s regexp answers', () => {
+    for (const [pattern, text, want] of [
+      ['(?i)k', '\u212a', true], ['(?i)S', 'ſ', true], ['(?i)[^k]', '\u212a', false], ['(?i)\\W', 'ſ', false], ['(?i)[[:^lower:]]', 'A', false],
+      ['(?i)\\p{Lu}', 'a', true], ['(?i)\\P{Lu}', 'a', false], ['(?i)ı', 'I', false], ['(?i)İ', 'i', false], ['(?i)ß', 'ẞ', true], ['(?i)σ', 'ς', true],
+      ['(?i)[a-z]', '\u212a', true], ['(?i)ǅ', 'ǆ', true], ['(?i)\\x{1F80}', 'ᾈ', true], ['(?i)θ', 'ϴ', true], ['(?i)\\w', '\u212a', true], ['(?i)[\\W]', '\u212a', false],
+      ['^\\Qa.b\\E*$', 'a.', true], ['^\\Qa.b\\E*$', 'a.bbb', true], ['^\\Qa.b\\E*$', 'a.ba.b', false], ['^x(?i)*y$', 'y', true], ['^x\\Q\\E*y$', 'xxy', true],
+      ['^x{01}$', 'x{01}', true], ['^(?)a$', 'a', true], ['^\\x{000041}$', 'A', true], ['^[[:alpha:]-z]+$', 'a-z', true], ['^[a-b-c]$', '-', true], ['^[]a]$', ']', true],
+      ['\\p{^Greek}', 'α', false], ['\\PL', '1', true], ['\\pN', '٣', true], ['^\\101\\0$', 'A\u0000', true], ['(?m)$', 'a\nb', true], ['(?U)a+?b', 'aab', true],
+    ]) assert.equal(m(pattern, text), want, `${pattern} on ${JSON.stringify(text)}`)
+  })
+
   it('refuses what RE2 refuses, as an error of its own code', () => {
-    for (const pattern of ['(?=a)', '(?<!a)b', '\\1', 'a**', '(?>a)', 'a{1001}', '\\p{Nope}', '(a', '[z-a]']) {
-      assert.throws(() => m(pattern, 'a'), (e) => e instanceof EvaluationError && e.code === 'invalid_pattern', pattern)
+    for (const pattern of [
+      '(?=a)', '(?<!a)b', '\\1', 'a**', '(?>a)', 'a{1001}', '\\p{Nope}', '(a', '[z-a]', '(?i-)', '(?-)', '(?--i)', '{2}', 'a|{2}', '\\xA', '\\x{}',
+      '\\x{110000}', '\\é', '\\C', '\\Z', '(?P<a-b>x)', '(?P=a)', '[[:foo:]]', '[[:foo', '\\p{Grek}', '\\p{Letter}', '\\p{Alphabetic}', 'a*+', 'x{2}{3}',
+      'a{2,1}', '[\\Q]', '(?#c)', '(?:a{100}){100}', '(?:(?:(?:){1000}){1000}){1000}', '('.repeat(1_001) + ')'.repeat(1_001), '('.repeat(50_000),
+    ]) {
+      assert.throws(() => m(pattern, 'a'), (e) => e instanceof EvaluationError && e.code === 'invalid_pattern', pattern.slice(0, 40))
     }
+  })
+
+  it('charges a call its program, and each step the instructions it visits', () => {
+    const wide = new Environment({ limits: { maxCost: 1_000_000 } }).registerVariable('s', 'string').registerVariable('p', 'string')
+    let t = performance.now()
+    assert.throws(() => wide.run('lists.range(40000).all(i, !"".matches("\\\\B{1000}x"))', {}), /cost limit/)
+    assert.throws(() => wide.run('s.matches("(?:\\\\B{1000})*x")', { s: 'a'.repeat(10_000) }), /cost limit/)
+    assert.ok(performance.now() - t < 1000)
+    // a class of any width under (?i), folded by the RegExp of it, not a code point at a time
+    t = performance.now()
+    const wideClass = '(?i)[' + '\\x{0}-\\x{1fff}'.repeat(1_000) + ']'
+    assert.equal(wide.run('s.matches(p)', { s: 'K', p: wideClass }), true)
+    assert.equal(wide.run('s.matches(p)', { s: '\u{20000}', p: wideClass }), false)
+    assert.ok(performance.now() - t < 500)
   })
 
   it('finds a match in time linear in the string, whatever the pattern, charged as it goes', () => {

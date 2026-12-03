@@ -72,6 +72,9 @@ function generator(random) {
         () => `${gen('string', depth + 1, scope)}.contains(${gen('string', depth + 1, scope)})`,
         () => `${gen('decimal', depth + 1, scope)} > ${pick(['1', '0.5', 'decimal("2.25")'])}`,
         () => `${gen('ints', depth + 1, scope)} == ${gen('ints', depth + 1, scope)}`,
+        () => `type(${gen(pick(['int', 'string', 'decimal']), depth + 1, scope)}) == ${pick(['int', 'string', 'decimal'])}`,
+        () => `size(dyn(${gen('string', depth + 1, scope)})) > 2`, () => `prices[${gen('string', depth + 1, scope)}] > 1`,
+        () => `${gen('string', depth + 1, scope)} in prices`,
         () => orderVar ? `${orderVar}.at < timestamp("2025-07-10T00:00:00Z")` : 'true',
         () => `${gen('string', depth + 1, scope)} in ${gen('strings', depth + 1, scope)}`,
       ])()
@@ -80,6 +83,10 @@ function generator(random) {
         () => lineVar ? `${lineVar}.sku` : 'name', () => `${gen('string', depth + 1, scope)} + ${gen('string', depth + 1, scope)}`,
         () => `${gen('string', depth + 1, scope)}.upperAscii()`, () => `${gen('strings', depth + 1, scope)}.join(",")`,
         () => `string(${gen('int', depth + 1, scope)})`, () => `"%d-%s".format([${gen('int', depth + 1, scope)}, ${gen('string', depth + 1, scope)}])`,
+        () => `${gen('string', depth + 1, scope)}.${pick(['lowerAscii()', 'trim()', 'substring(1)', 'charAt(0)', 'reverse()'])}`,
+        () => `${gen('string', depth + 1, scope)}.replace(${pick(['"a"', '""', '"NEW"'])}, ${pick(['"bb"', '""', 'name'])})`,
+        () => `strings.quote(${gen('string', depth + 1, scope)})`, () => `base64.encode(bytes(${gen('string', depth + 1, scope)}))`,
+        () => `string(base64.decode(base64.encode(bytes(${gen('string', depth + 1, scope)}))))`,
       ])()
       case 'decimal': return deep ? pick(['decimal("1.5")', 'prices.k0']) : pick([
         () => 'decimal("2.5")', () => lineVar ? `${lineVar}.price` : 'decimal("0.1")', () => `prices[?"k1"].orValue(decimal("0"))`,
@@ -94,7 +101,8 @@ function generator(random) {
       ])()
       case 'strings': return deep ? '["a"]' : pick([
         () => '["a", "NEW"]', () => orderVar ? `${orderVar}.tags` : '["x"]', () => { const v = fresh(); return `orders.map(${v}, ${v}.id)` },
-        () => `${gen('strings', depth + 1, scope)}.reverse()`,
+        () => `${gen('strings', depth + 1, scope)}.reverse()`, () => `${gen('string', depth + 1, scope)}.split(${pick(['","', '""', '" "'])})`,
+        () => { const v = fresh(); return `orders.map(${v}, ${v}.id + ${gen('string', depth + 1, scope)})` },
       ])()
       default: return pick(['orders', 'prices', '[name]', 'orders.map(o, o.lines)'])
     }

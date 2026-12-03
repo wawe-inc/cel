@@ -173,6 +173,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     return Object.hasOwn(sizes, anyIndex) ? sizes[anyIndex] : undefined
   }
   const unknown = (what) => { unbounded.add(what); return Infinity }
+  // a type value is its name: a built-in's, google.protobuf.Timestamp the longest, or a declared object's
+  const typeName = Math.max(25, ...[...objects.keys()].map(name => name.length))
+  // the type a walked value has: dyn() keeps its argument's
+  const typeOf = (out) => out.typed ?? out.node.ctype
 
   // what a value of `type` at `path` holds however deep: its elements and entries and its strings' characters, or,
   // `text`, the characters writing it takes. `size` is its own size where known without a hint, `each` its
@@ -191,6 +195,9 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
       }
       case 'string':
       case 'bytes': return (hint(path) ?? size ?? stringSize) + (text ? 2 : 0)
+      case 'type': return typeName + (text ? 2 : 0)
+      // a value of the host declared dyn is as large as its size says, and unbounded without one
+      case 'dyn': return path === null ? (size ?? 0) : hint(path) ?? unknown(path)
       case 'optional': return deep(type.of, path, size, each, text, seen) + (text ? 16 : 0)
       case 'object': {
         const fields = objects.get(type.name)
@@ -204,10 +211,31 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
       default: return text ? 40 : 0
     }
   }
-  // what a walked value holds however deep, a literal list by its elements
-  const deepOf = (out, text) => out.items !== undefined
-    ? sum(out.items.map(item => 1 + deepOf(item, text) + (text ? 2 : 0)))
-    : deep(out.node.ctype, out.path, out.size, out.each, text)
+  // what a walked value holds however deep: a literal list by its elements, a list a loop built by the element its
+  // step appends, a list of split strings by the string split
+  function deepOf(out, text) {
+    if (out.items !== undefined) return sum(out.items.map(item => 1 + deepOf(item, text) + (text ? 2 : 0)))
+    if (out.split !== undefined) return (out.split + 1) * (1 + (text ? 6 : 0)) + out.split
+    if (out.elem !== undefined) {
+      const n = hint(out.path) ?? out.size
+      return n === undefined ? unknown(out.path ?? 'a list read whole') : n * (1 + deepOf(out.elem, text) + (text ? 4 : 0))
+    }
+    return deep(typeOf(out), out.path, out.size, out.each, text)
+  }
+
+  // the length a call is charged for a value it takes or gives: a list's, a map's, a string's, an object's fields
+  function top(p) {
+    const type = typeOf(p)
+    const known = p.items?.length ?? hint(p.path) ?? p.size
+    switch (type?.kind) {
+      case 'list': case 'map': return known ?? unknown(p.path ?? `the ${type.kind} at ${p.node.line ?? 1}:${p.node.col ?? 1}`)
+      case 'string': case 'bytes': return known ?? stringSize
+      case 'type': return typeName
+      case 'object': return objects.get(type.name)?.size ?? 0
+      case 'dyn': return deepOf(p, false)
+      default: return known ?? 0
+    }
+  }
 
   // a value of the host read as its declared type: a string by its length, a list whole as deep as it goes
   const adapting = (node, path) => {
@@ -251,9 +279,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const index = walk(node.index, scope)
         const step = node.index.type === 'StringLit' ? (IDENT_LIKE.test(node.index.value) ? `.${node.index.value}` : `[${JSON.stringify(node.index.value)}]`)
           : node.index.type === 'IntLit' || node.index.type === 'UintLit' ? `[${node.index.value}]` : '[]'
-        // an index reads a string it indexes whole, and a string key
-        const read = node.object.ctype?.kind === 'string' ? deepOf(object, false) : 0
-        const key = ['string', 'bytes'].includes(node.index.ctype?.kind) ? deepOf(index, false) : 0
+        // an index by a string key, or into a string, is charged the length of what it indexes and of the key
+        const keyed = node.object.ctype?.kind === 'string' || ['string', 'bytes'].includes(node.index.ctype?.kind)
+        const read = keyed ? top(object) : 0
+        const key = keyed ? deepOf(index, false) : 0
         return { path: object.path === null ? null : `${object.path}${step}`, cost: object.cost + index.cost + read + key, size: undefined }
       }
       case 'List': {
@@ -290,8 +319,11 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const listed = node.iterRange.ctype?.kind === 'list' ? 0 : (node.iterVar2 !== undefined ? 2 : 1) * n
         const loop = (n + 1) * (1 + body) + n * (condition.cost + step.cost + converting + (accumulates ? 1 : 0)) + listed
         // a list map builds holds what its step appends: its elements are at that path
+        // a list map builds holds what its step appends: its elements are at that path, or are as large as that value
         const appended = accumulates ? appendedOf(node.loopStep) : null
-        return { path: null, cost: range.cost + init.cost + loop + result.cost, size: accumulates ? n : undefined, each: appended === null ? undefined : pathOf(appended, inner) ?? undefined }
+        const each = appended === null ? undefined : pathOf(appended, inner) ?? undefined
+        const elem = appended !== null && each === undefined ? walk(appended, inner) : undefined
+        return { path: null, cost: range.cost + init.cost + loop + result.cost, size: accumulates ? n : undefined, each, elem }
       }
       case 'Call':
       case 'RCall': {
@@ -300,23 +332,19 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const name = node.type === 'Call' ? node.name : node.method
         // size() reads a string whole, and a map's or an object's keys, and only the length of a list
         if (name === 'size' && nodes.length === 1) {
-          const kind = nodes[0].ctype?.kind
+          const kind = typeOf(parts[0])?.kind
           const read = kind === 'list' ? 0 : ['string', 'bytes'].includes(kind) ? deepOf(parts[0], false) : (parts[0].items?.length ?? hint(parts[0].path) ?? parts[0].size ?? (kind === 'map' ? unknown(parts[0].path ?? `the map at ${node.line ?? 1}:${node.col ?? 1}`) : stringSize))
           return { path: null, cost: parts[0].cost + read, size: undefined }
         }
         // a call is charged the length of each argument and of its result
-        const top = (p) => {
-          const kind = p.node.ctype?.kind
-          const known = p.items?.length ?? hint(p.path) ?? p.size
-          if (kind === 'list' || kind === 'map') return known ?? unknown(p.path ?? `the ${kind} at ${p.node.line ?? 1}:${p.node.col ?? 1}`)
-          if (kind === 'string' || kind === 'bytes') return known ?? stringSize
-          return known ?? 0
-        }
         const sized = parts.map(top)
-        const [a = 0, b = 0] = sized
+        const [a = 0, b = 0, c = 0] = sized
+        // dyn() gives its argument as it is, which keeps its type and size
+        if (name === 'dyn' && parts.length === 1) return { ...parts[0], typed: typeOf(parts[0]), cost: parts[0].cost + 2 * a }
         let size
+        let split
         let working = 0
-        const element = (p) => p.node.ctype?.kind === 'list' ? deep(p.node.ctype.elem, p.each ?? (p.path === null ? null : `${p.path}[]`), undefined, null, false) : 1
+        const element = (p) => typeOf(p)?.kind === 'list' ? deep(typeOf(p).elem, p.each ?? (p.path === null ? null : `${p.path}[]`), undefined, null, false) : 1
         switch (name) {
           case 'lists.range': size = node.args[0]?.type === 'IntLit' ? Number(node.args[0].value) : undefined; working = 2 * (size ?? 0); break
           // each comparison may read the strings it compares: the keys, for sortBy
@@ -324,20 +352,33 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
           case '@sortByKeys': size = a; working = deepOf(parts[1], false) * Math.ceil(Math.log2(b + 1)); break
           case 'reverse': case 'slice': size = a; break
           case 'distinct': size = a; working = a + a * a * (1 + element(parts[0])); break
-          case 'split': size = a; break
+          case 'split': size = a + 1; split = a; break
+          // a string made of another is as long, at most, as these make it
+          case 'lowerAscii': case 'upperAscii': case 'toLowerCase': case 'toUpperCase': case 'trim': case 'substring': size = a; break
+          case 'charAt': size = 2; break
+          case 'string': size = ['string', 'bytes'].includes(typeOf(parts[0])?.kind) ? a : 48; break
+          case 'bytes': size = 3 * a; break
+          case 'base64.encode': size = 4 * Math.ceil(a / 3); break
+          case 'base64.decode': size = a; break
+          case 'strings.quote': size = 2 + 4 * a; break
           case 'join': size = deepOf(parts[0], false); working = size; break
           case 'flatten': working = deepOf(parts[0], false); size = working; break
           case 'sets.contains': case 'sets.intersects': working = a * b * (1 + element(parts[0])); break
           case 'sets.equivalent': working = 2 * a * b * (1 + element(parts[0])); break
           case 'format': working = sum(parts.map(p => deepOf(p, true))); size = working; break
-          case 'replace': working = sum(sized) * Math.max(1, b); break
-          // each code point of the string is charged the threads its step runs, as many as the program's instructions
-          case 'matches': working = a * (1 + patternSize(nodes[1])); break
+          // the search, and the string it builds, as long as an empty string sought between every code point makes it
+          case 'replace': size = a + (a + 1) * c; working = sum(sized) * Math.max(1, b) + size; break
+          // the call is charged the program, and each code point of the string the threads its step runs and the
+          // instructions it visits, each as many as the program's
+          case 'matches': { const p = patternSize(nodes[1]); working = p + a * (1 + 2 * p); break }
         }
         // a custom function is given its arguments converted for the host, each list and map, however deep
         if (node.overloadId !== undefined) working += sum(parts.map(p => ['list', 'map'].includes(p.node.ctype?.kind) ? deepOf(p, false) : 0))
-        const result = ['list', 'map', 'string', 'bytes'].includes(node.ctype?.kind) ? (size ?? (['string', 'bytes'].includes(node.ctype.kind) ? stringSize : unknown(`the result of ${name} at ${node.line ?? 1}:${node.col ?? 1}`))) : 0
-        return { path: null, cost: sum(parts.map(p => p.cost)) + sum(sized) + result + working, size }
+        const kind = node.ctype?.kind
+        const result = kind === 'type' ? typeName
+          : ['list', 'map', 'string', 'bytes'].includes(kind) ? (size ?? (['string', 'bytes'].includes(kind) ? stringSize : unknown(`the result of ${name} at ${node.line ?? 1}:${node.col ?? 1}`)))
+            : 0
+        return { path: null, cost: sum(parts.map(p => p.cost)) + sum(sized) + result + working, size, split }
       }
       case 'Binary': {
         const left = walk(node.left, scope)

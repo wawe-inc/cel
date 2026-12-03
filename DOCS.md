@@ -454,7 +454,7 @@ env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders
 // { max: Infinity, unbounded: ['orders[].lines'] }
 ```
 
-`sizes` gives the most elements, entries or characters the lists, maps and strings at those paths hold, written as `analyze()` writes paths (`[]` any element). A loop is charged as the VM charges it, from the compiled program: each pass the instructions of its body. An operation that reads or builds a value whole is charged the size of what it reads, and a built-in what it charges as it works. A loop over, or an operation on, a list or map of no given size makes the estimate unbounded, naming it; a string of no given size counts as `stringSize` characters, 32 where unset. Over data within the sizes given, an evaluation spends no more than the estimate: it assumes every loop runs to its end and every string its longest.
+`sizes` gives the most elements, entries or characters the lists, maps and strings at those paths hold, written as `analyze()` writes paths (`[]` any element). A loop is charged as the VM charges it, from the compiled program: each pass the instructions of its body. An operation that reads or builds a value whole is charged the size of what it reads, and a built-in what it charges as it works. A loop over, or an operation on, a list or map of no given size makes the estimate unbounded, naming it; a string of no given size counts as `stringSize` characters, 32 where unset, and a value declared `dyn` as the size given for its path, or unbounded without one. Over data within the sizes given, an evaluation spends no more than the estimate: it assumes every loop runs to its end and every string its longest.
 
 ### Budgets
 
