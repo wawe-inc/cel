@@ -13,8 +13,13 @@ What cel-vm took beyond CEL, so an expression this library accepts runs on cel-g
 - `int`, `uint` and `double` of a bool: `b ? 1 : 0`.
 - `toLowerCase()` and `toUpperCase()`, aliases of `lowerAscii()` and `upperAscii()`, and `math.max` and `math.min`, which `math.greatest` and `math.least` stand for: the check suggests each.
 - A trailing comma in the arguments of a call, `f(a, b,)`; a list or map literal keeps its own, as CEL has it.
+- A `\u` or `\U` escape of half a surrogate pair, `"\uD800"`, which became `U+FFFD`: a `LexError`, as cel-go has it.
 
 Bytecode of version 2 that holds `**`, `^`, `math.max` or `math.min` no longer decodes: compile the source again.
+
+### Changed
+
+- Compiling in an environment takes half the time: `env.program()`, `env.run()` and `env.check()` build the program the VM runs from the compiler's output, where they wrote bytecode only to read it back, and `compile()` writes the bytes when asked for them. `compile(src, { debugInfo: true })` outside an environment is cached apart from `compile(src)`.
 
 ## [2.3.0] - 2026-12-03
 

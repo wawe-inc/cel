@@ -88,6 +88,7 @@ describe('integers that would grow without bound', () => {
     for (const src of ['int(true)', 'uint(false)', 'double(true)']) assert.throws(() => run(src), /not supported on bool/, src)
     assert.throws(() => env.check('"abc"[1]'), CheckError)
     assert.throws(() => run('1 ^ 2'), LexError)
+    for (const src of ['"\\uD800"', '"\\U0000DFFF"']) assert.throws(() => run(src), /invalid unicode code point/, src)
     assert.throws(() => run('size([1],)'), ParseError)
     assert.equal(run('size([1, 2,]) + size({"a": 1,})'), 3n)
     assert.throws(() => env.check('math.max(1, 2)'), /unknown function 'math.max' \(did you mean 'math.greatest'\?\)/)

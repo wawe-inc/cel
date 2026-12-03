@@ -172,3 +172,24 @@ describe('decode checks every operand', () => {
     assert.equal(decode(bytes).localCount, 4)
   })
 })
+
+describe('link', () => {
+  it('makes of the compiler\'s output the program decode() makes of its bytes', async () => {
+    const { tokenize } = await import('../src/lexer.js')
+    const { parse } = await import('../src/parser.js')
+    const { check } = await import('../src/checker.js')
+    const { compile: compileAst } = await import('../src/compiler.js')
+    const { encode, decode, link } = await import('../src/bytecode.js')
+    const { Environment } = await import('../src/index.js')
+    const config = new Environment().registerVariable('xs', 'list<int>').registerVariable('m', 'map<string, uint>').toConfig()
+    for (const src of [
+      'xs.all(x, x > 0) && m.exists(k, v, v > 1u)', '"\\uFEFFa" + "b" != "c" && [null][0] == null', 'b"\\x00\\xff".size() > 0 ? 1.5 : -0.0',
+      'xs.map(x, x * 2).filter(y, y % 3 == 0)', '[?m[?"k"], 1u].size()', 'cel.bind(a, 1, a + 2) == 3 || "x".matches("^a")',
+    ]) {
+      for (const debugInfo of [false, true]) {
+        const compiled = compileAst(check(parse(tokenize(src)), config).ast, { debugInfo, env: config })
+        assert.deepEqual(link(compiled), decode(encode(compiled)), `${src}${debugInfo ? ' with debug info' : ''}`)
+      }
+    }
+  })
+})

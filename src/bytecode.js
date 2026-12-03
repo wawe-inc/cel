@@ -561,21 +561,79 @@ function decodeChecked(bytes) {
   if (instrCount > bodyLen - pos) throw new BytecodeError(`CEL bytecode claims ${instrCount} instructions in ${bodyLen - pos} bytes`);
   const opcodes = new Uint8Array(instrCount);
   const instrOperands = new Int32Array(instrCount);
-  let localCount = 0;
-  const backJumps = [];
   for (let i = 0; i < instrCount; i++) {
     const op = readU8();
     if (!KNOWN_OPS.has(op)) throw new BytecodeError(`Unknown opcode ${op} at instruction ${i}`);
     opcodes[i] = op;
     const width = OPERAND_WIDTH[op];
-    let operand = 0;
     if (width === 2) {
-      operand = SIGNED_OPERAND[op] ? readI16() : readU16();
+      instrOperands[i] = SIGNED_OPERAND[op] ? readI16() : readU16();
     } else if (width === 3) {
       // CALL: bit-pack builtinId (u16) and argc (u8) into one i32
-      operand = (readU16() << 16) | readU8();
+      instrOperands[i] = (readU16() << 16) | readU8();
     }
-    instrOperands[i] = operand;
+  }
+
+  // --- Debug info ---
+  let debugInfo = null;
+  if (hasDebug) {
+    const debugCount = readU32();
+    if (debugCount * 4 > bodyLen - pos) throw new BytecodeError(`CEL bytecode claims ${debugCount} debug entries in ${bodyLen - pos} bytes`);
+    debugInfo = [];
+    for (let i = 0; i < debugCount; i++) {
+      const line = readU16();
+      const col  = readU16();
+      debugInfo.push({ line, col });
+    }
+  }
+
+  return assemble(consts, constUintFlags, hasUintConsts, varTable, opcodes, instrOperands, debugInfo);
+}
+
+/**
+ * The program the VM runs, made of the compiler's output as decode() would make it of its bytes, without writing
+ * them: env.program(), env.run() and env.check() need no bytes, and encoding and decoding took a third of a compile.
+ *
+ * @param {{ consts: Array<{ tag: number, value: * }>, varTable: string[], instrs: Array<{ op: number, operands: number[] }>, debugInfo: Array|null }} compiled
+ */
+export function link(compiled) {
+  const { instrs } = compiled;
+  const consts = new Array(compiled.consts.length);
+  const constUintFlags = new Uint8Array(consts.length);
+  let hasUintConsts = false;
+  for (let i = 0; i < consts.length; i++) {
+    const { tag, value } = compiled.consts[i];
+    if (tag === TAG_UINT64) { constUintFlags[i] = 1; hasUintConsts = true; }
+    // as the bytes carry them: a string as UTF-8, its lone surrogates replaced
+    consts[i] = tag === TAG_STRING ? (value.isWellFormed() ? value : value.toWellFormed())
+      : tag === TAG_BYTES ? new Uint8Array(value)
+        : tag === TAG_NULL ? null
+          : value;
+  }
+  const opcodes = new Uint8Array(instrs.length);
+  const operands = new Int32Array(instrs.length);
+  for (let i = 0; i < instrs.length; i++) {
+    const { op, operands: o } = instrs[i];
+    opcodes[i] = op;
+    const width = OPERAND_WIDTH[op];
+    if (width === 2) operands[i] = o[0];
+    else if (width === 3) operands[i] = (o[0] << 16) | o[1];
+  }
+  const debugInfo = Array.isArray(compiled.debugInfo) && compiled.debugInfo.length > 0 ? compiled.debugInfo : null;
+  return assemble(consts, constUintFlags, hasUintConsts, [...compiled.varTable], opcodes, operands, debugInfo);
+}
+
+// Every operand checked against what it refers to, the stack measured, and the locals counted: a program that
+// assembles cannot read past its pools or jump out of itself
+function assemble(consts, constUintFlags, hasUintConsts, varTable, opcodes, instrOperands, debugInfo) {
+  const constCount = consts.length;
+  const varCount = varTable.length;
+  const instrCount = opcodes.length;
+  let localCount = 0;
+  const backJumps = [];
+  for (let i = 0; i < instrCount; i++) {
+    const op = opcodes[i];
+    const operand = instrOperands[i];
     switch (op) {
       case OP.PUSH_CONST:
         if (operand >= constCount) throw new BytecodeError(`Constant ${operand} out of range at instruction ${i}`);
@@ -627,19 +685,6 @@ function decodeChecked(bytes) {
     if (i >= target + 1 + instrOperands[target]) throw new BytecodeError(`Jump back from outside its loop at instruction ${i}`);
   }
   const maxStack = verifyStack(opcodes, instrOperands);
-
-  // --- Debug info ---
-  let debugInfo = null;
-  if (hasDebug) {
-    const debugCount = readU32();
-    if (debugCount * 4 > bodyLen - pos) throw new BytecodeError(`CEL bytecode claims ${debugCount} debug entries in ${bodyLen - pos} bytes`);
-    debugInfo = [];
-    for (let i = 0; i < debugCount; i++) {
-      const line = readU16();
-      const col  = readU16();
-      debugInfo.push({ line, col });
-    }
-  }
 
   return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo, cost: 0, patterns: null };
 }

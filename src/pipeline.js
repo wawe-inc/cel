@@ -4,7 +4,7 @@ import { tokenize, LexError } from './lexer.js'
 import { parse, ParseError } from './parser.js'
 import { check, CheckError } from './checker.js'
 import { compile, CompileError } from './compiler.js'
-import { encode } from './bytecode.js'
+import { encode, link } from './bytecode.js'
 import { format } from './types.js'
 import { analyze as analyzeChecked, estimate as estimateChecked } from './analyze.js'
 
@@ -15,13 +15,15 @@ import { analyze as analyzeChecked, estimate as estimateChecked } from './analyz
  * @param {string} src
  * @param {object|null} config - an environment's config, or null for the unchecked standalone API
  * @param {boolean} debugInfo
- * @returns {{ bytes: Uint8Array, type: string }}
+ * @returns {{ program: object, bytes: Uint8Array, type: string }} - the program the VM runs, and its bytes, written
+ *   when first asked for
  */
 export function build(src, config, debugInfo) {
   try {
     const checked = check(parseLimited(src, config), config)
-    const program = compile(checked.ast, { debugInfo, env: config })
-    return { bytes: encode(program), type: format(checked.type) }
+    const compiled = compile(checked.ast, { debugInfo, env: config })
+    let bytes = null
+    return { program: link(compiled), type: format(checked.type), get bytes() { return bytes ??= encode(compiled) } }
   } catch (e) {
     if (e instanceof RangeError && /call stack/i.test(e.message)) {
       throw new ParseError('expression is nested too deeply')

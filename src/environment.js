@@ -518,7 +518,11 @@ export class Environment {
    * @returns {Uint8Array}
    */
   compile(src, options = {}) {
-    return this._compiled(src, options).bytes
+    const entry = this._compiled(src, options)
+    const bytes = entry.bytes
+    // evaluate() of these bytes runs the program they were written of, without decoding them
+    decodeCache.set(bytes, entry.program)
+    return bytes
   }
 
   /**
@@ -556,8 +560,7 @@ export class Environment {
    * @returns {(activation?: object, options?: { budget?: Budget }) => *}
    */
   program(src, options) {
-    const bytecode = this.compile(src, options)
-    const decoded = decode(bytecode)
+    const decoded = this._compiled(src, options).program
     const config = this.toConfig()
     const evalFn = this._debug ? evalProgramDebug : evalProgram
     const maxCost = this._maxCost
@@ -574,8 +577,7 @@ export class Environment {
    * @returns {*}
    */
   run(src, activation, options) {
-    const bytecode = this.compile(src)
-    return this.evaluate(bytecode, activation, options)
+    return this._evaluate(this._compiled(src).program, activation, this.toConfig(), options)
   }
 
   /**

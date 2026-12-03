@@ -29,9 +29,11 @@ import { LIBRARY_NAMES } from './library.js'
  */
 export const libraryNames = Object.freeze([...LIBRARY_NAMES].sort())
 
-// Compiled bytecode cache: source string → Uint8Array, the oldest dropped past CACHE_LIMIT
+// Compiled expressions: source string → { program, bytes, type }, the oldest dropped past CACHE_LIMIT, those with
+// source positions apart
 const CACHE_LIMIT = 1024
 const cache = new Map()
+const debugCache = new Map()
 
 // Decoded program cache: Uint8Array reference → decoded program object
 // WeakMap so entries are GC'd when the Uint8Array key is collected
@@ -57,16 +59,24 @@ function cachedDecode(bytecode) {
  * @param {object}  [options.env]             - environment config from env.toConfig()
  * @returns {Uint8Array} encoded bytecode
  */
-export function compile(src, options = {}) {
-  const useCache = options.cache !== false
-  if (useCache && !options.env && cache.has(src)) return cache.get(src)
-
-  const { bytes } = build(src, options.env || null, options.debugInfo || false)
-
-  if (useCache && !options.env) {
-    if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value)
-    cache.set(src, bytes)
+function built(src, options) {
+  const useCache = options.cache !== false && !options.env
+  const debug = options.debugInfo === true
+  const entries = debug ? debugCache : cache
+  if (useCache && entries.has(src)) return entries.get(src)
+  const entry = build(src, options.env || null, debug)
+  if (useCache) {
+    if (entries.size >= CACHE_LIMIT) entries.delete(entries.keys().next().value)
+    entries.set(src, entry)
   }
+  return entry
+}
+
+export function compile(src, options = {}) {
+  const entry = built(src, options)
+  const bytes = entry.bytes
+  // evaluate() of these bytes runs the program they were written of, without decoding them
+  decodeCache.set(bytes, entry.program)
   return bytes
 }
 
@@ -94,8 +104,7 @@ export { fromBase64, toBase64 }
  * @returns {(activation?: object) => *} callable that evaluates the expression
  */
 export function program(src, options = {}) {
-  const bytecode = compile(src, options)
-  const decoded = decode(bytecode)
+  const decoded = built(src, options).program
   const functionTable = options.env ? options.env.functionTable : undefined
   return (activation) => evalProgram(decoded, activation || {}, functionTable)
 }
@@ -108,8 +117,7 @@ export function program(src, options = {}) {
  * @param {object} [options]   - same options as compile()
  * @returns {*} result value
  */
-export function run(src, activation, options) {
-  const bytecode = compile(src, options)
-  const functionTable = options && options.env ? options.env.functionTable : undefined
-  return evaluate(bytecode, activation || {}, functionTable)
+export function run(src, activation, options = {}) {
+  const functionTable = options.env ? options.env.functionTable : undefined
+  return evalProgram(built(src, options).program, activation || {}, functionTable)
 }
