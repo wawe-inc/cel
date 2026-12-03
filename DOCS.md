@@ -619,7 +619,7 @@ Evaluation stops as soon as the cost passes the limit, so nested loops, values t
 **`library`** narrows what expressions may call. It takes these names:
 
 - functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`
-- methods: `contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
+- methods: `contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
 - macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
 
 Operators and custom functions are always available. `libraryNames` exports the list, sorted. With `exclude`, a name a new version adds is allowed silently: compare `libraryNames` with a list you keep in a test, so an upgrade that adds a name fails it.
@@ -692,11 +692,8 @@ From the loosest to the tightest:
 | `== != < <= > >= in` | comparison and membership |
 | `+ -` | addition, subtraction, concatenation |
 | `* / %` | multiplication, division, remainder |
-| `**` | power, to the right: `2 ** 3 ** 2` is `512n` |
-| `! -` | not, negation: `-2 ** 2` is `4n` |
+| `! -` | not, negation |
 | `. .? [] [?] ()` | field, optional field, index, optional index, call |
-
-`**` is cel-vm's, kept from it; cel-spec has none. The checker takes it for two ints or two doubles.
 
 ### Conversions
 
@@ -715,8 +712,6 @@ From the loosest to the tightest:
 | `timestamp(s)` | from RFC 3339 (`"2025-07-01T09:30:00Z"`, any fraction, `Z` or `±HH:MM`) |
 | `duration(s)` | from a Go duration string (`"1h30m"`, `"300s"`, `"1.5ms"`) |
 | `size(x)` | the length of a string (in code points), bytes, list or map |
-
-`int`, `uint` and `double` also take a bool, as cel-vm did.
 
 ### Optionals
 
@@ -740,7 +735,7 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 | `s.contains(t)`, `s.startsWith(t)`, `s.endsWith(t)` | substring tests |
 | `s.matches(re)` | whether the RE2 pattern matches anywhere in `s`, in time linear in `s` |
 | `s.size()` | length in code points |
-| `s.lowerAscii()`, `s.upperAscii()` | ASCII letters lowered or raised; `toLowerCase` and `toUpperCase` are the same |
+| `s.lowerAscii()`, `s.upperAscii()` | ASCII letters lowered or raised |
 | `s.trim()` | without white space at either end, as Go's `TrimSpace` |
 | `s.split(sep)`, `s.split(sep, n)` | the parts between `sep`; with `n`, at most `n` parts |
 | `s.substring(start)`, `s.substring(start, end)` | by code point |
@@ -841,7 +836,6 @@ Durations reach ±315,576,000,000.999999999 seconds, so the difference of any tw
 | | |
 |---|---|
 | `math.greatest(…)`, `math.least(…)` | of several numbers, or of one list |
-| `math.max(a, b)`, `math.min(a, b)` | of two values of one type, or of a list |
 | `math.sum(list)` | the total of a list of numbers, of its type; this library's own, as CEL has no fold |
 | `math.ceil`, `math.floor`, `math.round`, `math.trunc` | of a double or a decimal |
 | `math.abs`, `math.sign` | of any number |
@@ -859,7 +853,7 @@ Durations reach ±315,576,000,000.999999999 seconds, so the difference of any tw
 | decimal `%` any number | the remainder of a truncated division |
 | `-d`, `math.abs`, `math.sign` | a decimal |
 | `math.ceil`, `math.floor`, `math.round` (half away from zero), `math.trunc` | a whole decimal |
-| `math.max`, `math.min`, `math.greatest`, `math.least`, `math.sum` | a decimal |
+| `math.greatest`, `math.least`, `math.sum` | a decimal |
 | `math.sqrt` | a double |
 | `== != < <= > >=`, `in` | by value, against any number: `decimal("0.1") == 0.1` |
 | `sort()`, `sortBy`, `distinct()` | by value |

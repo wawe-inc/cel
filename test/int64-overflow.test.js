@@ -22,11 +22,6 @@ describe('int64 overflow detection', () => {
     it('large * large overflows', () => assertCelError('4611686018427387904 * 4'))
   })
 
-  describe('exponentiation overflow', () => {
-    it('2 ** 63 overflows', () => assertCelError('2 ** 63'))
-    it('2 ** 62 is fine', () => assertCel('2 ** 62', 4611686018427387904n))
-  })
-
   describe('negation overflow', () => {
     // -INT64_MIN = 2^63 which exceeds INT64_MAX
     it('-(INT64_MIN) overflows', () => assertCelError('x * -1', { x: -9223372036854775808n }))

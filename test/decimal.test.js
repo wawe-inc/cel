@@ -159,12 +159,10 @@ describe('decimal: math', () => {
     assertCel('math.ceil(decimal("1e-100"))', '1')
     assertCel(`math.floor(decimal("1${'1'.repeat(40)}.5"))`, '1.1111111111111111111111111111111111111111e+40')
   })
-  it('takes abs, sign, sqrt, max, min, greatest and least', () => {
+  it('takes abs, sign, sqrt, greatest and least', () => {
     assertCel('math.abs(decimal("-1.5"))', '1.5')
     assertCel('math.sign(decimal("-1.5"))', '-1')
     assertCel('math.sqrt(decimal("2.25"))', 1.5)
-    assertCel('math.max(decimal("1.5"), decimal("2"))', '2')
-    assertCel('math.min([decimal("1.5"), decimal("2")])', '1.5')
     assertCel('math.greatest(decimal("1.5"), decimal("2.5"), decimal("0.5"))', '2.5')
     assertCel('math.least([decimal("1.5"), decimal("0.25")])', '0.25')
   })

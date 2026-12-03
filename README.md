@@ -119,15 +119,15 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 ## Supported features
 
 - **Types:** `int` (64-bit via BigInt), `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration` (to the nanosecond), `type`, and object types declared on an environment
-- **Operators:** `+ - * / % **`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
+- **Operators:** `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
 - **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
-- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
+- **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`, `upperAscii`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
 - **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `first`, `last`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
 - **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`counters.all(k, v, v >= 0.0)`)
 - **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
 - **Field names:** an identifier, or any name in backticks: ``headers.`content-type` ``
 - **Timestamps and durations:** arithmetic, comparisons, `getFullYear`, `getMonth`, `getDayOfMonth`, `getDate`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, with time zones
-- **Math:** `math.greatest`, `math.least`, `math.max`, `math.min`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.sqrt`, `math.sum`, `math.bit*`
+- **Math:** `math.greatest`, `math.least`, `math.abs`, `math.sign`, `math.ceil`, `math.floor`, `math.round`, `math.trunc`, `math.isNaN`, `math.isInf`, `math.isFinite`, `math.sqrt`, `math.sum`, `math.bit*`
 
 See [the language reference](DOCS.md#language) for every function.
 
@@ -172,7 +172,7 @@ The test suite also checks the checker: wherever it accepts an expression, the v
 | **Regex** | RE2 syntax on this library's own linear-time engine, charged to the cost limit. Unicode classes come from JavaScript's tables, by the names RE2 accepts (Go 1.25+ also accepts `\p{Letter}` and lower-case names) | RE2 | No native RE2 in JS, and `RegExp` can backtrack without bound |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier: `type(x) == int` holds. In an environment that declares its variables `type(int)` is `type`; otherwise `int` may name a variable, and it is `string` | First-class type values | Types as strings need no new value kind |
 | **Qualified names** | In an environment, `a.b.c` resolves to the longest declared prefix; without one, to `a`'s field `b`'s field `c`. No containers | A container resolves names | Containers serve protobuf packages |
-| **Extensions** | A string indexes by code point (`"abc"[1]`); `int`, `uint` and `double` take a bool; `**` raises to a power; `math.sum` adds up a list | None of these | Kept from cel-vm; CEL has no fold to sum with |
+| **Extensions** | `math.sum` adds up a list | No such function | CEL has no fold to sum with |
 | **Decimals** | A `decimal` type as decimal.js has it at 34 digits. A remainder whose quotient needs more than 34 digits and a value of more than 100 digits are errors; `decimal()` reads digits only, not `0x`, `_`, `Infinity` or `NaN` | No decimal type | Exact amounts, in bounded time. Its overloads apply only where an operand is a decimal |
 | **Declared values** | A declared `decimal`, `timestamp` or `duration` is read from a string, a `Date` or a `BigInt` | Values of the type | How a JS host passes them is up to the binding |
 | **Error codes** | Every error of an expression has a stable `code` | Errors have messages only | So hosts need not parse messages |

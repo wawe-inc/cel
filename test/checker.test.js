@@ -48,7 +48,7 @@ describe('type checker — result types', () => {
     ['type(customer.credit) == double', 'bool'],
     ['has(customer.credit)', 'bool'],
     ['math.abs(customer.credit)', 'double'],
-    ['math.max(1, 2)', 'int'],
+    ['math.greatest(1, 2)', 'int'],
     ['math.greatest(1.0, customer.credit)', 'double'],
     ['math.greatest(1, customer.credit)', 'dyn'],
     ['math.least([1.0, 2.0])', 'double'],

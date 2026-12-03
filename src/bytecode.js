@@ -24,9 +24,9 @@ export class BytecodeError extends Error {
 export const OP = {
   PUSH_CONST: 0, LOAD_VAR: 1, POP: 2, RETURN: 3,
   JUMP: 4, JUMP_IF_FALSE: 5, JUMP_IF_TRUE: 6, JUMP_IF_FALSE_K: 7, JUMP_IF_TRUE_K: 8,
-  ADD: 9, SUB: 10, MUL: 11, DIV: 12, MOD: 13, POW: 14, NEG: 15,
+  ADD: 9, SUB: 10, MUL: 11, DIV: 12, MOD: 13, NEG: 15,
   EQ: 16, NEQ: 17, LT: 18, LE: 19, GT: 20, GE: 21,
-  NOT: 22, XOR: 23,
+  NOT: 22,
   BUILD_LIST: 24, BUILD_MAP: 25, INDEX: 26, IN: 27,
   SELECT: 28, HAS_FIELD: 29, CALL: 30, SIZE: 31,
   ITER_INIT: 32, ITER_NEXT: 33, ITER_POP: 34, LOAD_LOCAL: 35, STORE_LOCAL: 36,
@@ -43,6 +43,8 @@ export const OP = {
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
+// an opcode no longer made (POW, 14) is no opcode at all
+const KNOWN_OPS = new Set(Object.values(OP));
 
 // What each opcode pops and pushes; BUILD_LIST, BUILD_MAP and CALL pop as their operand says, and the
 // jumps' targets are reached at the depth their branch leaves (see verifyStack).
@@ -55,7 +57,7 @@ for (const [ops, pops, pushes] of [
   [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_INIT2,
     OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT,
     OP.ACCUM_DONE, OP.ADAPT], 1, 1],
-  [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
+  [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
     OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
     OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT, OP.APPEND], 2, 1],
@@ -137,7 +139,7 @@ export const BUILTIN = {
   GET_FULL_YEAR: 32, GET_MONTH: 33, GET_DAY: 34,
   GET_HOURS: 35, GET_MINUTES: 36, GET_SECONDS: 37,
   GET_DATE: 38, GET_DAY_OF_WEEK: 39,
-  MATH_MAX: 40, MATH_MIN: 41, MATH_ABS: 42,
+  MATH_ABS: 42,
   GET_DAY_OF_YEAR: 43, GET_MILLISECONDS: 44,
   DYN: 45,
   MATH_GREATEST: 46, MATH_LEAST: 47,
@@ -168,7 +170,7 @@ const BUILTIN_ARITY = new Map([
   [BUILTIN.GET_HOURS, [1, 2]], [BUILTIN.GET_MINUTES, [1, 2]], [BUILTIN.GET_SECONDS, [1, 2]],
   [BUILTIN.GET_DATE, [1, 2]], [BUILTIN.GET_DAY_OF_WEEK, [1, 2]], [BUILTIN.GET_DAY_OF_YEAR, [1, 2]],
   [BUILTIN.GET_MILLISECONDS, [1, 2]],
-  [BUILTIN.MATH_MAX, [1, 2]], [BUILTIN.MATH_MIN, [1, 2]], [BUILTIN.MATH_ABS, [1, 1]], [BUILTIN.DYN, [1, 1]],
+  [BUILTIN.MATH_ABS, [1, 1]], [BUILTIN.DYN, [1, 1]],
   [BUILTIN.MATH_GREATEST, [1, 255]], [BUILTIN.MATH_LEAST, [1, 255]],
   [BUILTIN.STRING_CHAR_AT, [2, 2]], [BUILTIN.STRING_LAST_INDEX_OF, [2, 3]], [BUILTIN.STRINGS_QUOTE, [1, 1]],
   [BUILTIN.MATH_CEIL, [1, 1]], [BUILTIN.MATH_FLOOR, [1, 1]], [BUILTIN.MATH_ROUND, [1, 1]], [BUILTIN.MATH_TRUNC, [1, 1]],
@@ -563,7 +565,7 @@ function decodeChecked(bytes) {
   const backJumps = [];
   for (let i = 0; i < instrCount; i++) {
     const op = readU8();
-    if (op > MAX_OP) throw new BytecodeError(`Unknown opcode ${op} at instruction ${i}`);
+    if (!KNOWN_OPS.has(op)) throw new BytecodeError(`Unknown opcode ${op} at instruction ${i}`);
     opcodes[i] = op;
     const width = OPERAND_WIDTH[op];
     let operand = 0;

@@ -2,7 +2,7 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { Environment, evaluate, run, EvaluationError, BytecodeError, CheckError } from '../src/index.js'
+import { Environment, evaluate, run, EvaluationError, BytecodeError, CheckError, ParseError, LexError } from '../src/index.js'
 import { encode, OP } from '../src/bytecode.js'
 
 const env = new Environment({ limits: { maxCost: 100_000 }, library: { exclude: ['matches'] } })
@@ -40,7 +40,7 @@ describe('work that outgrows what is charged', () => {
     costs(doubled(30, '"%s".format([a30])', '["' + 'x'.repeat(1_000) + '"]'))
     costs(doubled(30, '"%s".format([{"k": a30}])'))
     assert.throws(() => env.run(doubled(30, 'dyn(a30).join(",")')), /join\(\) requires a list of strings/)
-    assert.throws(() => env.run(doubled(30, 'math.max(dyn([a29, a29]))')), /requires numbers/)
+    assert.throws(() => env.run(doubled(30, 'math.greatest(dyn([a29, a29]))')), /requires numbers/)
   })
 
   it('a joined or replaced string is charged before it is built', () => {
@@ -82,13 +82,16 @@ describe('integers that would grow without bound', () => {
     assert.throws(() => run('math.bitShiftLeft(1, -1)'), /shift of 0 or more/)
   })
 
-  it('a power past int64 is refused without being worked out', () => {
-    const start = performance.now()
-    assert.throws(() => run('cel.bind(x, 3, x ** 20000000 > 0)'), /integer overflow/)
-    assert.throws(() => run('2 ** -1'), /negative exponent/)
-    assert.equal(env.check('2 ** 4000000000 > 0'), 'bool')
-    assert.equal(run('(-1) ** 1000001'), -1n)
-    assert.ok(performance.now() - start < 200)
+  it('** is no operator of CEL, nor is a string indexed, nor a bool converted to a number', () => {
+    assert.throws(() => run('2 ** 3'), (e) => e instanceof ParseError && /no \*\* operator/.test(e.message))
+    for (const src of ['"abc"[1]', '"abc"[?1]', 'optional.of("abc")[1]']) assert.throws(() => run(src), /cannot index string/, src)
+    for (const src of ['int(true)', 'uint(false)', 'double(true)']) assert.throws(() => run(src), /not supported on bool/, src)
+    assert.throws(() => env.check('"abc"[1]'), CheckError)
+    assert.throws(() => run('1 ^ 2'), LexError)
+    assert.throws(() => run('size([1],)'), ParseError)
+    assert.equal(run('size([1, 2,]) + size({"a": 1,})'), 3n)
+    assert.throws(() => env.check('math.max(1, 2)'), /unknown function 'math.max' \(did you mean 'math.greatest'\?\)/)
+    assert.throws(() => env.check('"A".toLowerCase()'), /did you mean 'lowerAscii'/)
   })
 })
 
@@ -382,7 +385,7 @@ describe('third review', () => {
   it('uint arithmetic the checker knows of runs as uint wherever its values come from', () => {
     const typed = new Environment().registerVariable('x', 'uint').registerVariable('y', 'uint')
     const a = { x: 1n, y: 2n }
-    for (const src of ['cel.bind(z, 1u, z - 2u)', '[1u][0] - 2u', 'math.max(1u, 2u) - 3u', 'x - y', '(true ? 1u : 2u) - 3u']) {
+    for (const src of ['cel.bind(z, 1u, z - 2u)', '[1u][0] - 2u', 'math.greatest(1u, 2u) - 3u', 'x - y', '(true ? 1u : 2u) - 3u']) {
       assert.throws(() => typed.run(src, a), /unsigned integer overflow/, src)
     }
     assert.equal(typed.run('math.bitNot(0u)', a), 18446744073709551615n)
@@ -493,8 +496,8 @@ describe('fourth review', () => {
   })
 
   it('optional index and select', () => {
-    assert.equal(run('"abc"[?1].value()'), 'b')
-    assert.equal(run('"abc"[?5].hasValue()'), false)
+    assert.equal(run('[1, 2][?1].value()'), 2n)
+    assert.equal(run('[1, 2][?5].hasValue()'), false)
     assert.equal(run('dyn(5).?a.hasValue()'), false)
   })
 
@@ -742,10 +745,9 @@ describe('sixth review: the work of the new functions charged, and their types h
     costs(doubled(15, 'lists.range(16000).map(i, i % 2 == 0 ? a15 : a15 + "b").sort().size() > 0'))
   })
 
-  it('indexing a string in an optional is charged, and gives an optional', () => {
-    costs(doubled(16, 'lists.range(60000).exists(i, a16[?0] == optional.of("b"))'))
-    assert.equal(run('optional.of("abc")[1].value()'), 'b')
-    assert.equal(new Environment().check('optional.of("abc")[1]'), 'optional<string>')
+  it('indexing a list in an optional gives an optional', () => {
+    assert.equal(run('optional.of(["a", "b"])[1].value()'), 'b')
+    assert.equal(new Environment().check('optional.of(["a", "b"])[1]'), 'optional<string>')
   })
 
   it('optional.ofNonZeroValue of an object is charged its keys', () => {

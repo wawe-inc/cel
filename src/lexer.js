@@ -35,8 +35,6 @@ export const TT = {
   OPT_DOT:    'OPT_DOT',
   COMMA:      'COMMA',
   COLON:      'COLON',
-  POWER:      'POWER',
-  CARET:      'CARET',
   // Delimiters
   LPAREN:     'LPAREN',
   RPAREN:     'RPAREN',
@@ -425,7 +423,6 @@ export function tokenize(src, maxTokens = Infinity) {
       case '+': addToken(TT.PLUS,     undefined, tokLine, tokCol); break
       case '-': addToken(TT.MINUS,    undefined, tokLine, tokCol); break
       case '%': addToken(TT.PERCENT,  undefined, tokLine, tokCol); break
-      case '^': addToken(TT.CARET,    undefined, tokLine, tokCol); break
       case ',': addToken(TT.COMMA,    undefined, tokLine, tokCol); break
       case ':': addToken(TT.COLON,    undefined, tokLine, tokCol); break
       case '(': addToken(TT.LPAREN,   undefined, tokLine, tokCol); break
@@ -443,8 +440,7 @@ export function tokenize(src, maxTokens = Infinity) {
         else { addToken(TT.DOT, undefined, tokLine, tokCol) }
         break
       case '*':
-        if (src[pos] === '*') { pos++; col++; addToken(TT.POWER, undefined, tokLine, tokCol) }
-        else { addToken(TT.STAR, undefined, tokLine, tokCol) }
+        addToken(TT.STAR, undefined, tokLine, tokCol)
         break
       case '/':
         addToken(TT.SLASH, undefined, tokLine, tokCol)

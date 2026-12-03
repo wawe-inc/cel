@@ -368,19 +368,6 @@ function celMod(a, b) {
   return celError(`no such overload: ${celTypeName(a)} % ${celTypeName(b)}`)
 }
 
-function celPow(a, b) {
-  if (isError(a)) return a
-  if (isError(b)) return b
-  if (isInt(a) && isInt(b)) {
-    if (b < 0n) return celError('negative exponent')
-    // past 64 the result fits int64 only for a base of -1, 0 or 1: it is not worked out to be refused
-    if (b > 64n && (a > 1n || a < -1n)) return celError('integer overflow')
-    return checkIntOverflow(a ** b)
-  }
-  if (isNum(a) && isNum(b)) return Math.pow(a, b)
-  return celError(`no such overload: ${celTypeName(a)} ** ${celTypeName(b)}`)
-}
-
 // The decimal extension's arithmetic, where an operand is a decimal: with a decimal or an int it is exact, with a
 // double it is the double's
 function decimalArith(op, a, b) {
@@ -1005,7 +992,7 @@ function celIndex(obj, idx) {
   if (isOpt(obj)) {
     if (obj.value === undefined) return obj
     const v = obj.value
-    return isMap(v) || isStruct(v) || isList(v) || isStr(v) ? celOptIndex(v, idx) : celError(`cannot index ${celTypeName(v)}`)
+    return isMap(v) || isStruct(v) || isList(v) ? celOptIndex(v, idx) : celError(`cannot index ${celTypeName(v)}`)
   }
   if (isList(obj)) {
     const i = listIndex(idx)
@@ -1016,12 +1003,6 @@ function celIndex(obj, idx) {
   if (isMap(obj) || isStruct(obj)) {
     const v = isMap(obj) ? mapGet(obj, idx) : structGet(obj, idx)
     return v === MISSING ? celError(`no such key: '${show(idx)}'`) : v
-  }
-  if (isStr(obj)) {
-    const i = listIndex(idx)
-    if (i === null) return celError(`invalid index type: ${celTypeName(idx)}`)
-    if (i < 0 || i >= codePointLen(obj)) return celError(`index out of bounds: ${i}`)
-    return codePointCharAt(obj, i)
   }
   return celError(`cannot index ${celTypeName(obj)}`)
 }
@@ -1048,10 +1029,7 @@ function celOptIndex(obj, key) {
   else if (isList(target)) {
     const i = listIndex(key)
     if (i !== null && i >= 0 && i < target.length) v = target[i]
-  } else if (isStr(target)) {
-    const i = listIndex(key)
-    if (i !== null && i >= 0 && i < codePointLen(target)) v = codePointCharAt(target, i)
-  }
+  } else return celError(`cannot index ${celTypeName(target)}`)
   return v === MISSING ? NONE : new Optional(v)
 }
 
@@ -1450,7 +1428,6 @@ function callBuiltin(id, argc, stack, sp) {
         if (!/^[-+]?\d{1,25}$/.test(v)) return celError(`int() cannot parse: '${v.length > 32 ? v.slice(0, 32) + '…' : v}'`)
         return checkIntOverflow(BigInt(v))
       }
-      if (isBool(v)) return v ? 1n : 0n
       if (isTimestamp(v)) return BigInt(Math.floor(v.ms / 1000))
       if (v instanceof Decimal) {
         const n = D.truncToBigInt(v, 19)
@@ -1475,7 +1452,6 @@ function callBuiltin(id, argc, stack, sp) {
         const n = BigInt(v)
         return n > UINT64_MAX ? celError('uint overflow') : n
       }
-      if (isBool(v)) return v ? 1n : 0n
       if (v instanceof Decimal) {
         if (v.coef < 0n) return celError('uint() cannot convert a negative decimal')
         const n = D.truncToBigInt(v, 20)
@@ -1491,7 +1467,6 @@ function callBuiltin(id, argc, stack, sp) {
         const n = parseDouble(v)
         return n === null ? celError(`double() cannot parse: '${show(v)}'`) : n
       }
-      if (isBool(v)) return v ? 1.0 : 0.0
       if (v instanceof Decimal) return D.toDouble(v)
       return celError(`double() not supported on ${celTypeName(v)}`)
     }
@@ -1701,34 +1676,6 @@ function callBuiltin(id, argc, stack, sp) {
     }
 
     // --- Math extensions ---
-    case BUILTIN.MATH_MAX: {
-      if (argc === 1) {
-        const list = stack[sp]
-        if (!isList(list)) return celError('math.max() requires list or two args')
-        if (list.length === 0) return celError('math.max() called on empty list')
-        if (!list.every(isNumber)) return celError('math.max() requires numbers')
-        return list.reduce((a, b) => (celLt(b, a) === true) ? a : b)
-      }
-      const b = stack[sp]; const a = stack[sp - 1]
-      if (isInt(a) && isInt(b)) return a > b ? a : b
-      if (isNum(a) && isNum(b)) return Math.max(a, b)
-      if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) >= 0 ? a : b
-      return celError('math.max() requires numeric args')
-    }
-    case BUILTIN.MATH_MIN: {
-      if (argc === 1) {
-        const list = stack[sp]
-        if (!isList(list)) return celError('math.min() requires list or two args')
-        if (list.length === 0) return celError('math.min() called on empty list')
-        if (!list.every(isNumber)) return celError('math.min() requires numbers')
-        return list.reduce((a, b) => (celLt(a, b) === true) ? a : b)
-      }
-      const b = stack[sp]; const a = stack[sp - 1]
-      if (isInt(a) && isInt(b)) return a < b ? a : b
-      if (isNum(a) && isNum(b)) return Math.min(a, b)
-      if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) <= 0 ? a : b
-      return celError('math.min() requires numeric args')
-    }
     case BUILTIN.MATH_ABS: {
       const v = stack[sp]
       if (isInt(v)) {
@@ -2437,12 +2384,6 @@ function celNot(v) {
   return isBool(v) ? !v : celError(`! requires bool, got ${celTypeName(v)}`)
 }
 
-function celXor(a, b) {
-  if (isError(a)) return a
-  if (isError(b)) return b
-  return isInt(a) && isInt(b) ? a ^ b : celError(`^ requires int, got ${celTypeName(a)} ^ ${celTypeName(b)}`)
-}
-
 // The optional and logical opcodes' work, kept out of the dispatch loops: JavaScriptCore optimises a smaller
 // loop markedly better, and a call this small is inlined where it is hot
 function optOf(v) {
@@ -2818,11 +2759,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         else uintFlags[sp] = 0
         break
       }
-      case OP.POW: {
-        const b = stack[sp--]; const a = stack[sp]
-        stack[sp] = celPow(a, b)
-        { uintFlags[sp] = 0; break }
-      }
       case OP.NEG: {
         if (uintFlags[sp]) {
           stack[sp] = celError('no such overload: -uint')
@@ -2934,11 +2870,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       // ── Logic ─────────────────────────────────────────────────────────────
       case OP.NOT: {
         stack[sp] = celNot(stack[sp])
-        { uintFlags[sp] = 0; break }
-      }
-      case OP.XOR: {
-        const b = stack[sp--]
-        stack[sp] = celXor(stack[sp], b)
         { uintFlags[sp] = 0; break }
       }
 
@@ -3270,11 +3201,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         stack[sp] = celMod(a, b)
         break
       }
-      case OP.POW: {
-        const b = stack[sp--]; const a = stack[sp]
-        stack[sp] = celPow(a, b)
-        break
-      }
       case OP.NEG: {
         stack[sp] = celNeg(stack[sp])
         break
@@ -3371,11 +3297,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       // ── Logic ─────────────────────────────────────────────────────────────
       case OP.NOT: {
         stack[sp] = celNot(stack[sp])
-        break
-      }
-      case OP.XOR: {
-        const b = stack[sp--]
-        stack[sp] = celXor(stack[sp], b)
         break
       }
 

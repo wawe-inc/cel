@@ -50,9 +50,6 @@ const OPERATORS = [
   ...each(NUMERIC, t => `_/_(${t}, ${t}): ${t}`),
   '_%_(int, int): int',
   '_%_(uint, uint): uint',
-  '_**_(int, int): int',
-  '_**_(double, double): double',
-  '_^_(int, int): int',
   '-_(int): int',
   '-_(double): double',
   '-_(duration): duration',
@@ -80,17 +77,16 @@ const OPERATORS = [
   '_[_](list<A>, uint): A',
   '_[_](map<A, B>, A): B',
   ...crossNumeric((a, b) => `_[_](map<${a}, B>, ${b}): B`),
-  '_[_](string, int): string',
 ]
 
 const FUNCTIONS = [
   'size(string): int', 'size(bytes): int', 'size(list<A>): int', 'size(map<A, B>): int',
   'string.size(): int', 'bytes.size(): int', 'list<A>.size(): int', 'map<A, B>.size(): int',
 
-  'int(int): int', 'int(uint): int', 'int(double): int', 'int(string): int', 'int(bool): int', 'int(timestamp): int',
+  'int(int): int', 'int(uint): int', 'int(double): int', 'int(string): int', 'int(timestamp): int',
   'int(decimal): int',
-  'uint(uint): uint', 'uint(int): uint', 'uint(double): uint', 'uint(string): uint', 'uint(bool): uint', 'uint(decimal): uint',
-  'double(double): double', 'double(int): double', 'double(uint): double', 'double(string): double', 'double(bool): double',
+  'uint(uint): uint', 'uint(int): uint', 'uint(double): uint', 'uint(string): uint', 'uint(decimal): uint',
+  'double(double): double', 'double(int): double', 'double(uint): double', 'double(string): double',
   'double(decimal): double',
   ...each(['string', 'int', 'uint', 'double', 'bool', 'bytes', 'timestamp', 'duration', 'null_type', 'decimal'], t => `string(${t}): string`),
   'bool(bool): bool', 'bool(string): bool',
@@ -122,7 +118,6 @@ const FUNCTIONS = [
   'sets.intersects(list<A>, list<A>): bool',
   'string.split(string): list<string>', 'string.split(string, int): list<string>',
   'string.lowerAscii(): string', 'string.upperAscii(): string',
-  'string.toLowerCase(): string', 'string.toUpperCase(): string',
   'string.trim(): string',
   'string.replace(string, string): string', 'string.replace(string, string, int): string',
   'string.charAt(int): string',
@@ -151,10 +146,6 @@ const FUNCTIONS = [
   'math.bitNot(int): int', 'math.bitNot(uint): uint',
   'math.bitShiftLeft(int, int): int', 'math.bitShiftLeft(uint, int): uint',
   'math.bitShiftRight(int, int): int', 'math.bitShiftRight(uint, int): uint',
-  ...['math.max', 'math.min'].flatMap(f => [
-    ...each([...NUMERIC, 'decimal'], t => `${f}(${t}, ${t}): ${t}`),
-    ...each([...NUMERIC, 'decimal'], t => `${f}(list<${t}>): ${t}`),
-  ]),
 
   'optional.of(A): optional<A>',
   'optional.ofNonZeroValue(A): optional<A>',

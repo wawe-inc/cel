@@ -416,8 +416,6 @@ describe('operators', () => {
     ['?.', TT.OPT_DOT],
     [',', TT.COMMA],
     [':', TT.COLON],
-    ['**', TT.POWER],
-    ['^', TT.CARET],
   ]
 
   for (const [lexeme, type] of OPS) {
@@ -488,8 +486,8 @@ describe('multi-token expressions', () => {
     ])
   })
 
-  it('2 ** 10', () => {
-    assert.deepEqual(types('2 ** 10'), [TT.INT, TT.POWER, TT.INT])
+  it('2 ** 10, of no operator of CEL', () => {
+    assert.deepEqual(types('2 ** 10'), [TT.INT, TT.STAR, TT.STAR, TT.INT])
   })
 
   it('map literal {key: val}', () => {

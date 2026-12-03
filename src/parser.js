@@ -168,36 +168,17 @@ export function parse(tokens, limits) {
     return node
   }
 
-  // ── Multiplicative: * / % and bitwise XOR ^ ─────────────────────────────
-  // CEL does not formally place ^ in the precedence table; treat it at the
-  // same level as * / % (higher than additive, lower than power/unary).
+  // ── Multiplicative: * / % ────────────────────────────────────────────────
 
   function parseMultiplicative() {
-    let node = parsePower()
-    while (check(TT.STAR) || check(TT.SLASH) || check(TT.PERCENT) || check(TT.CARET)) {
+    let node = parseUnary()
+    while (check(TT.STAR) || check(TT.SLASH) || check(TT.PERCENT)) {
       const tok = advance()
-      let op
-      switch (tok.type) {
-        case TT.STAR:    op = '*'; break
-        case TT.SLASH:   op = '/'; break
-        case TT.PERCENT: op = '%'; break
-        case TT.CARET:   op = '^'; break
-      }
-      const right = parsePower()
+      // what cel-vm read as a power, CEL has not
+      if (tok.type === TT.STAR && check(TT.STAR)) err('CEL has no ** operator', tokens[pos])
+      const op = tok.type === TT.STAR ? '*' : tok.type === TT.SLASH ? '/' : '%'
+      const right = parseUnary()
       node = countNode({ type: 'Binary', op, left: node, right, line: tok.line, col: tok.col })
-    }
-    return node
-  }
-
-  // ── Power: ** (right-associative) ────────────────────────────────────────
-
-  function parsePower() {
-    const node = parseUnary()
-    if (check(TT.POWER)) {
-      const opTok = advance()
-      // Right-associative: right side is another parsePower call
-      const right = parsePower()
-      return countNode({ type: 'Binary', op: '**', left: node, right, line: opTok.line, col: opTok.col })
     }
     return node
   }
@@ -298,7 +279,6 @@ export function parse(tokens, limits) {
     if (!check(TT.RPAREN)) {
       args.push(parseExpression())
       while (match(TT.COMMA)) {
-        if (check(TT.RPAREN)) break  // allow trailing comma
         args.push(parseExpression())
       }
     }
@@ -441,7 +421,6 @@ export function parse(tokens, limits) {
         return countNode({ type: 'Map', entries, line: mapTok.line, col: mapTok.col })
       }
 
-      // Bitwise XOR as a binary operator — cannot start a primary
       default: {
         err(
           `unexpected token '${tok.type}'${tok.value !== undefined ? ` (${String(tok.value)})` : ''}`,

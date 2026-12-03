@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Removed
+
+What cel-vm took beyond CEL, so an expression this library accepts runs on cel-go as well: each was refused by cel-go, and an expression written with one now fails the check (or, unchecked, to parse or to evaluate) with what CEL has in its place.
+
+- `**`, the power operator, and `^`, an integer XOR: `2 ** 3` is a `ParseError` ("CEL has no ** operator"). `math.bitXor(a, b)` is CEL's XOR.
+- Indexing a string, `"abc"[1]` and `[?1]`: `s.charAt(1)` gives the code point.
+- `int`, `uint` and `double` of a bool: `b ? 1 : 0`.
+- `toLowerCase()` and `toUpperCase()`, aliases of `lowerAscii()` and `upperAscii()`, and `math.max` and `math.min`, which `math.greatest` and `math.least` stand for: the check suggests each.
+- A trailing comma in the arguments of a call, `f(a, b,)`; a list or map literal keeps its own, as CEL has it.
+
+Bytecode of version 2 that holds `**`, `^`, `math.max` or `math.min` no longer decodes: compile the source again.
+
 ## [2.3.0] - 2026-12-03
 
 ### Added

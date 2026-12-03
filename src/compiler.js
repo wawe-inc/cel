@@ -42,9 +42,7 @@ const METHOD_BUILTINS = {
   indexOf:    BUILTIN.STRING_INDEX_OF,
   split:      BUILTIN.STRING_SPLIT,
   lowerAscii: BUILTIN.STRING_LOWER_ASCII,
-  toLowerCase: BUILTIN.STRING_LOWER_ASCII,
   upperAscii: BUILTIN.STRING_UPPER_ASCII,
-  toUpperCase: BUILTIN.STRING_UPPER_ASCII,
   trim:       BUILTIN.STRING_TRIM,
   replace:    BUILTIN.STRING_REPLACE,
   join:       BUILTIN.STRING_JOIN,
@@ -113,8 +111,6 @@ const QUALIFIED_BUILTINS = {
   'sets.intersects': BUILTIN.SETS_INTERSECTS,
   // sortBy's expansion; no expression can name it
   '@sortByKeys': BUILTIN.SORT_BY_KEYS,
-  'math.max': BUILTIN.MATH_MAX,
-  'math.min': BUILTIN.MATH_MIN,
   'math.abs': BUILTIN.MATH_ABS,
   'math.greatest': BUILTIN.MATH_GREATEST,
   'math.least': BUILTIN.MATH_LEAST,
@@ -698,14 +694,12 @@ export function compile(ast, options = {}) {
       case '*':  emit(OP.MUL); break
       case '/':  emit(OP.DIV); break
       case '%':  emit(OP.MOD); break
-      case '**': emit(OP.POW); break
       case '==': emit(OP.EQ);  break
       case '!=': emit(OP.NEQ); break
       case '<':  emit(OP.LT);  break
       case '<=': emit(OP.LE);  break
       case '>':  emit(OP.GT);  break
       case '>=': emit(OP.GE);  break
-      case '^':  emit(OP.XOR); break
       case 'in': emit(OP.IN);  break
       default:
         throw new CompileError(`Unknown binary op: '${op}'`)
@@ -760,17 +754,12 @@ export function compile(ast, options = {}) {
           if (r === 0n) return null
           return { tag: TAG_INT64, value: l % r }  // mod can't overflow if inputs are in range
         }
-        case '**':
-          // a negative exponent, or one past 64 over a base beyond -1..1, is the runtime's to refuse
-          if (r < 0n || (r > 64n && (l > 1n || l < -1n))) return null
-          return foldInt(l ** r)
         case '==': return { tag: TAG_BOOL, value: l === r }
         case '!=': return { tag: TAG_BOOL, value: l !== r }
         case '<':  return { tag: TAG_BOOL, value: l < r }
         case '<=': return { tag: TAG_BOOL, value: l <= r }
         case '>':  return { tag: TAG_BOOL, value: l > r }
         case '>=': return { tag: TAG_BOOL, value: l >= r }
-        case '^':  return { tag: TAG_INT64, value: l ^ r }
         default:   return null
       }
     }
@@ -783,7 +772,6 @@ export function compile(ast, options = {}) {
         case '-':  return { tag: TAG_DOUBLE, value: l - r }
         case '*':  return { tag: TAG_DOUBLE, value: l * r }
         case '/':  return { tag: TAG_DOUBLE, value: l / r }
-        case '**': return { tag: TAG_DOUBLE, value: Math.pow(l, r) }
         case '==': return { tag: TAG_BOOL, value: l === r }
         case '!=': return { tag: TAG_BOOL, value: l !== r }
         case '<':  return { tag: TAG_BOOL, value: l < r }

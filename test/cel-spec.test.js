@@ -1610,11 +1610,10 @@ describe('string_ext', () => {
     it('multiple', () => assertCel("'Ta\u00a9oC\u03b1t'.reverse() == 't\u03b1Co\u00a9aT'", true))
   })
 
-  // cel-vm's own: string indexing and offsets in code points
+  // cel-vm's own: code points read and offsets counted in code points
   describe('unicode_codepoint_semantics', () => {
-    // String INDEX with SMP characters
-    it('index_emoji', () => assertCel('"a\\U0001F600b"[1]', '\u{1F600}'))
-    it('index_after_emoji', () => assertCel('"a\\U0001F600b"[2]', 'b'))
+    it('charAt_emoji', () => assertCel('"a\\U0001F600b".charAt(1)', '\u{1F600}'))
+    it('charAt_after_emoji', () => assertCel('"a\\U0001F600b".charAt(2)', 'b'))
 
     // indexOf with SMP characters
     it('indexOf_after_smp', () => assertCel('"a\\U0001F600b".indexOf("b")', 2n))

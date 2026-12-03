@@ -65,7 +65,7 @@ The lexer converts the source string to a flat array of tokens in a single pass.
 - All CEL literal forms: integers (decimal and `0x` hex), unsigned integers (`42u`), floats, booleans, null
 - String variants: single-quoted, double-quoted, triple-quoted (multiline), raw (`r"..."`), and byte literals (`b"..."`)
 - Full escape sequence decoding: `\n \r \t \\ \" \' \? \` \xHH \XHH \uHHHH \UHHHHHHHH` and octal `\NNN`; raw literals (`r'…'`, `rb'…'`, `br'…'`) keep their backslashes
-- All CEL operators including multi-character ones (`==`, `!=`, `<=`, `>=`, `&&`, `||`, `**`, `.?`)
+- All CEL operators including multi-character ones (`==`, `!=`, `<=`, `>=`, `&&`, `||`, `.?`)
 - Field names in backticks (`` `content-type` ``), a `QUOTED_IDENT` the parser takes only after `.` or `.?`
 - A `.` after digits begins a fraction only before a digit, so `1.size()` and `2.?b` select from an int
 - Line/column tracking for error messages
@@ -87,8 +87,7 @@ A recursive-descent parser that converts the token stream to an AST made of plai
 | Logical AND | `&&` |
 | Relational | `< <= > >= == != in`, one left-associative level as in cel-spec |
 | Additive | `+ -` |
-| Multiplicative | `* / % ^` |
-| Power | `**` (right-associative) |
+| Multiplicative | `* / %` |
 | Unary | `- !` |
 | Member / Index | `.` `?.` `[]` |
 | Primary | literals, identifiers, `(expr)`, `[list]`, `{map}` |
@@ -217,15 +216,15 @@ A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` push
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is 66 opcodes:
+**Opcode set** is 64 opcodes; the numbers of `POW` (14) and `XOR` (23), which cel-vm's `**` and `^` compiled to, are left unused, and decoding refuses them:
 
 | Category | Opcodes |
 |----------|---------|
 | Stack | `PUSH_CONST`, `LOAD_VAR`, `LOAD_VAR_OR_TYPE`, `POP`, `RETURN` |
 | Jumps | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_TRUE`, `JUMP_IF_FALSE_K`, `JUMP_IF_TRUE_K` |
-| Arithmetic | `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `POW`, `NEG` |
+| Arithmetic | `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `NEG` |
 | Comparison | `EQ`, `NEQ`, `LT`, `LE`, `GT`, `GE` |
-| Logic | `NOT`, `XOR`, `LOGICAL_AND`, `LOGICAL_OR` |
+| Logic | `NOT`, `LOGICAL_AND`, `LOGICAL_OR` |
 | Collections | `BUILD_LIST`, `BUILD_MAP`, `INDEX`, `IN` |
 | Field access | `SELECT`, `HAS_FIELD`, `OPT_SELECT` |
 | Functions | `CALL`, `SIZE` |

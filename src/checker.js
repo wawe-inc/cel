@@ -55,6 +55,10 @@ const INT64_MIN = -(2n ** 63n)
 const INT64_MAX = 2n ** 63n - 1n
 const UINT64_MAX = 2n ** 64n - 1n
 
+// what cel-vm, and this library before 3.0, took beyond CEL, and what CEL has in its place
+const RETIRED = new Map([['math.max', 'math.greatest'], ['math.min', 'math.least'], ['toLowerCase', 'lowerAscii'], ['toUpperCase', 'upperAscii']])
+const hint = (name, known) => RETIRED.has(name) ? ` (did you mean '${RETIRED.get(name)}'?)` : didYouMean(name, known)
+
 const UINT_ARITHMETIC = new Set(['+', '-', '*', '/', '%'])
 
 // functions whose uint result evaluation would give as an int, out of range where it is a bit pattern
@@ -64,7 +68,7 @@ const UINT_RESULTS = new Set([
 ])
 
 const BINARY_OPS = {
-  '+': '_+_', '-': '_-_', '*': '_*_', '/': '_/_', '%': '_%_', '**': '_**_', '^': '_^_',
+  '+': '_+_', '-': '_-_', '*': '_*_', '/': '_/_', '%': '_%_',
   '==': '_==_', '!=': '_!=_', '<': '_<_', '<=': '_<=_', '>': '_>_', '>=': '_>=_',
   'in': '@in', '&&': '_&&_', '||': '_||_',
 }
@@ -726,7 +730,7 @@ export function check(ast, config = null, issues, annotate = false) {
     if (!custom && (LIBRARY.functions.has(name) || variadic)) requireAvailable(node, name)
     // an unknown name is the mistake, before what its arguments name
     if (typed && !custom && !builtin && !variadic) {
-      mistyped(node, `unknown function '${name}'${didYouMean(name, [...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC, 'has'].filter(available))}`, { subject: name })
+      mistyped(node, `unknown function '${name}'${hint(name, [...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC, 'has'].filter(available))}`, { subject: name })
     }
     const args = rawArgs.map(a => walk(a, scope))
     const out = { ...node, type: 'Call', name, args: args.map(a => a.node) }
@@ -802,6 +806,11 @@ export function check(ast, config = null, issues, annotate = false) {
       if (customFunctions.has(name) || LIBRARY.functions.has(name) || VARIADIC_NUMERIC.has(name)) {
         return walkFunction(node, name, args, scope)
       }
+      // a function of a namespace that has none of that name (math.max) is an unknown function, not a method
+      const namespace = `${qualified}.`
+      if ([...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC].some(f => f.startsWith(namespace))) {
+        return walkFunction(node, name, args, scope)
+      }
     }
 
     const custom = customMethods.get(method)
@@ -811,7 +820,7 @@ export function check(ast, config = null, issues, annotate = false) {
     if (typed && !custom && !builtin) {
       const macros = [...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy'].filter(available)
       const known = [...customMethods.keys(), ...LIBRARY.methods.keys(), ...macros].filter(available)
-      mistyped(node, `unknown method '${method}'${didYouMean(method, known)}`, { subject: method })
+      mistyped(node, `unknown method '${method}'${hint(method, known)}`, { subject: method })
       // a misspelt macro's arguments name its loop variables, which would each be reported undeclared
       if (nearest(method, macros) !== null) return { node: { ...node, receiver: walk(receiver, scope).node }, type: DYN }
     }
