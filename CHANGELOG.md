@@ -9,6 +9,10 @@ All notable changes to this project will be documented in this file.
 - `int(duration)`, the duration in nanoseconds, from cel-go's standard library: `double(int(held)) / double(int(session))` is a share of a session. A duration past what an int holds (about 292 years) is an overflow.
 - `math.sum()` of a list of durations, a duration: an average holding time is `duration(string(int(math.sum(holds)) / size(holds)) + "ns")`.
 
+### Changed
+
+- `estimateCost` counts a value of an enum, where no size is given for it, as its longest value rather than `stringSize` characters.
+
 ## [2.5.0] - 2026-12-03
 
 ### Removed

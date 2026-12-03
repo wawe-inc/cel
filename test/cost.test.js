@@ -229,6 +229,19 @@ describe('estimateCost', () => {
     assert.deepEqual(loose.estimateCost('size(x)'), { max: Infinity, unbounded: ['x'] })
   })
 
+  it('counts a value of an enum as its longest value', () => {
+    const shop = new Environment().registerEnum('Status', ['NEW', 'PARTIALLY_FILLED'])
+      .registerType('Order', { id: 'string', status: 'Status' }).registerVariable('orders', 'list<Order>')
+    const orders = Array.from({ length: 100 }, () => ({ id: 'x', status: 'PARTIALLY_FILLED' }))
+    for (const src of ['orders.exists(o, o.status == "NEW")', 'orders.map(o, o.status).join(",").size() > 0']) {
+      const budget = new Budget()
+      shop.run(src, { orders }, { budget })
+      assert.ok(shop.estimateCost(src, { sizes: { orders: 100 } }).max >= budget.spent, src)
+    }
+    const sizes = { orders: 100 }
+    assert.ok(shop.estimateCost('orders.exists(o, o.status == "NEW")', { sizes }).max < shop.estimateCost('orders.exists(o, o.id == "NEW")', { sizes }).max)
+  })
+
   it('takes sizes of 0 or more, and throws what check() throws', () => {
     assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
     assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)

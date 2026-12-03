@@ -157,7 +157,8 @@ function children(node) {
  * instructions of its body, which `loopBodies` gives, and its accumulation; an operation that reads or builds a value
  * whole is charged what the value holds however deep, and a built-in what it charges as it works. A list or map of
  * no known size, which a loop runs over or an operation reads whole, makes the cost unbounded, its path listed; a
- * string of no known size, a custom function's among them, counts as `stringSize` characters.
+ * string of no known size, a custom function's among them, counts as `stringSize` characters, and a value of an enum
+ * as its longest value.
  *
  * @param {object} ast - a checked AST whose nodes carry their types
  * @param {Map<string, unknown>} constants
@@ -198,6 +199,8 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
   // what a value of `type` at `path` holds however deep: its elements and entries and its strings' characters, or,
   // `text`, the characters writing it takes. `size` is its own size where known without a hint, `each` its
   // elements' path where it was built of them, `seen` the object types it lies within.
+  // A string of no given size counts as stringSize characters, an enum's as its longest value
+  const textSize = (type) => type?.enum === undefined ? stringSize : Math.max(0, ...[...type.enum.values].map(v => v.length))
   function deep(type, path, size, each, text, seen = new Set()) {
     switch (type?.kind) {
       case 'list':
@@ -211,7 +214,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         return n * (1 + element + (text ? 4 : 0))
       }
       case 'string':
-      case 'bytes': return (hint(path) ?? size ?? stringSize) + (text ? 2 : 0)
+      case 'bytes': return (hint(path) ?? size ?? textSize(type)) + (text ? 2 : 0)
       case 'type': return typeName + (text ? 2 : 0)
       // a value of the host declared dyn is as large as its size says, and unbounded without one
       case 'dyn': return path === null ? (size ?? 0) : hint(path) ?? unknown(path)
@@ -246,7 +249,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     const known = p.items?.length ?? hint(p.path) ?? p.size
     switch (type?.kind) {
       case 'list': case 'map': return known ?? unknown(p.path ?? `the ${type.kind} at ${p.node.line ?? 1}:${p.node.col ?? 1}`)
-      case 'string': case 'bytes': return known ?? stringSize
+      case 'string': case 'bytes': return known ?? textSize(type)
       case 'type': return typeName
       case 'object': return objects.get(type.name)?.size ?? 0
       case 'dyn': return deepOf(p, false)
