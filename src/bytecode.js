@@ -639,7 +639,7 @@ function decodeChecked(bytes) {
     }
   }
 
-  return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo, cost: 0 };
+  return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo, cost: 0, patterns: null };
 }
 
 // ---------------------------------------------------------------------------

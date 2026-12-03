@@ -562,38 +562,17 @@ function compileProgram(tree) {
   return prog
 }
 
-// Patterns repeat, as an expression's literal does, so programs are kept: no more than 256, holding no more than
-// CACHE_WEIGHT instructions and pattern code units between them, the oldest dropped first
-const CACHE_WEIGHT = 200_000
-const compiled = new Map()
-let cachedWeight = 0
-
-/** A pattern's program, compiled once. Throws RegexError. */
+/** A pattern's program. Throws RegexError. */
 export function compilePattern(pattern) {
-  let prog = compiled.get(pattern)
-  if (prog === undefined) {
-    prog = compileProgram(parse(pattern))
-    const weight = prog.length + pattern.length
-    while (compiled.size > 0 && (compiled.size >= 256 || cachedWeight + weight > CACHE_WEIGHT)) {
-      const [oldest, old] = compiled.entries().next().value
-      compiled.delete(oldest)
-      cachedWeight -= old.length + oldest.length
-    }
-    if (weight <= CACHE_WEIGHT) {
-      compiled.set(pattern, prog)
-      cachedWeight += weight
-    }
-  }
-  return prog
+  return compileProgram(parse(pattern))
 }
 
 /**
- * Whether `pattern` matches anywhere in `s`, as RE2's partial match: every thread run at once over the code points.
- * The call is charged its program, which compiling and the first step are bounded by, and each step the threads it
- * runs and the instructions it visits finding the next.
+ * Whether the pattern of `prog` matches anywhere in `s`, as RE2's partial match: every thread run at once over the
+ * code points. The call is charged its program, which compiling and the first step are bounded by, and each step the
+ * threads it runs and the instructions it visits finding the next.
  */
-export function regexMatch(pattern, s, charge) {
-  const prog = compilePattern(pattern)
+export function regexMatch(prog, s, charge) {
   charge(prog.length)
   const cps = Array.from(s, c => c.codePointAt(0))
   const seen = new Int32Array(prog.length)

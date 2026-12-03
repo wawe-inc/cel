@@ -7,7 +7,7 @@
 // Comprehension variables live in a locals array sized by the program: LOAD_LOCAL and
 // STORE_LOCAL read and write a slot, so nested loops keep their variables apart.
 
-import { regexMatch, RegexError } from './regex.js'
+import { compilePattern, regexMatch, RegexError } from './regex.js'
 import { locate, codeOf, EVALUATION_CODES } from './errors.js'
 import { OP, BUILTIN } from './bytecode.js'
 import * as D from './decimal.js'
@@ -1125,6 +1125,35 @@ function buildList(list) {
 // Builtin function dispatch
 // ---------------------------------------------------------------------------
 
+// The program evaluating, whose patterns matches() keeps
+let evaluating = null
+
+// A pattern's program: one the expression writes is compiled once for the program it is in, as cel-go compiles a
+// constant pattern as it plans the program, and kept as long as the program is; one it computes, on each call
+function patternOf(program, pattern) {
+  let literals = program.patterns
+  if (literals === null) {
+    literals = program.patterns = new Map()
+    for (const c of program.consts) if (typeof c === 'string') literals.set(c, null)
+  }
+  if (!literals.has(pattern)) return compilePattern(pattern)
+  let prog = literals.get(pattern)
+  if (prog === null) literals.set(pattern, prog = compilePattern(pattern))
+  return prog
+}
+
+// RE2, as cel-spec has it, in time linear in the string, each step charged what it runs: a helper of its own, as
+// its case grown within callBuiltin slowed every other builtin by a fifth
+function stringMatches(recv, pat) {
+  if (!isStr(recv) || !isStr(pat)) return celError('matches() requires strings')
+  try {
+    return regexMatch(patternOf(evaluating, pat), recv, charge)
+  } catch (e) {
+    if (e instanceof RegexError) return celError(e.message)
+    throw e
+  }
+}
+
 function callBuiltin(id, argc, stack, sp) {
   // Propagate error values from any argument
   for (let i = 0; i < argc; i++) {
@@ -1152,17 +1181,7 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(recv) || !isStr(sub)) return celError('endsWith() requires strings')
       return recv.endsWith(sub)
     }
-    // RE2, as cel-spec has it, in time linear in the string, each step charged the threads it runs
-    case BUILTIN.STRING_MATCHES: {
-      const pat = stack[sp]; const recv = stack[sp - 1]
-      if (!isStr(recv) || !isStr(pat)) return celError('matches() requires strings')
-      try {
-        return regexMatch(pat, recv, charge)
-      } catch (e) {
-        if (e instanceof RegexError) return celError(e.message)
-        throw e
-      }
-    }
+    case BUILTIN.STRING_MATCHES: return stringMatches(stack[sp - 1], stack[sp])
     case BUILTIN.STRING_SUBSTRING: {
       if (argc === 2) {
         const start = stack[sp]; const recv = stack[sp - 1]
@@ -2517,12 +2536,15 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   let outerBudget = Infinity
   let outerSpent = 0
   let outerBudgetMax = Infinity
+  let outerProgram = null
   if (!fromPool) {
     outerBudget = budget
     outerSpent = spent
     outerBudgetMax = budgetMax
+    outerProgram = evaluating
     budget = Infinity
   }
+  evaluating = program
   const useFastPath = !program.hasUintConsts
   const len = program.opcodes.length
   // no cap: past one, uintFlags (a fixed Uint8Array) would drop the flags of the slots above it
@@ -2617,6 +2639,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
     if (!fromPool) {
       spent = outerSpent
       budgetMax = outerBudgetMax
+      evaluating = outerProgram
     }
     errPc = outerPc
     if (adaptedLists !== null) adaptedLists = null
