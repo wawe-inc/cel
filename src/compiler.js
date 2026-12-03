@@ -103,7 +103,7 @@ const CALL_BUILTINS = {
 const ADAPT_KINDS = { decimal: 0, timestamp: 1, duration: 2 }
 
 // math.sum's operand: the kind of number it sums, as the VM reads it
-const SUM_KINDS = ['int', 'uint', 'double', 'decimal', 'dyn']
+const SUM_KINDS = ['int', 'uint', 'double', 'decimal', 'dyn', 'duration']
 
 // Qualified functions, as the checker names them
 const QUALIFIED_BUILTINS = {

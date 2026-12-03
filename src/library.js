@@ -83,7 +83,7 @@ const FUNCTIONS = [
   'size(string): int', 'size(bytes): int', 'size(list<A>): int', 'size(map<A, B>): int',
   'string.size(): int', 'bytes.size(): int', 'list<A>.size(): int', 'map<A, B>.size(): int',
 
-  'int(int): int', 'int(uint): int', 'int(double): int', 'int(string): int', 'int(timestamp): int',
+  'int(int): int', 'int(uint): int', 'int(double): int', 'int(string): int', 'int(timestamp): int', 'int(duration): int',
   'int(decimal): int',
   'uint(uint): uint', 'uint(int): uint', 'uint(double): uint', 'uint(string): uint', 'uint(decimal): uint',
   'double(double): double', 'double(int): double', 'double(uint): double', 'double(string): double',
@@ -144,8 +144,8 @@ const FUNCTIONS = [
   ...['math.ceil', 'math.floor', 'math.round', 'math.trunc'].flatMap(f => [`${f}(double): double`, `${f}(decimal): decimal`]),
   'math.isNaN(double): bool', 'math.isInf(double): bool', 'math.isFinite(double): bool',
   ...each([...NUMERIC, 'decimal'], t => `math.sqrt(${t}): double`),
-  // the total of a list of numbers, which CEL has no fold to make: an extension of this library's
-  ...each([...NUMERIC, 'decimal'], t => `math.sum(list<${t}>): ${t}`),
+  // the total of a list of numbers or durations, which CEL has no fold to make: an extension of this library's
+  ...each([...NUMERIC, 'decimal', 'duration'], t => `math.sum(list<${t}>): ${t}`),
   'math.bitAnd(int, int): int', 'math.bitAnd(uint, uint): uint',
   'math.bitOr(int, int): int', 'math.bitOr(uint, uint): uint',
   'math.bitXor(int, int): int', 'math.bitXor(uint, uint): uint',

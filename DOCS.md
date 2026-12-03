@@ -699,7 +699,7 @@ From the loosest to the tightest:
 
 | Function | |
 |----------|---|
-| `int(x)` | from uint, double, decimal (toward zero), a string of digits, or a timestamp (Unix seconds); out of range is an error |
+| `int(x)` | from uint, double, decimal (toward zero), a string of digits, a timestamp (Unix seconds), or a duration (nanoseconds, as cel-go has it); out of range is an error |
 | `uint(x)` | from int, double, decimal (toward zero), a string of digits; out of range or negative is an error |
 | `double(x)` | from int, uint, decimal (nearest), or a string as Go's `ParseFloat` reads it (`"1e3"`, `"-Inf"`, `"NaN"`) |
 | `decimal(x)` | from a string of digits with an optional point or exponent (100 significant digits at most), int, uint, or a double by its shortest string |
@@ -833,7 +833,7 @@ Timestamps run from year 1 to 9999 with nanoseconds, as in protobuf and cel-spec
 | | |
 |---|---|
 | `d.getHours()`, `d.getMinutes()`, `d.getSeconds()` | the whole duration in those units: `duration("3730s").getMinutes()` is `62` |
-| `d.getMilliseconds()` | the milliseconds within the second |
+| `d.getMilliseconds()` | the milliseconds within the second, as the conformance tests have it (cel-go gives the whole duration in milliseconds); `int(d)` is the whole in nanoseconds |
 | `-d` | negated |
 
 Durations reach ±315,576,000,000.999999999 seconds, so the difference of any two timestamps is a duration.
@@ -843,7 +843,7 @@ Durations reach ±315,576,000,000.999999999 seconds, so the difference of any tw
 | | |
 |---|---|
 | `math.greatest(…)`, `math.least(…)` | of several numbers, or of one list |
-| `math.sum(list)` | the total of a list of numbers, of its type; this library's own, as CEL has no fold |
+| `math.sum(list)` | the total of a list of numbers or durations, of its type (an empty one's is zero); this library's own |
 | `math.ceil`, `math.floor`, `math.round`, `math.trunc` | of a double or a decimal |
 | `math.abs`, `math.sign` | of any number |
 | `math.sqrt(x)` | a double |

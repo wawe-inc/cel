@@ -1354,11 +1354,11 @@ function callBuiltin(id, argc, stack, sp) {
       const list = stack[sp - 1]
       const kind = stack[sp]
       if (!isList(list)) return celError(`math.sum() requires a list, got ${celTypeName(list)}`)
-      if (list.length === 0) return kind === 2n ? 0 : kind === 3n ? D.fromBigInt(0n) : 0n
+      if (list.length === 0) return kind === 2n ? 0 : kind === 3n ? D.fromBigInt(0n) : kind === 5n ? { __celDuration: true, ms: 0, ns: 0 } : 0n
       let total = list[0]
       for (let i = 0; i < list.length; i++) {
         const v = list[i]
-        if (!isNumber(v)) return isError(v) ? v : celError(`math.sum() takes numbers, got ${celTypeName(v)}`)
+        if (!isNumber(v) && !isDuration(v)) return isError(v) ? v : celError(`math.sum() takes numbers or durations, got ${celTypeName(v)}`)
         if (i > 0) total = kind === 1n ? celUintArith(OP.ADD_UINT, total, v) : celAdd(total, v)
         if (isError(total)) return total
       }
@@ -1492,6 +1492,8 @@ function callBuiltin(id, argc, stack, sp) {
         return checkIntOverflow(BigInt(v))
       }
       if (isTimestamp(v)) return BigInt(Math.floor(v.ms / 1000))
+      // a duration in nanoseconds, as cel-go has it
+      if (isDuration(v)) return checkIntOverflow(BigInt(v.ms) * 1000000n + BigInt(nsOf(v)))
       if (v instanceof Decimal) {
         const n = D.truncToBigInt(v, 19)
         return n === null ? celError('int overflow') : checkIntOverflow(n)

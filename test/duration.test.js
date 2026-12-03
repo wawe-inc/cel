@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
 import { assertCel, assertCelError } from './helpers.js'
+import { Environment } from '../src/index.js'
 
 describe('duration accessor methods', () => {
   it('1h getHours', () => assertCel('duration("1h").getHours()', 1n))
@@ -48,5 +50,25 @@ describe('nanoseconds', () => {
     assertCel("string(-duration('315576000000.999999999s'))", '-315576000000.999999999s')
     assertCelError("duration('315576000000.999999999s') + duration('1ns')")
     assertCelError("duration('315576000001s')")
+  })
+})
+
+describe('durations as numbers', () => {
+  it('int() of a duration is its nanoseconds, as cel-go has it, and one past int64 overflows', () => {
+    assertCel('int(duration("1.5s"))', 1500000000n)
+    assertCel('int(duration("-1.5s"))', -1500000000n)
+    assertCel('double(int(duration("30m"))) / double(int(duration("2h")))', 0.25)
+    assertCelError('int(duration("315576000000s"))')
+  })
+
+  it('math.sum() adds up a list of durations, an empty one to zero', () => {
+    assertCel('math.sum([duration("1s"), duration("2.5s")]) == duration("3.5s")', true)
+    assertCel('math.sum([duration("90s"), duration("30s")]) == duration("2m")', true)
+    assertCelError('math.sum([duration("1s"), 2])')
+    assertCelError('math.sum([duration("315576000000s"), duration("1s")])')
+    const env = new Environment().registerVariable('holds', 'list<duration>')
+    assert.equal(env.check('math.sum(holds)'), 'duration')
+    assert.equal(env.run('math.sum(holds) == duration("0s")', { holds: [] }), true)
+    assert.equal(env.run('duration(string(int(math.sum(holds)) / size(holds)) + "ns") == duration("1m")', { holds: ['90s', '30s'] }), true)
   })
 })

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `int(duration)`, the duration in nanoseconds, from cel-go's standard library: `double(int(held)) / double(int(session))` is a share of a session. A duration past what an int holds (about 292 years) is an overflow.
+- `math.sum()` of a list of durations, a duration: an average holding time is `duration(string(int(math.sum(holds)) / size(holds)) + "ns")`.
+
 ## [2.5.0] - 2026-12-03
 
 ### Removed
