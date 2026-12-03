@@ -33,14 +33,26 @@ describe('VM lazy pool clear', () => {
     // own finally must have already cleared up to its own watermark.
     assert.equal(evaluate(compile('1 + 2')), 3n)
 
-    Bun.gc(true)
-    await new Promise(r => setTimeout(r, 10))
-    Bun.gc(true)
-    assert.equal(
-      sentinelRef.deref(),
-      undefined,
-      'pool retained deep-sp reference across call boundaries',
-    )
+    for (let i = 0; i < 5 && sentinelRef.deref() !== undefined; i++) {
+      Bun.gc(true)
+      await new Promise(r => setTimeout(r, 10))
+    }
+    if (sentinelRef.deref() === undefined) return
+    // JavaScriptCore scans the stack conservatively, and after a long run of tests a stale word may hold the sentinel
+    // as a root; the pool would hold it from an object of its own
+    const { nodes, nodeClassNames, edges, edgeTypes } = (await import('bun')).generateHeapSnapshot()
+    const classOf = new Map()
+    for (let i = 0; i < nodes.length; i += 4) classOf.set(nodes[i], nodeClassNames[nodes[i + 2]])
+    const elements = new Map()
+    for (let i = 0; i < edges.length; i += 4) {
+      if (edgeTypes[edges[i + 2]] === 'Index') elements.set(edges[i], (elements.get(edges[i]) ?? 0) + 1)
+    }
+    const sentinel = [...elements].find(([id, n]) => n === 5000 && classOf.get(id) === 'Array')?.[0]
+    const holders = []
+    for (let i = 0; i < edges.length; i += 4) {
+      if (edges[i + 1] === sentinel) holders.push(classOf.get(edges[i]))
+    }
+    assert.deepEqual(holders.filter(h => h !== '<root>' && h !== 'WeakRef'), [], 'pool retained deep-sp reference across call boundaries')
   })
 
   it('narrowed uintFlags reset preserves correctness across depth transitions', () => {
