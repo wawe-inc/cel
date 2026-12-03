@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { Environment, CheckError, CompileError, EnvironmentError, compile, run } from '../src/index.js'
+import { Environment, CheckError, CompileError, EnvironmentError, compile, run, libraryNames } from '../src/index.js'
 
 function shop() {
   return new Environment()
@@ -260,6 +260,32 @@ describe('registerType', () => {
   it('takes a type that refers to itself', () => {
     const env = new Environment().registerType('Node', { value: 'int', next: 'optional<Node>' }).registerVariable('n', 'Node')
     assert.equal(env.check('n.next.value'), 'optional<int>')
+  })
+})
+
+describe('extend', () => {
+  const parent = new Environment({ limits: { maxCost: 10_000 } })
+    .registerType('Order', { id: 'string', qty: 'double' })
+    .registerVariable('orders', 'list<Order>')
+    .registerFunction('twice(double): double', (x) => x * 2)
+
+  it('holds the parent\'s declarations, functions and limits, and adds its own without touching the parent', () => {
+    const child = parent.extend().registerEnum('Id', ['a', 'b']).registerVariable('pick', 'Id').registerFunction('twice(int): int', (x) => x * 2n)
+    assert.equal(child.run('orders.exists(o, o.id == pick && twice(o.qty) > 1.0) && twice(2) == 4', { orders: [{ id: 'a', qty: 1 }], pick: 'a' }), true)
+    assert.throws(() => child.check('pick == "c"'), /'c' is no value of Id/)
+    assert.throws(() => child.run('orders.all(a, orders.all(b, true))', { orders: Array(200).fill({ id: 'a', qty: 1 }), pick: 'a' }), /cost limit/)
+    assert.throws(() => parent.check('pick'), CompileError)
+    assert.throws(() => parent.check('twice(2)'), CheckError)
+    assert.equal(parent.check('twice(2.0)'), 'double')
+  })
+})
+
+describe('libraryNames', () => {
+  it('lists every name the library option takes, sorted, to pin an allow-list to', () => {
+    assert.ok(libraryNames.includes('matches') && libraryNames.includes('math.sum') && libraryNames.includes('cel.bind'))
+    assert.deepEqual([...libraryNames].sort(), libraryNames)
+    assert.ok(Object.isFrozen(libraryNames))
+    for (const name of libraryNames) new Environment({ library: { include: [name] } })
   })
 })
 

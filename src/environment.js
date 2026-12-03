@@ -200,6 +200,27 @@ export class Environment {
   }
 
   /**
+   * A child environment, as cel-go's Extend makes one: it holds the parent's declarations, options and functions, and
+   * what it registers is its own. Its compile cache starts empty, as its declarations may change what an expression
+   * means.
+   *
+   * @returns {Environment}
+   */
+  extend() {
+    const child = new Environment(this._options)
+    child._constants = new Map(this._constants)
+    child._functions = copyOverloads(this._functions)
+    child._methods = copyOverloads(this._methods)
+    child._operators = copyOverloads(this._operators)
+    child._types = new Map(this._types)
+    child._enums = new Map(this._enums)
+    child._declaredVars = this._declaredVars === null ? null : new Map(this._declaredVars)
+    child._nextCustomId = this._nextCustomId
+    child._debug = this._debug
+    return child
+  }
+
+  /**
    * Register an enum: a type of string that holds one of `values`. A field, variable or parameter of it is a string
    * at evaluation, the host's; the checker refuses to compare it with a string literal of none of its values
    * (`o.status == "SHIPED"`), and `Name.VALUE` is that value, as a protobuf enum's constant is in CEL.
@@ -615,6 +636,11 @@ export class Environment {
     checkKeys(resolved, what)
     return resolved
   }
+}
+
+// a map of name → overloads whose lists another environment may add to without touching these
+function copyOverloads(registered) {
+  return new Map([...registered].map(([name, overloads]) => [name, [...overloads]]))
 }
 
 const CONSTANT_TYPES = Object.fromEntries(Object.entries(TYPE_TAGS).map(([name, tag]) => [tag, name]))

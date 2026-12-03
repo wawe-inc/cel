@@ -66,6 +66,7 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | `registerFunction(signature, impl)` | a typed function: `'clamp(double, double, double): double'`, or a method: `'Order.total(double): double'` |
 | `registerFunction(name, arity, impl)` | a function of `dyn` arguments |
 | `registerMethod(…)` | a method, by signature or by name and arity |
+| `extend()` | a child environment that holds the parent's declarations and adds its own |
 | `registerEnum(name, values)` | a string of a fixed set: a literal of none of them compared with one fails the check |
 | `registerOperator(signature, impl)` | an operator for types the standard library leaves it out for: `'Vec + Vec'`, `'Money * int: Money'` |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |

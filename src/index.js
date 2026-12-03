@@ -21,6 +21,14 @@ export { EnvironmentError }  from './environment.js'
 export { BytecodeError }     from './bytecode.js'
 export { Environment, Budget } from './environment.js'
 
+import { LIBRARY_NAMES } from './library.js'
+
+/**
+ * Every name the `library` option takes: the built-in functions, methods and macros, sorted. A host that pins an
+ * allow-list can hold it to this list, so a name a later version adds fails its test rather than being allowed.
+ */
+export const libraryNames = Object.freeze([...LIBRARY_NAMES].sort())
+
 // Compiled bytecode cache: source string → Uint8Array, the oldest dropped past CACHE_LIMIT
 const CACHE_LIMIT = 1024
 const cache = new Map()

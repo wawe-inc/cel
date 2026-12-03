@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `env.extend()`: a child environment that holds the parent's declarations, options and functions and adds its own, as cel-go's `Extend`.
+- `libraryNames`: every name the `library` option takes, sorted, so a pinned allow-list can be held to it.
 - `list.first()` and `list.last()`, which give an optional, none of an empty list, as cel-go's lists have them.
 - `math.sum(list)`: the total of a list of ints, uints, doubles or decimals, of its type, an empty list's the zero of its type. CEL has no fold to add up a list with; this library adds one, next to `math.greatest`.
 - `env.toJSON()` and `Environment.fromJSON(json, implementations)`: an environment's declarations (options, object types, enums, variables, constants, and functions, methods and operators by signature) as plain JSON, and an environment of them that checks and compiles alike, as cel-go's environment config; a browser can check what a server evaluates.

@@ -214,6 +214,12 @@ export interface EvaluationOptions {
   budget?: Budget;
 }
 
+/**
+ * Every name the `library` option takes: the built-in functions, methods and macros, sorted. A host that pins an
+ * allow-list can hold it to this list, so a name a later version adds fails its test rather than being allowed.
+ */
+export const libraryNames: readonly string[];
+
 export class Environment {
   constructor(options?: EnvironmentOptions);
 
@@ -281,6 +287,12 @@ export class Environment {
     arity: number,
     impl: (receiver: any, ...args: any[]) => unknown,
   ): this;
+
+  /**
+   * A child environment, as cel-go's Extend makes one: it holds the parent's declarations, options and functions,
+   * and what it registers is its own. Its compile cache starts empty.
+   */
+  extend(): Environment;
 
   /**
    * Register an enum: a type of string that holds one of `values`. A value of it is a string at evaluation; the
