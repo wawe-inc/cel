@@ -19,7 +19,7 @@ What the fork adds:
 - **Exact decimals.** A `decimal` type that behaves like decimal.js at 34 significant digits: `stock.qty * stock.price == 0.3` holds where doubles would miss. It reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal`.
 - **Values in the host's forms.** A declared `decimal`, `timestamp` or `duration` can come as a string from JSON or a database, a `Date`, or a `BigInt`.
 - **The rest of CEL.** Nanosecond timestamps, optional chaining (`order.?lines[0].qty`), `optMap`, `{?key: value}`, two-variable comprehensions with `transformMapEntry`, cel-go's lists, sets and regex extensions, `optional.unwrap`, base64url, `math.sqrt`, `math.sum`, every `format` clause, base64, quoted field names, and cel-go's `homogeneousAggregateLiterals` option.
-- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors. 1,919 of 2,068 ported conformance tests pass; cel-vm passed 911 of 1,060.
+- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors. 1,919 of 2,068 ported conformance tests pass, and all 1,913 that the comparison with other libraries runs, of which cel-vm 1.0.6 passes 1,483 (see [How it compares](#how-it-compares)).
 
 ## Install
 
@@ -134,6 +134,31 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 
 See [the language reference](DOCS.md#language) for every function.
 
+## How it compares
+
+[cel-go](https://github.com/google/cel-go) is CEL's reference implementation, in Go. [@marcbachmann/cel-js](https://github.com/marcbachmann/cel-js) is another CEL for JavaScript, the one the benchmarks run against, and [cel-vm](https://github.com/marvec/cel-vm) the one this library forked.
+
+| | @wawe-inc/cel | cel-go | @marcbachmann/cel-js 8.0 | cel-vm 1.0.6 |
+|---|---|---|---|---|
+| Type checker | yes | yes | yes | no |
+| A cost limit as it evaluates | `maxCost`, and a `Budget` across evaluations | `CostLimit` | no | no |
+| The cost, estimated before it runs | `estimateCost` | `EstimateCost` | no | no |
+| A narrower standard library | `library` | `StdLibSubset` | no | no |
+| `matches` | RE2, in linear time | RE2, in linear time | JavaScript's `RegExp`, which can backtrack | JavaScript's `RegExp` |
+| Decimals | `decimal` | no | no | no |
+| Custom macros | no | yes | yes | no |
+| Asynchronous custom functions | no | — | yes | no |
+| A compiled expression to store | bytecode | a checked AST, as protobuf | the source text | bytecode |
+
+The ported conformance tests run against each JavaScript library with `bun run bench/conformance.js`: every test that evaluates an expression without an environment, its value compared in one form for all (an int and a uint as a `BigInt`, a map's keys as strings, a timestamp to the millisecond). cel-js runs with optional types on and mixed literals allowed.
+
+| Tests passed | @wawe-inc/cel | @marcbachmann/cel-js 8.0 | cel-vm 1.0.6 |
+|---|---:|---:|---:|
+| CEL (1,185) | 1,185 | 1,065 | 1,105 |
+| cel-go's extensions (728): strings, math, lists, sets, optionals, two-variable macros, `cel.bind`, base64 | 728 | 167 | 378 |
+
+These are the 1,913 tests the suite runs. The 149 this library fails (see [Conformance](#conformance)) are left out for all three; cel-js passes 2 of them, `type(int)` and `type(type)`.
+
 ## Benchmarks
 
 Each row times one evaluation of an expression compiled once; [marcbachmann/cel-js](https://github.com/marcbachmann/cel-js) 8.0 evaluates the same expression, parsed once. Measured with `bun run bench` on an Apple M-series machine (Bun 1.4.5): the median of 5 runs of 1,000,000 iterations, the lowest of three `bun run bench` runs.
@@ -158,7 +183,7 @@ Arithmetic, comparisons, `contains` and the `&&` chain run 1.4–1.6× faster th
 
 Compared with cel-vm 1.0.6 in one process, `exists` takes 40% of the time, `filter` half and `map` a third: a loop's pass runs half the instructions, and `filter` and `map` append in place where cel-vm copied the list on each pass. An expression of literals folds whole and takes about half the time. Comparisons, the list literal, indexing, a map's field and the `&&` chain are 10–15% faster, and other arithmetic and the ternary about the same. A call such as `contains` is 5% slower, the price of charging its arguments to the cost limit. Compiling in an environment adds a type-checking pass to parsing.
 
-## cel-spec conformance
+## Conformance
 
 1,919 of the 2,068 ported conformance tests pass (from cel-expr/cel-conformance, where cel-spec's tests moved), and all 314 ported marcbachmann/cel-js tests (all but `2 ** 10`: CEL has no `**`). Of the 149 that fail, 128 need protobuf messages, 17 expect an unknown method to fail at evaluation rather than at compile time, 2 need a container to resolve names, and 2 test `type()` of a type without an environment (see below).
 
@@ -208,10 +233,11 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for detailed design decisions.
 ## Contributing
 
 ```bash
-bun test                 # all tests
-bun run test:node        # the same tests under Node
-bun run typecheck        # the TypeScript declarations
-bun run bench            # benchmark against cel-js
+bun test                      # all tests
+bun run test:node             # the same tests under Node
+bun run typecheck             # the TypeScript declarations
+bun run bench                 # benchmark against cel-js
+bun run bench/conformance.js  # the conformance tests against cel-js
 ```
 
 Tests are written with Node's built-in `node:test`. No test framework dependencies.

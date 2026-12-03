@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Any changes in the implementation/architecture must be reflected in IMPLEMENTATION.md
 - Any changes to usage must be documented in DOCS.md and in `src/index.d.ts` (checked by `bun run typecheck`). The ```js examples of README.md and DOCS.md run as tests (`test/docs.test.js`): `expr // → value` asserts a value, `expr // throws Name: message` an error; write an illustration that cannot run as ```javascript
 - Any user-visible change goes in CHANGELOG.md under the next version
-- **Docs stay in sync with the code, always:** a change updates, in the same commit, every claim of README.md, DOCS.md, IMPLEMENTATION.md, this file and `src/index.d.ts` it makes untrue, numbers included (test counts, costs, benchmarks, opcodes, limits). Before a release, read each doc against the code.
+- **Docs stay in sync with the code, always:** a change updates, in the same commit, every claim of README.md, DOCS.md, IMPLEMENTATION.md, this file and `src/index.d.ts` it makes untrue, numbers included (test counts, costs, benchmarks, opcodes, limits). Before a release, read each doc against the code, and rerun `bun run bench` and `bun run bench/conformance.js` for the numbers README quotes.
 - A built-in the VM implements must have its signatures in `src/library.js`, or a typed environment refuses it
 - **Safety is a feature:** nothing an expression can do may read a prototype, run unbounded under `maxCost`, or crash the VM. Add a test for every such path.
 - **Performance analysis required:** analyse impact on compile-time (lexer → parser → checker → compiler → bytecode) and run-time (the VM dispatch loops, `evaluate()`). Changes that slow the hot path must be justified. Run `bun run bench` before and after.
@@ -26,6 +26,7 @@ bun test --test-name-pattern "string literals"
 bun run test:node                            # the same tests under Node
 bun run typecheck                            # src/index.d.ts against test/types.check.ts
 bun run bench                                # benchmark against cel-js
+bun run bench/conformance.js                 # the conformance tests against cel-js (or a path to another library)
 bun run fuzz                                 # 100,000 random expressions (CEL_FUZZ_RUNS, CEL_FUZZ_SEED)
 ```
 
