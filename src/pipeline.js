@@ -6,7 +6,7 @@ import { check, CheckError } from './checker.js'
 import { compile, CompileError } from './compiler.js'
 import { encode } from './bytecode.js'
 import { format } from './types.js'
-import { analyze as analyzeChecked } from './analyze.js'
+import { analyze as analyzeChecked, estimate as estimateChecked } from './analyze.js'
 
 /**
  * Build an expression into bytecode, with the type of its result. An expression nested deeper than the
@@ -38,6 +38,19 @@ function parseLimited(src, config) {
     ? limits.maxAstNodes * (8 + 2 * (limits.maxDepth ?? 64)) + 64
     : Infinity
   return parse(tokenize(src, maxTokens), limits)
+}
+
+/** What evaluating an expression may cost at most, given the sizes of what it reads (see src/analyze.js). */
+export function estimate(src, config, sizes, stringSize) {
+  try {
+    const checked = check(parseLimited(src, config), config, undefined, true)
+    const loopBodies = new Map()
+    compile(checked.ast, { debugInfo: false, env: config, loopBodies })
+    return estimateChecked(checked.ast, config.constants ?? new Map(), loopBodies, sizes, stringSize)
+  } catch (e) {
+    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new ParseError('expression is nested too deeply')
+    throw e
+  }
 }
 
 /** What an expression reads, once it checks (see src/analyze.js). */

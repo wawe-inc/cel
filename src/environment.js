@@ -29,7 +29,7 @@ export class Budget {
   }
 }
 
-import { build, validate, analyze } from './pipeline.js'
+import { build, validate, analyze, estimate } from './pipeline.js'
 import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
@@ -454,6 +454,26 @@ export class Environment {
    */
   analyze(src) {
     return analyze(src, this.toConfig())
+  }
+
+  /**
+   * What evaluating an expression may cost at most, in the units of `limits.maxCost`, given the most elements,
+   * entries or characters the lists, maps and strings it reads have, by their paths as analyze() writes them, as
+   * cel-go's EstimateCost takes size hints: `{ orders: 100, 'orders[].lines': 20 }`. A loop over a list of no
+   * given size makes it unbounded (`max` Infinity), the list named in `unbounded`. Throws what check() throws.
+   *
+   * @param {string} src
+   * @param {{ sizes?: Record<string, number>, stringSize?: number }} [options] - `stringSize`, what a string of no
+   *   given size counts as (32 characters where unset)
+   * @returns {{ max: number, unbounded: string[] }}
+   */
+  estimateCost(src, options = {}) {
+    const sizes = options.sizes ?? {}
+    const stringSize = options.stringSize ?? 32
+    for (const [path, size] of [...Object.entries(sizes), ['stringSize', stringSize]]) {
+      if (!(typeof size === 'number' && size >= 0)) throw new EnvironmentError(`the size of '${path}' is a number of 0 or more`)
+    }
+    return estimate(src, this.toConfig(), sizes, stringSize)
   }
 
   /**

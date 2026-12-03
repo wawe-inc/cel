@@ -443,6 +443,19 @@ The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bo
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
+### Estimating the cost
+
+`env.estimateCost(src, { sizes })` gives the most an evaluation may spend, in `maxCost`'s units, before any runs, as cel-go's `EstimateCost` does with size hints, so an expression that can never finish within the limit is refused where it is written rather than failing each time it runs:
+
+```js
+env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders: 100, 'orders[].lines': 20 } })
+// { max: 94128, unbounded: [] }
+env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders: 100 } })
+// { max: Infinity, unbounded: ['orders[].lines'] }
+```
+
+`sizes` gives the most elements, entries or characters the lists, maps and strings at those paths hold, written as `analyze()` writes paths (`[]` any element). A loop is charged as the VM charges it, from the compiled program: each pass the instructions of its body. An operation that reads or builds a value whole is charged the size of what it reads, and a built-in what it charges as it works. A loop over, or an operation on, a list or map of no given size makes the estimate unbounded, naming it; a string of no given size counts as `stringSize` characters, 32 where unset. Over data within the sizes given, an evaluation spends no more than the estimate: it assumes every loop runs to its end and every string its longest.
+
 ### Budgets
 
 `maxCost` bounds one evaluation. A `Budget` bounds what several spend together, and tells what one cost, as cel-go's evaluation details report an evaluation's actual cost:

@@ -303,6 +303,15 @@ export class Environment {
   };
 
   /**
+   * What evaluating an expression may cost at most, in the units of `limits.maxCost`, given the most elements,
+   * entries or characters the lists, maps and strings it reads have, by their paths as `analyze()` writes them
+   * (`{ orders: 100, 'orders[].lines': 20 }`), as cel-go's EstimateCost takes size hints. A loop over a list or map
+   * of no given size makes it unbounded (`max` is Infinity), the list named in `unbounded`; a string of no given
+   * size counts as `stringSize` characters (32 where unset).
+   */
+  estimateCost(src: string, options?: { sizes?: Record<string, number>; stringSize?: number }): { max: number; unbounded: string[] };
+
+  /**
    * Every issue of an expression, without throwing, as cel-go's Compile reports them. With `options.type`, a type or
    * a list of them, the result must be of one of them (dyn fits any).
    */

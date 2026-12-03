@@ -150,3 +150,43 @@ describe('Budget', () => {
     assert.equal(env.run('1 + 1', {}, { budget: new Budget(0) }), 2n)
   })
 })
+
+describe('estimateCost', () => {
+  const env = new Environment()
+    .registerType('Order', { id: 'string', qty: 'int', lines: 'list<Line>', tags: 'list<string>' })
+    .registerType('Line', { price: 'decimal', sku: 'string' })
+    .registerVariable('orders', 'list<Order>').registerVariable('prices', 'map<string, decimal>').registerVariable('names', 'list<string>')
+  const many = Array.from({ length: 100 }, (_, i) => ({
+    id: `o${i}`, qty: BigInt(i), lines: Array.from({ length: 20 }, (_, j) => ({ price: String(j * 1.25), sku: `sku-${j}` })), tags: ['a', 'b'],
+  }))
+  const activation = { orders: many, prices: Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`k${i}`, `${i}.5`])), names: Array.from({ length: 30 }, (_, i) => `name${i}`) }
+  const sizes = { orders: 100, 'orders[].lines': 20, 'orders[].tags': 2, prices: 50, names: 30 }
+
+  it('is no less than what an evaluation over data of those sizes spends, and exact for a plain loop', () => {
+    for (const src of [
+      'orders.exists(o, o.qty > 1000)', 'orders.all(o, o.lines.all(l, l.price >= 0))', 'math.sum(orders.map(o, o.qty)) > 0',
+      'orders.filter(o, o.qty > 50).size() > 0', 'prices.all(k, v, v > 0)', 'orders.all(a, orders.all(b, a.qty >= 0))',
+      'size(orders) > 0 && "x" in names', 'orders.exists(o, o.tags.exists(t, t == "z"))', 'cel.bind(f, orders[0], f.lines.all(l, l.price >= 0))',
+      'orders.sortBy(o, -o.qty)[0].qty > 0', 'lists.range(1000).all(i, i >= 0)', 'orders.all(o, o.lines.map(l, l.sku).size() > 0)',
+      'prices.exists(k, prices[k] > 0)', 'names.map(n, n + "!").join(",").size() > 0', 'sets.contains(names, ["name1"])',
+    ]) {
+      const budget = new Budget()
+      env.run(src, activation, { budget })
+      const { max } = env.estimateCost(src, { sizes })
+      assert.ok(max >= budget.spent, `${src}: estimate ${max} under ${budget.spent}`)
+    }
+    const budget = new Budget()
+    env.run('orders.exists(o, o.qty > 1000)', activation, { budget })
+    assert.equal(env.estimateCost('orders.exists(o, o.qty > 1000)', { sizes }).max, budget.spent)
+  })
+
+  it('is unbounded where a loop runs over a list of no given size, which it names', () => {
+    assert.deepEqual(env.estimateCost('orders.all(o, o.lines.all(l, true))', { sizes: { orders: 100 } }), { max: Infinity, unbounded: ['orders[].lines'] })
+    assert.deepEqual(env.estimateCost('1 + 2 == 3'), { max: 0, unbounded: [] })
+  })
+
+  it('takes sizes of 0 or more, and throws what check() throws', () => {
+    assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
+    assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)
+  })
+})

@@ -310,7 +310,7 @@ function mentionsDecimal(t) {
  * @returns {{ ast: object, type: object }}
  * @throws {CheckError}
  */
-export function check(ast, config = null, issues) {
+export function check(ast, config = null, issues, annotate = false) {
   const typed = config !== null && config !== undefined
   const variables = typed ? config.variables ?? null : null
   const objects = typed ? config.objects ?? new Map() : new Map()
@@ -469,7 +469,14 @@ export function check(ast, config = null, issues) {
   // ── Walk ─────────────────────────────────────────────────────────────────
 
   /** @returns {{ node: object, type: object }} */
+  // with `annotate`, each checked node carries its type (`ctype`), for what reads the checked tree after
   function walk(node, scope) {
+    const result = walkNode(node, scope)
+    if (annotate) result.node.ctype = result.type
+    return result
+  }
+
+  function walkNode(node, scope) {
     switch (node.type) {
       case 'IntLit':
         if (node.value < INT64_MIN || node.value > INT64_MAX) fail(node, `integer literal out of range: ${node.value}`)

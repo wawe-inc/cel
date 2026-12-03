@@ -249,7 +249,8 @@ function collectVarNames(node, boundNames, out) {
  * @returns {{ consts, varTable, instrs, debugInfo }}
  */
 export function compile(ast, options = {}) {
-  const { debugInfo: emitDebug = false, env = null } = options
+  // loopBodies, where given, takes each loop's node to the instructions of its body, which a pass is charged
+  const { debugInfo: emitDebug = false, env = null, loopBodies = null } = options
 
   // ── 1. Collect external variables ─────────────────────────────────────────
   const constantNames = env ? env.constants : new Map()
@@ -1046,6 +1047,7 @@ export function compile(ast, options = {}) {
         }
       }
       patchJump(iterNext, instrs.length)
+      if (loopBodies !== null) loopBodies.set(node, instrs[iterNext].operands[0])
       emit(OP.ITER_POP)
     }
     compileNode(result)
