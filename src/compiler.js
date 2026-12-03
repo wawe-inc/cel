@@ -14,6 +14,7 @@
 // LOAD_LOCAL and STORE_LOCAL read and write them, so an inner loop never sees an outer one's.
 
 import { OP, BUILTIN } from './bytecode.js'
+import { format } from './types.js'
 
 // ---------------------------------------------------------------------------
 // Const pool tag constants (mirror bytecode.js)
@@ -85,7 +86,13 @@ const CALL_BUILTINS = {
   timestamp: BUILTIN.TIMESTAMP,
   duration:  BUILTIN.DURATION,
   dyn:       BUILTIN.DYN,
+  decimal:   BUILTIN.TO_DECIMAL,
+  isDecimal: BUILTIN.IS_DECIMAL,
 }
+
+// A value the host gives read as the type the checker found: OP.ADAPT of its kind for a decimal, a timestamp or a
+// duration, of 3 + the constant of its name for a type that holds them
+const ADAPT_KINDS = { decimal: 0, timestamp: 1, duration: 2 }
 
 // Qualified functions, as the checker names them
 const QUALIFIED_BUILTINS = {
@@ -346,10 +353,15 @@ export function compile(ast, options = {}) {
       currentCol = node.col
     }
     _compileNodeInner(node)
+    if (node.adapt !== undefined) emitAdapt(node.adapt)
     if (emitDebug) {
       currentLine = prevLine
       currentCol = prevCol
     }
+  }
+
+  function emitAdapt(type) {
+    emit(OP.ADAPT, ADAPT_KINDS[type.kind] ?? 3 + addConst(TAG_STRING, format(type)))
   }
 
   function _compileNodeInner(node) {
@@ -946,6 +958,7 @@ export function compile(ast, options = {}) {
     if (passes) {
       const loopStart = instrs.length
       const iterNext = emitJump(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT)
+      if (node.adaptValue !== undefined) emitAdapt(node.adaptValue)
       if (iterVar2) emit(OP.STORE_LOCAL, iter2Slot)
       emit(OP.STORE_LOCAL, iterSlot)
       const isAccu = (n) => n.type === 'Ident' && n.name === accuVar

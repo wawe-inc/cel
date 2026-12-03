@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { encode, decode, BytecodeError, OP } from '../src/bytecode.js'
+import { evaluate } from '../src/index.js'
 
 describe('BytecodeError — decode error paths', () => {
   it('rejects bytecode that is too short', () => {
@@ -133,6 +134,29 @@ describe('decode checks every operand', () => {
   it('rejects a variable out of the table', () => {
     const bytes = encode(program([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.RETURN, operands: [] }]))
     assert.throws(() => decode(bytes), /Variable 0 out of range/)
+  })
+
+  it('rejects an ADAPT of no kind, or of a type that is no string constant', () => {
+    const bytes = (operand, consts) => encode(program(
+      [{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ADAPT, operands: [operand] }, { op: OP.RETURN, operands: [] }],
+      consts,
+    ))
+    assert.throws(() => decode(bytes(4, [{ tag: 5, value: '1' }])), /ADAPT of no kind 4/)
+    assert.throws(() => decode(bytes(3, [{ tag: 2, value: 1n }])), /ADAPT of no kind 3/)
+    assert.throws(() => evaluate(bytes(3, [{ tag: 5, value: 'list<' }]), {}), /malformed program/)
+    assert.equal(evaluate(bytes(3, [{ tag: 5, value: 'list<decimal>' }]), {}), 'list<decimal>')
+  })
+
+  it('runs an ADAPT a program was written with by hand on anything, as an error where it is none', () => {
+    for (const [kind, value, out] of [[0, '1.50', '1.5'], [1, 'soon', /not a timestamp/], [2, '1.5s', null], [0, 'x', /not a decimal/]]) {
+      const bytes = encode(program(
+        [{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ADAPT, operands: [kind] }, { op: OP.RETURN, operands: [] }],
+        [{ tag: 5, value }],
+      ))
+      if (out instanceof RegExp) assert.throws(() => evaluate(bytes, {}), out)
+      else if (out !== null) assert.equal(evaluate(bytes, {}), out)
+      else assert.equal(evaluate(bytes, {}).ms, 1500)
+    }
   })
 
   it('rejects a jump out of the program', () => {

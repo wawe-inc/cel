@@ -27,6 +27,7 @@ export const STRING    = prim('string')
 export const BYTES     = prim('bytes')
 export const TIMESTAMP = prim('timestamp')
 export const DURATION  = prim('duration')
+export const DECIMAL   = prim('decimal')
 export const TYPE      = prim('type')
 
 export function list(elem)       { return Object.freeze({ kind: 'list', elem }) }
@@ -42,6 +43,7 @@ const PRIMITIVES = new Map([
   ['string', STRING], ['bytes', BYTES],
   ['timestamp', TIMESTAMP], ['google.protobuf.Timestamp', TIMESTAMP],
   ['duration', DURATION], ['google.protobuf.Duration', DURATION],
+  ['decimal', DECIMAL],
   ['type', TYPE],
 ])
 
@@ -149,7 +151,7 @@ export function equals(a, b) {
 }
 
 export function isNumeric(t) {
-  return t.kind === 'int' || t.kind === 'uint' || t.kind === 'double'
+  return t.kind === 'int' || t.kind === 'uint' || t.kind === 'double' || t.kind === 'decimal'
 }
 
 /** Whether null may stand for a value of `t`: an object's or dyn's, not an optional's, which null is no value of. */
@@ -344,6 +346,7 @@ export function valueMatches(t, v) {
     case 'list':      return Array.isArray(v)
     case 'timestamp': return v !== null && typeof v === 'object' && v.__celTimestamp === true
     case 'duration':  return v !== null && typeof v === 'object' && v.__celDuration === true
+    case 'decimal':   return typeof v === 'string'
     case 'optional':  return v !== null && typeof v === 'object' && v.__celOptional === true
     case 'map':
     case 'object':    return v instanceof Map || (v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array))

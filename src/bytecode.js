@@ -37,6 +37,9 @@ export const OP = {
   ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
   ACCUM_LIST: 58, APPEND: 59, ACCUM_DONE: 60,
   ITER_INIT2: 61, ITER_NEXT2: 62, ACCUM_MAP: 63, INSERT: 64,
+  // a value the host gave, read as the type it was declared: 0 a decimal, 1 a timestamp, 2 a duration, 3 + n a type
+  // that holds them, whose name is the string constant n (list<decimal>, optional<timestamp>)
+  ADAPT: 65,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
@@ -51,7 +54,7 @@ for (const [ops, pops, pushes] of [
   [[OP.JUMP], 0, 0],
   [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_INIT2,
     OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT,
-    OP.ACCUM_DONE], 1, 1],
+    OP.ACCUM_DONE, OP.ADAPT], 1, 1],
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.POW, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE, OP.XOR,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
     OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
@@ -149,6 +152,7 @@ export const BUILTIN = {
   BASE64_ENCODE: 69, BASE64_DECODE: 70,
   MATH_SQRT: 71, LIST_SLICE: 72, LIST_SORT: 73, LIST_DISTINCT: 74, LIST_FLATTEN: 75, LISTS_RANGE: 76,
   SETS_CONTAINS: 77, SETS_EQUIVALENT: 78, SETS_INTERSECTS: 79, SORT_BY_KEYS: 80,
+  TO_DECIMAL: 81, IS_DECIMAL: 82,
 };
 
 // The arguments each built-in takes, its receiver counted, at least and at most: no CALL reads below its own
@@ -176,6 +180,7 @@ const BUILTIN_ARITY = new Map([
   [BUILTIN.MATH_SQRT, [1, 1]], [BUILTIN.LIST_SLICE, [3, 3]], [BUILTIN.LIST_SORT, [1, 1]], [BUILTIN.LIST_DISTINCT, [1, 1]],
   [BUILTIN.LIST_FLATTEN, [1, 2]], [BUILTIN.LISTS_RANGE, [1, 1]], [BUILTIN.SETS_CONTAINS, [2, 2]],
   [BUILTIN.SETS_EQUIVALENT, [2, 2]], [BUILTIN.SETS_INTERSECTS, [2, 2]], [BUILTIN.SORT_BY_KEYS, [2, 2]],
+  [BUILTIN.TO_DECIMAL, [1, 1]], [BUILTIN.IS_DECIMAL, [1, 1]],
 ]);
 
 // ---------------------------------------------------------------------------
@@ -201,7 +206,7 @@ const OPERAND_WIDTH = new Uint8Array(128);
 // 2-byte unsigned operands
 for (const op of [
   OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.SELECT, OP.HAS_FIELD,
-  OP.OPT_SELECT, OP.LOAD_LOCAL, OP.STORE_LOCAL, OP.BUILD_LIST, OP.BUILD_MAP,
+  OP.OPT_SELECT, OP.LOAD_LOCAL, OP.STORE_LOCAL, OP.BUILD_LIST, OP.BUILD_MAP, OP.ADAPT,
 ]) {
   OPERAND_WIDTH[op] = 2;
 }
@@ -583,6 +588,11 @@ function decodeChecked(bytes) {
         break;
       case OP.LOAD_LOCAL: case OP.STORE_LOCAL:
         if (operand + 1 > localCount) localCount = operand + 1;
+        break;
+      case OP.ADAPT:
+        if (operand > 2 && (operand - 3 >= constCount || typeof consts[operand - 3] !== 'string')) {
+          throw new BytecodeError(`ADAPT of no kind ${operand} at instruction ${i}`);
+        }
         break;
       case OP.CALL: {
         const id = operand >>> 16;

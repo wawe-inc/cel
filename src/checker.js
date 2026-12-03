@@ -14,7 +14,7 @@
 import {
   DYN, NULL, BOOL, INT, UINT, DOUBLE, STRING, BYTES, TYPE,
   list, map, optional,
-  format, equals, isAssignable, substitute, join, isNumeric,
+  format, equals, isAssignable, substitute, join, widen, isNumeric,
 } from './types.js'
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
 
@@ -41,7 +41,7 @@ const DANGEROUS_FIELDS = new Set(['__proto__', 'constructor', 'prototype'])
 const TYPE_NAMES = new Map([
   ['bool', 'bool'], ['int', 'int'], ['uint', 'uint'], ['double', 'double'],
   ['string', 'string'], ['bytes', 'bytes'], ['list', 'list'], ['map', 'map'],
-  ['null_type', 'null_type'], ['type', 'type'],
+  ['null_type', 'null_type'], ['type', 'type'], ['decimal', 'decimal'],
 ])
 
 // Const pool tags (mirror compiler.js) and the types of constants of each
@@ -207,7 +207,76 @@ const COMPREHENSION_ARITY = {
 const OPTIONAL_MACROS = new Set(['optMap', 'optFlatMap'])
 
 // the kinds of value sort() and sortBy() order
-const SORTABLE = new Set(['int', 'uint', 'double', 'bool', 'string', 'bytes', 'timestamp', 'duration', 'dyn'])
+const SORTABLE = new Set(['int', 'uint', 'double', 'decimal', 'bool', 'string', 'bytes', 'timestamp', 'duration', 'dyn'])
+
+// Whether a value of `t` the host gives is read as one by the VM: a decimal, a timestamp or a duration may come
+// in a form of the host's (a string), so where an expression reads one from the activation, the compiler converts
+// it. A list is converted whole, as it is read; a map's values and an object's fields as each is.
+function adapted(t) {
+  switch (t.kind) {
+    case 'decimal': case 'timestamp': case 'duration': return true
+    case 'list': return adapted(t.elem)
+    case 'optional': return adapted(t.of)
+    default: return false
+  }
+}
+
+// `out` marked to have its value read as `type`, where the host gives it
+function adapt(out, type) {
+  if (adapted(type)) out.adapt = type
+  return out
+}
+
+// Whether a value of `t` holds, in a map's values or an object's fields, a value the host may give in a form of its
+// own, which reading it whole leaves as the host gave it: equality of two such compares the host's spellings
+function holdsHostForms(t, objects, seen = new Set()) {
+  switch (t.kind) {
+    case 'list': return holdsHostForms(t.elem, objects, seen)
+    case 'optional': return holdsHostForms(t.of, objects, seen)
+    case 'map': return adapted(t.value) || holdsHostForms(t.value, objects, seen)
+    case 'object': {
+      if (seen.has(t.name)) return false
+      seen.add(t.name)
+      const fields = objects.get(t.name)
+      return fields !== undefined && [...fields.values()].some(f => adapted(f) || holdsHostForms(f, objects, seen))
+    }
+    default: return false
+  }
+}
+
+// Whether a value may hold what the host gave: one made of literals, and of the library's functions, selections and
+// indexes of them, holds only what the expression made
+function fromHost(node) {
+  switch (node.type) {
+    case 'IntLit': case 'UintLit': case 'FloatLit': case 'StringLit': case 'BytesLit': case 'BoolLit': case 'NullLit':
+      return false
+    case 'List': return node.elements.some(fromHost)
+    case 'OptElement': return fromHost(node.expr)
+    case 'Map': return node.entries.some(e => fromHost(e.value))
+    case 'Unary': return fromHost(node.operand)
+    case 'Binary': return fromHost(node.left) || fromHost(node.right)
+    case 'Ternary': return fromHost(node.then) || fromHost(node.else)
+    case 'Select': case 'OptSelect': case 'Index': case 'OptIndex': return fromHost(node.object)
+    case 'Call': return node.overloadId !== undefined || node.args.some(fromHost)
+    default: return true
+  }
+}
+
+// null and optional.none() hold nothing an equality compares
+function holdsNothing(node) {
+  return node.type === 'NullLit' || (node.type === 'Call' && node.name === 'optional.none')
+}
+
+// Whether a type is or holds a decimal: only then may an operator take one of the decimal extension's overloads
+function mentionsDecimal(t) {
+  switch (t.kind) {
+    case 'decimal': return true
+    case 'list': return mentionsDecimal(t.elem)
+    case 'map': return mentionsDecimal(t.key) || mentionsDecimal(t.value)
+    case 'optional': return mentionsDecimal(t.of)
+    default: return false
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Checker
@@ -229,6 +298,7 @@ export function check(ast, config = null) {
   const customFunctions = typed ? config.customFunctions ?? new Map() : new Map()
   const customMethods = typed ? config.customMethods ?? new Map() : new Map()
   const allowed = typed ? config.library ?? null : null
+  const homogeneous = typed && config.homogeneousAggregateLiterals === true
 
   function fail(node, msg) {
     throw new CheckError(msg, node.line, node.col)
@@ -355,7 +425,8 @@ export function check(ast, config = null) {
       case 'Unary': {
         const operand = walk(node.operand, scope)
         const name = node.op === '!' ? '!_' : '-_'
-        const r = resolve(null, LIBRARY.operators.get(name), [operand.type])
+        const table = mentionsDecimal(operand.type) ? LIBRARY.operators : LIBRARY.plainOperators
+        const r = resolve(null, table.get(name), [operand.type])
         const type = r ? r.type : mistyped(node, `no such overload: ${node.op}${format(operand.type)}`)
         return { node: { ...node, operand: operand.node }, type }
       }
@@ -364,8 +435,18 @@ export function check(ast, config = null) {
         const left = walk(node.left, scope)
         const right = walk(node.right, scope)
         const name = BINARY_OPS[node.op]
-        const r = resolve(null, LIBRARY.operators.get(name), [left.type, right.type])
+        // the decimal extension's overloads apply where an operand is or holds a decimal, so an operand of dyn takes
+        // the overloads it took without them: dyn + int is an int, as it was
+        const table = mentionsDecimal(left.type) || mentionsDecimal(right.type) ? LIBRARY.operators : LIBRARY.plainOperators
+        const r = resolve(null, table.get(name), [left.type, right.type])
         const type = r ? r.type : mistyped(node, `no such overload: ${format(left.type)} ${node.op} ${format(right.type)}`)
+        if ((node.op === '==' || node.op === '!=' || node.op === 'in') && !holdsNothing(left.node) && !holdsNothing(right.node)) {
+          const sides = [[left.node, left.type], [right.node, node.op !== 'in' ? right.type : right.type.kind === 'list' ? right.type.elem : DYN]]
+          const whole = sides.find(([n, t]) => holdsHostForms(t, objects) && fromHost(n))
+          if (whole !== undefined) {
+            mistyped(node, `cannot compare ${format(whole[1])} whole: the decimals, timestamps and durations the host gave in it are compared as the host wrote them, so compare them one by one`)
+          }
+        }
         const out = { ...node, left: left.node, right: right.node }
         // arithmetic known to be of uints runs as such: evaluation alone cannot tell a uint from an int
         if (type.kind === 'uint' && UINT_ARITHMETIC.has(node.op)) out.uint = true
@@ -388,7 +469,8 @@ export function check(ast, config = null) {
       case 'Select': {
         if (DANGEROUS_FIELDS.has(node.field)) fail(node, `field name '${node.field}' is not allowed`)
         const object = walk(node.object, scope)
-        return { node: { ...node, object: object.node }, type: fieldType(node, object.type, node.field) }
+        const type = fieldType(node, object.type, node.field)
+        return { node: adapt({ ...node, object: object.node }, type), type }
       }
 
       case 'OptSelect': {
@@ -396,7 +478,8 @@ export function check(ast, config = null) {
         const object = walk(node.object, scope)
         // an optional receiver chains: its value is selected from, and a field that is itself optional nests
         const target = object.type.kind === 'optional' ? object.type.of : object.type
-        return { node: { ...node, object: object.node }, type: optional(fieldType(node, target, node.field)) }
+        const type = optional(fieldType(node, target, node.field))
+        return { node: adapt({ ...node, object: object.node }, type), type }
       }
 
       case 'Index':
@@ -409,7 +492,8 @@ export function check(ast, config = null) {
         const r = resolve(null, LIBRARY.operators.get('_[_]'), [target, index.type])
         let type = r ? r.type : mistyped(node, `cannot index ${format(target)} by ${format(index.type)}`)
         if (opt) type = optional(type)
-        return { node: { ...node, object: object.node, index: index.node }, type }
+        const out = { ...node, object: object.node, index: index.node }
+        return { node: target.kind === 'map' ? adapt(out, type) : out, type }
       }
 
       case 'OptElement': {
@@ -422,6 +506,7 @@ export function check(ast, config = null) {
 
       case 'List': {
         const elements = node.elements.map(e => walk(e, scope))
+        if (homogeneous) oneType(elements, 'elements of a list')
         const elem = elements.length === 0 ? DYN : elements.map(e => e.type).reduce(join)
         return { node: { ...node, elements: elements.map(e => e.node) }, type: list(elem) }
       }
@@ -433,6 +518,10 @@ export function check(ast, config = null) {
           if (k !== 'string' && k !== 'int' && k !== 'uint' && k !== 'bool' && k !== 'dyn') {
             mistyped(key.node.line !== undefined ? key.node : node, `a map key must be int, uint, bool or string, got ${format(key.type)}`)
           }
+        }
+        if (homogeneous) {
+          oneType(entries.map(e => e.key), 'keys of a map')
+          oneType(entries.map(e => e.value), 'values of a map')
         }
         const keyType = entries.length === 0 ? DYN : entries.map(e => e.key.type).reduce(join)
         const valueType = entries.length === 0 ? DYN : entries.map(e => e.value.type).reduce(join)
@@ -450,12 +539,27 @@ export function check(ast, config = null) {
     }
   }
 
+  // homogeneousAggregateLiterals, as cel-go has it: the parts of a literal are of one type, dyn fitting any part of
+  // one, as the empty list in [[1], []]; each part is held to the type of those before it, whatever their order
+  function oneType(parts, what) {
+    let type = null
+    for (const p of parts) {
+      if (type === null) { type = p.type; continue }
+      const wider = widen(type, p.type)
+      if (wider === null) {
+        fail(p.node.line !== undefined ? p.node : parts[0].node, `${what} literal must be of one type, got ${format(type)} and ${format(p.type)}`)
+      }
+      type = wider
+    }
+  }
+
+
   function walkIdent(node, scope) {
     const { name } = node
     if (RESERVED.has(name)) fail(node, `'${name}' is a reserved word and cannot be used as an identifier`)
     const bound = lookup(scope, name)
     if (bound !== undefined) return { node, type: bound }
-    if (variables !== null && variables.has(name)) return { node, type: variables.get(name) }
+    if (variables !== null && variables.has(name)) return { node: adapt({ ...node }, variables.get(name)), type: variables.get(name) }
     if (constants.has(name)) return { node, type: TAG_TYPES[constants.get(name).tag] ?? DYN }
     if (TYPE_NAMES.has(name)) {
       // without declarations, a variable of the activation may take a type's name: it wins where it is bound
@@ -522,7 +626,10 @@ export function check(ast, config = null) {
     }
     if (!r && !takesArity(custom, builtin, types.length)) fail(node, `no overload of '${name}' takes ${types.length} argument${types.length === 1 ? '' : 's'}`)
     if (!r) return { node: out, type: mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`) }
-    if (r.id !== undefined) out.overloadId = r.id
+    if (r.id !== undefined) {
+      out.overloadId = r.id
+      adapt(out, r.type)
+    }
     // a uint result of a bit function, or a uint whose type() is asked, is marked one as evaluation goes
     if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
       out.asUint = true
@@ -597,7 +704,10 @@ export function check(ast, config = null) {
     if (!r) {
       return { node: out, type: mistyped(node, `no matching overload for '${format(recv.type)}.${method}(${describeArgs(types.slice(1))})'`) }
     }
-    if (r.id !== undefined) out.overloadId = r.id
+    if (r.id !== undefined) {
+      out.overloadId = r.id
+      adapt(out, r.type)
+    }
     return { node: out, type: r.type }
   }
 
@@ -706,7 +816,10 @@ export function check(ast, config = null) {
     }
     const rest = args.slice(names.length)
     const twoVars = (out) => {
-      if (two) out.node.iterVar2 = names[1].name
+      if (two) {
+        out.node.iterVar2 = names[1].name
+        if (range.type.kind === 'map' && adapted(range.type.value)) out.node.adaptValue = range.type.value
+      }
       return out
     }
 

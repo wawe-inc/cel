@@ -7,7 +7,7 @@
 import { parseSignature, INT, UINT, DOUBLE } from './types.js'
 
 const NUMERIC = ['int', 'uint', 'double']
-const ORDERED = [...NUMERIC, 'string', 'bytes', 'bool', 'timestamp', 'duration']
+const ORDERED = [...NUMERIC, 'decimal', 'string', 'bytes', 'bool', 'timestamp', 'duration']
 
 function each(types, make) {
   return types.map(make)
@@ -19,8 +19,25 @@ function crossNumeric(make) {
   return out
 }
 
+// the decimal extension's overloads of an operator: with a decimal or an int a decimal, with a double a double;
+// `exact` false leaves the double out
+function decimalArithmetic(op, exact = true) {
+  const out = [`${op}(decimal, decimal): decimal`]
+  for (const t of ['int', 'uint']) out.push(`${op}(decimal, ${t}): decimal`, `${op}(${t}, decimal): decimal`)
+  if (exact) out.push(`${op}(decimal, double): double`, `${op}(double, decimal): double`)
+  return out
+}
+
+// how a decimal compares with, equals or is found among the other numbers
+function decimalAgainst(make) {
+  return NUMERIC.flatMap(t => [make('decimal', t), make(t, 'decimal')])
+}
+
 const OPERATORS = [
   ...each(NUMERIC, t => `_+_(${t}, ${t}): ${t}`),
+  ...decimalArithmetic('_+_'), ...decimalArithmetic('_-_'), ...decimalArithmetic('_*_'), ...decimalArithmetic('_/_'),
+  ...decimalArithmetic('_%_', false),
+  '-_(decimal): decimal',
   '_+_(string, string): string',
   '_+_(bytes, bytes): bytes',
   '_+_(list<A>, list<A>): list<A>',
@@ -47,15 +64,19 @@ const OPERATORS = [
   '_?_:_(bool, A, A): A',
   '_==_(A, A): bool',
   ...crossNumeric((a, b) => `_==_(${a}, ${b}): bool`),
+  ...decimalAgainst((a, b) => `_==_(${a}, ${b}): bool`),
   '_!=_(A, A): bool',
   ...crossNumeric((a, b) => `_!=_(${a}, ${b}): bool`),
+  ...decimalAgainst((a, b) => `_!=_(${a}, ${b}): bool`),
   ...['_<_', '_<=_', '_>_', '_>=_'].flatMap(op => [
     ...each(ORDERED, t => `${op}(${t}, ${t}): bool`),
     ...crossNumeric((a, b) => `${op}(${a}, ${b}): bool`),
+    ...decimalAgainst((a, b) => `${op}(${a}, ${b}): bool`),
   ]),
   '@in(A, list<A>): bool',
   '@in(A, map<A, B>): bool',
   ...crossNumeric((a, b) => `@in(${a}, list<${b}>): bool`),
+  ...decimalAgainst((a, b) => `@in(${a}, list<${b}>): bool`),
   ...crossNumeric((a, b) => `@in(${a}, map<${b}, B>): bool`),
   '_[_](list<A>, int): A',
   '_[_](list<A>, uint): A',
@@ -69,15 +90,21 @@ const FUNCTIONS = [
   'string.size(): int', 'bytes.size(): int', 'list<A>.size(): int', 'map<A, B>.size(): int',
 
   'int(int): int', 'int(uint): int', 'int(double): int', 'int(string): int', 'int(bool): int', 'int(timestamp): int',
-  'uint(uint): uint', 'uint(int): uint', 'uint(double): uint', 'uint(string): uint', 'uint(bool): uint',
+  'int(decimal): int',
+  'uint(uint): uint', 'uint(int): uint', 'uint(double): uint', 'uint(string): uint', 'uint(bool): uint', 'uint(decimal): uint',
   'double(double): double', 'double(int): double', 'double(uint): double', 'double(string): double', 'double(bool): double',
-  ...each(['string', 'int', 'uint', 'double', 'bool', 'bytes', 'timestamp', 'duration', 'null_type'], t => `string(${t}): string`),
+  'double(decimal): double',
+  ...each(['string', 'int', 'uint', 'double', 'bool', 'bytes', 'timestamp', 'duration', 'null_type', 'decimal'], t => `string(${t}): string`),
   'bool(bool): bool', 'bool(string): bool',
   'bytes(bytes): bytes', 'bytes(string): bytes',
   'type(A): type',
   'dyn(A): dyn',
   'timestamp(string): timestamp', 'timestamp(int): timestamp', 'timestamp(timestamp): timestamp',
   'duration(string): duration', 'duration(duration): duration',
+
+  // the decimal extension
+  'decimal(decimal): decimal', 'decimal(string): decimal', 'decimal(int): decimal', 'decimal(uint): decimal',
+  'decimal(double): decimal', 'isDecimal(string): bool',
 
   'string.contains(string): bool',
   'string.startsWith(string): bool',
@@ -112,12 +139,11 @@ const FUNCTIONS = [
     `timestamp.${m}(): int`, `timestamp.${m}(string): int`, `duration.${m}(): int`,
   ]),
 
-  ...each(NUMERIC, t => `math.abs(${t}): ${t}`),
-  ...each(NUMERIC, t => `math.sign(${t}): ${t}`),
-  'math.ceil(double): double', 'math.floor(double): double',
-  'math.round(double): double', 'math.trunc(double): double',
+  ...each([...NUMERIC, 'decimal'], t => `math.abs(${t}): ${t}`),
+  ...each([...NUMERIC, 'decimal'], t => `math.sign(${t}): ${t}`),
+  ...['math.ceil', 'math.floor', 'math.round', 'math.trunc'].flatMap(f => [`${f}(double): double`, `${f}(decimal): decimal`]),
   'math.isNaN(double): bool', 'math.isInf(double): bool', 'math.isFinite(double): bool',
-  ...each(NUMERIC, t => `math.sqrt(${t}): double`),
+  ...each([...NUMERIC, 'decimal'], t => `math.sqrt(${t}): double`),
   'math.bitAnd(int, int): int', 'math.bitAnd(uint, uint): uint',
   'math.bitOr(int, int): int', 'math.bitOr(uint, uint): uint',
   'math.bitXor(int, int): int', 'math.bitXor(uint, uint): uint',
@@ -125,8 +151,8 @@ const FUNCTIONS = [
   'math.bitShiftLeft(int, int): int', 'math.bitShiftLeft(uint, int): uint',
   'math.bitShiftRight(int, int): int', 'math.bitShiftRight(uint, int): uint',
   ...['math.max', 'math.min'].flatMap(f => [
-    ...each(NUMERIC, t => `${f}(${t}, ${t}): ${t}`),
-    ...each(NUMERIC, t => `${f}(list<${t}>): ${t}`),
+    ...each([...NUMERIC, 'decimal'], t => `${f}(${t}, ${t}): ${t}`),
+    ...each([...NUMERIC, 'decimal'], t => `${f}(list<${t}>): ${t}`),
   ]),
 
   'optional.of(A): optional<A>',
@@ -162,8 +188,11 @@ function group(signatures, operator = false) {
 
 const operators = group(OPERATORS, true).functions
 const { functions, methods } = group(FUNCTIONS)
+// the operators as they are without the decimal extension: what decides that arithmetic of an operand of dyn and
+// a uint runs as uint arithmetic, as it did before decimals could take it too
+const plainOperators = group(OPERATORS.filter(sig => !sig.includes('decimal')), true).functions
 
-export const LIBRARY = { operators, functions, methods }
+export const LIBRARY = { operators, plainOperators, functions, methods }
 
 /** Every name an environment's `library` may include or exclude. */
 export const LIBRARY_NAMES = new Set([...functions.keys(), ...methods.keys(), ...VARIADIC_NUMERIC, ...MACROS])

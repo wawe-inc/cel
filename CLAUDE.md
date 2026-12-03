@@ -44,6 +44,7 @@ src/checker.js     — macro expansion, name resolution, type inference; throws 
 src/compiler.js    — checked AST → bytecode; constant folding, short-circuit jumps, local slots for loops
 src/bytecode.js    — binary encode/decode with operand checks, Base64 ser/deser
 src/vm.js          — plain while/switch dispatch loops (not a class, for JIT), cost counter
+src/decimal.js     — the decimal extension's arithmetic: decimal.js's behaviour at 34 digits, bounded work per operation
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — declarations, library subset, limits
 src/index.js       — public API

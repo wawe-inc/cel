@@ -14,8 +14,10 @@ What the fork adds:
 - **A cost limit.** `limits.maxCost` bounds one evaluation: a loop's pass costs its body's instructions and a value built or read whole its size, so nested loops, doubled values and deep comparisons stop within milliseconds.
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
-- **The rest of CEL.** Optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order.
-- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,577 of the 1,726 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
+- **Exact decimals.** An extension type, `decimal`, behaves as decimal.js does at 34 significant digits, rounded half up: `position.qty * position.price == 0.3` holds where doubles would miss it, and a declared decimal reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal` as it is.
+- **Values in the host's forms.** A value declared `decimal`, `timestamp` or `duration` may be a string as JSON or a database gives it (`'1.5s'`, an RFC 3339 string, nanoseconds since the epoch), a `Date` or a `BigInt`: it is read as one where an expression reads it.
+- **The rest of CEL.** Nanosecond timestamps and durations, optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order, and cel-go's `homogeneousAggregateLiterals` option.
+- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,600 of the 1,744 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
 
@@ -93,15 +95,18 @@ The standalone functions leave types to evaluation, as cel-vm did, refusing only
 |----------|----------------|---------|
 | `int` / `uint` | `BigInt` | `42n` |
 | `double` | `number` | `3.14` |
+| `decimal` | a string of its digits, a `BigInt`, a `number`, or a decimal library's object (decimal.js, Prisma's `Decimal`) | `'5000.25'` |
 | `string` | `string` | `'hello'` |
 | `bool` | `boolean` | `true` |
 | `null` | `null` | `null` |
+| `timestamp` | `Date`, RFC 3339 string, or nanoseconds since the epoch as a `BigInt` or a string of digits | `'1751378410000000001'` |
+| `duration` | duration string, or nanoseconds as a `BigInt` or a string of digits | `'1.5s'` |
 | `list` | `Array` | `[1n, 2n, 3n]` |
 | `map` | `Map` or plain object | `new Map([['a', 1n]])` |
 | object type | plain object or `Map` | `{ qty: 1.5 }` |
 | `bytes` | `Uint8Array` | `new Uint8Array([0x48])` |
 
-An `int` is a `BigInt` and a `double` a `number`, and CEL does not mix them in arithmetic: declare amounts as `double` and write `2.0` where a double is meant.
+A `decimal`, `timestamp` or `duration` is read from these forms where it is declared, in an environment. An `int` is a `BigInt` and a `double` a `number`, and CEL does not mix them in arithmetic: write `2.0` where a double is meant, or declare amounts as `decimal`, which takes an int exactly (`qty * 2`). A decimal comes back as its string. See [DOCS.md](DOCS.md#activation-values).
 
 ### Errors
 
@@ -122,9 +127,9 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 
 ## Supported features
 
-- **Types:** `int` (64-bit via BigInt), `uint`, `double`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration`, `type`, and object types declared on an environment
+- **Types:** `int` (64-bit via BigInt), `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration` (to the nanosecond), `type`, and object types declared on an environment
 - **Operators:** `+ - * / % **`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
-- **Functions:** `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
+- **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
 - **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
 - **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
 - **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`captured.all(k, v, v >= 0.0)`)
@@ -161,7 +166,7 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 
 ## cel-spec conformance
 
-1,577 of the 1,726 cel-spec conformance tests ported pass, and all 325 marcbachmann/cel-js compatibility tests. Of the 149 left, 113 need protobuf messages, 17 want an unknown method to fail at evaluation rather than at compile time, 8 qualified names, 5 nanosecond timestamps, 5 first-class type values, and one an unknown function at evaluation (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
+1,600 of the 1,744 cel-spec conformance tests ported pass, and all 325 marcbachmann/cel-js compatibility tests. Of the 144 left, 113 need protobuf messages, 17 want an unknown method to fail at evaluation rather than at compile time, 8 qualified names, 5 first-class type values, and one an unknown function at evaluation (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
 
 ### Divergences
 
@@ -170,11 +175,12 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
 | **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment the checker's types make uint arithmetic run as uint; without one, only uint literals and `uint()` results are tracked | Distinct | A `BigInt` does not say which it is |
 | **Regex** | JS `RegExp` | RE2 | No native RE2 in JS; backtracking is not bounded, so leave `matches` out for untrusted expressions |
-| **Timestamps** | Millisecond precision | Nanosecond | Native `Date` |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
 | **Qualified names** | A variable is named by an identifier; `a.b.c` is `a`'s field `b`'s field `c` | Resolves to the longest declared prefix, such as a variable `a.b` | Containers and qualified names serve protobuf packages |
 | **Extensions** | A string indexes by code point (`"abc"[1]`); `int`, `uint` and `double` take a bool | Neither | Kept from cel-vm |
+| **Decimals** | A `decimal` type as decimal.js has it at 34 digits, its operators and `decimal()`, `isDecimal()`; a remainder of a quotient past 34 digits and a value past 100 digits are refused, and `decimal()` reads decimal digits only, not decimal.js's `0x`, `_`, `Infinity` or `NaN` | No decimal type | Exact amounts; an extension, as cel-go's are, that leaves the rest as it is: its overloads apply only where an operand is a decimal |
+| **Declared values** | A declared `decimal`, `timestamp` or `duration` is read from a string, a `Date` or a `BigInt` of the host | Values of the type | How a JS host passes them is the binding's to say |
 | **`strings.quote`** | Control characters other than `\a \b \f \n \r \t \v` as `\xHH` | cel-go writes them as they are | The result prints as it reads |
 
 ## Architecture

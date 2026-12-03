@@ -104,10 +104,13 @@ const env = new Environment({
     maxCost: 1_000_000,       // max cost of one evaluation, a few milliseconds of work (default: no limit)
   },
   library: { exclude: ['matches'] },  // or { include: [...] }
+  homogeneousAggregateLiterals: true, // refuse [1, "a"] (default: false)
 })
 ```
 
 The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost` is enforced at evaluation and throws `EvaluationError` (see [Limits](#limits-and-untrusted-expressions)).
+
+`homogeneousAggregateLiterals`, as cel-go's option of that name, refuses a list or map literal whose elements, keys or values are of more than one type: `[position.asset, position.qty]` is a `CheckError` rather than a `list<dyn>`. `dyn` and an empty literal fit any type.
 
 ### `env.registerVariable(name, type)`
 
@@ -301,10 +304,11 @@ A type is written as a string:
 |------|--------|
 | `int`, `uint` | `BigInt` |
 | `double` | `number` |
+| `decimal` | a decimal as decimal.js has it, at 34 significant digits (see [Decimals](#decimals)); the host gets its string |
 | `bool`, `string` | `boolean`, `string` |
 | `bytes` | `Uint8Array` |
 | `null_type` | `null` |
-| `timestamp`, `duration` | values of `timestamp()` and `duration()` |
+| `timestamp`, `duration` | values of `timestamp()` and `duration()`, to the nanosecond |
 | `list<T>` | `Array` of T; `list` alone is `list<dyn>` |
 | `map<K, V>` | `Map`, or a plain object for string keys; `map` alone is `map<dyn, dyn>` |
 | `optional<T>` | values of `optional.of()` and the `?.` / `[?…]` operators |
@@ -314,9 +318,10 @@ A type is written as a string:
 
 The checker follows CEL's standard overloads:
 
-- Arithmetic takes two operands of one numeric type: `double * int` is refused, `double * 2.0` is not. Comparisons take any two numbers: `equity > 3` checks.
+- Arithmetic takes two operands of one numeric type: `double * int` is refused, `double * 2.0` is not. Comparisons take any two numbers: `equity > 3` checks. A decimal takes an int or a uint as well, exactly, and a double as a double: `qty * 2` of a decimal `qty` is a decimal, `qty * 1.5` a double.
 - The two branches of `?:` are of one type; `null` stands for an object, an optional or `dyn`.
-- A list or map literal of mixed elements is a `list<dyn>` or `map<…, dyn>`.
+- A list or map literal of mixed elements is a `list<dyn>` or `map<…, dyn>`, or a `CheckError` with `homogeneousAggregateLiterals`.
+- A map's key, in a declared type as in a literal, is an `int`, `uint`, `bool` or `string`: `registerVariable('m', 'map<decimal, int>')` throws `EnvironmentError`.
 - `has(x.f)` takes a field of a map, an object type (which must have the field) or `dyn`.
 - A macro's loop variable takes the element type of a list, or the key type of a map.
 - Type names are values: `type(x) == double`. In permissive mode, a variable of the activation of a type's name (`list`, `map`, `int`…) is read where it is bound.
@@ -330,7 +335,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. Once an evaluation has made a decimal, a custom function's arguments are converted for the host, each list and map charged its length. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -340,7 +345,7 @@ new Environment({
 })
 ```
 
-The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
+The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
 
@@ -378,15 +383,22 @@ Pass variables as a plain object. Use the correct JavaScript types:
 |----------|----------------|---------|
 | `int` / `uint` | `BigInt` | `42n` |
 | `double` | `number` | `3.14` |
+| `decimal` | a string of its digits, a `BigInt`, a `number`, or an object of a decimal library (decimal.js, Prisma's `Decimal`, big.js, bignumber.js), read by its `toString()` | `'5000.25'` |
 | `string` | `string` | `'hello'` |
 | `bool` | `boolean` | `true` |
+| `bytes` | `Uint8Array` | `new Uint8Array([0x48])` |
 | `null` | `null` | `null` |
+| `timestamp` | a `Date`, an RFC 3339 string, nanoseconds since the Unix epoch as a `BigInt` or a string of digits, or `{ __celTimestamp: true, ms, ns? }` | `'1751378410000000001'` |
+| `duration` | a duration string, nanoseconds as a `BigInt` or a string of digits, or `{ __celDuration: true, ms, ns? }` | `'1.5s'` |
 | `list` | `Array` | `[1n, 2n, 3n]` |
 | `map` | `Map` or plain object | `new Map([['a', 1n]])` |
 | object type | plain object or `Map` | `{ qty: 1.5 }` |
 
 A plain object is read by its own properties only, and is a map to `[]`, `in`, `size()`, iteration and `==` alike. A `Map` is read by its own `has()` and `get()`, so a subclass may give keys it does not hold a value. A variable missing from the activation (`undefined`) is an error where it is read.
-| `bytes` | `Uint8Array` | `new Uint8Array([0x48])` |
+
+In an environment, a value declared `decimal`, `timestamp` or `duration` may be in any of the forms above: it is read as one where an expression reads it, so the host passes its data as JSON or a database gives it. A variable or field is converted as it is read, a list whole (it is charged its length), a map's values and an object's fields one by one, so a `Map` subclass keeps what it gives for a key it does not hold. A value that is none is an error where it is read: `not a decimal: 'many'`. Without declarations nothing is converted: a string stays a string. An `int` stays a `BigInt`: converting every read of one would slow a typed expression by a tenth to a fifth.
+
+What the VM gives back is in its own forms: a decimal as its string (in a list, a map or an optional as well), a timestamp as `{ __celTimestamp: true, ms, ns }` and a duration as `{ __celDuration: true, ms, ns }`, `ms` the whole milliseconds, floored, and `ns` the nanoseconds past them. A custom function is given a decimal as its string, and what it returns of a declared `decimal` is read as one.
 
 ---
 
@@ -396,10 +408,12 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `int(x)` | Convert to int (from uint, double, a string of decimal digits, timestamp → Unix seconds rounded down); out of range is an error |
-| `uint(x)` | Convert to uint (from int, double, a string of decimal digits); out of range is an error |
-| `double(x)` | Convert to double (from int, uint, or a string as Go's `ParseFloat` reads it: `"1e3"`, `"1_000"`, `"0x1p3"`, `"-Inf"`, `"NaN"`; no spaces) |
-| `string(x)` | Convert to string: a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a timestamp as RFC 3339 in UTC without trailing zeros (`"2024-01-01T00:00:00.25Z"`), a duration in seconds (`"5400s"`, `"1.25s"`) |
+| `int(x)` | Convert to int (from uint, double, decimal toward zero, a string of decimal digits, timestamp → Unix seconds rounded down); out of range is an error |
+| `uint(x)` | Convert to uint (from int, double, decimal toward zero, a string of decimal digits); out of range or a negative decimal is an error |
+| `double(x)` | Convert to double (from int, uint, the nearest of a decimal, or a string as Go's `ParseFloat` reads it: `"1e3"`, `"1_000"`, `"0x1p3"`, `"-Inf"`, `"NaN"`; no spaces) |
+| `decimal(x)` | Convert to decimal, exactly (from a string of digits with a point or an exponent, `"-12.5"`, `"1e3"`, 100 significant digits at most; from int and uint; from a double as its shortest decimal, `0.1` → `0.1`) |
+| `isDecimal(s)` | Whether `decimal(s)` would read the string |
+| `string(x)` | Convert to string: a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a decimal as decimal.js writes it (`"5000.25"`, `"1e+21"`), a timestamp as RFC 3339 in UTC without trailing zeros (`"2024-01-01T00:00:00.000000001Z"`), a duration in seconds (`"5400s"`, `"1.000000001s"`) |
 | `bool(x)` | Convert to bool (from `"true"`, `"TRUE"`, `"True"`, `"t"`, `"1"` and the same for false) |
 | `bytes(x)` | Convert to bytes (from string → UTF-8 encoded) |
 | `type(x)` | Returns the type of `x`, which equals a type name: `type(1) == int` |
@@ -409,8 +423,8 @@ A plain object is read by its own properties only, and is a map to `[]`, `in`, `
 
 | Function | Description |
 |----------|-------------|
-| `timestamp(s)` | Parse an RFC 3339 string as Go does: `"2024-01-01T09:30:00Z"`, an upper-case `T` and `Z`, a fraction of any length (read to the millisecond), `Z` or `±HH:MM`; a day, hour or offset out of range is an error |
-| `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`; 64 characters at most) |
+| `timestamp(s)` | Parse an RFC 3339 string as Go does: `"2024-01-01T09:30:00Z"`, an upper-case `T` and `Z`, a fraction of any length (read to the nanosecond), `Z` or `±HH:MM`; a day, hour or offset out of range is an error |
+| `duration(s)` | Parse a Go-style duration string (`"1h30m"`, `"300s"`, `"1.5ns"` cut to `"1ns"`; 64 characters at most), to the nanosecond, within ±315,576,000,000.999999999 seconds |
 | `size(x)` | Returns length of string (code points), bytes, list, or map |
 
 ### Optional Types
@@ -464,9 +478,9 @@ All string indexing uses Unicode code-point semantics per cel-spec (not UTF-16 c
 
 | Clause | Takes | Writes |
 |--------|-------|--------|
-| `%s` | any value but an optional | a string as it is; a double in decimal digits; a list as `[a, b]` and a map as `{k: v}`, keys sorted; a timestamp and a duration as `string()` writes them |
-| `%d` | int, uint, double | decimal digits |
-| `%f` / `%.Nf` | int, uint, double | fixed point, `N` digits after the point (6 by default, 100 at most), ties to even |
+| `%s` | any value but an optional | a string as it is; a double in decimal digits; a list as `[a, b]` and a map as `{k: v}`, keys sorted; a decimal, a timestamp and a duration as `string()` writes them |
+| `%d` | int, uint, double, a whole decimal | decimal digits |
+| `%f` / `%.Nf` | int, uint, double, decimal | fixed point, `N` digits after the point (6 by default, 100 at most), ties to even; a decimal exactly, half up, as decimal.js's `toFixed` |
 | `%e` / `%.Ne` | int, uint, double | scientific, `1.052033e+03` |
 | `%b` | int, uint, bool | binary |
 | `%o` | int, uint | octal |
@@ -547,6 +561,8 @@ run('ts.getHours("America/New_York")', { ts: { __celTimestamp: true, ms: Date.no
 
 **Type conversions:** `int(timestamp)` → Unix seconds, `string(timestamp)` → RFC 3339 in UTC.
 
+Timestamps hold nanoseconds, from `0001-01-01T00:00:00Z` to `9999-12-31T23:59:59.999999999Z`, and durations reach ±315,576,000,000.999999999 seconds, as protobuf's `Timestamp` and `Duration` do and cel-spec has them: the difference of any two timestamps is a duration.
+
 ---
 
 ## Duration Methods
@@ -558,12 +574,12 @@ Duration accessors return **total** values per cel-spec (not modular): `duration
 | `d.getHours()` | Total hours |
 | `d.getMinutes()` | Total minutes |
 | `d.getSeconds()` | Total seconds |
-| `d.getMilliseconds()` | Milliseconds within the second, with the duration's sign: `duration("1.5s")` gives `500` |
+| `d.getMilliseconds()` | Milliseconds within the second, with the duration's sign: `duration("1.5s")` gives `500`, `duration("-1.5s")` `-500` |
 | `-d` | The duration negated |
 
 Duration accessors do not accept timezone arguments.
 
-**Type conversion:** `string(duration)` → seconds (`"3730s"`, `"1.25s"`).
+**Type conversion:** `string(duration)` → seconds (`"3730s"`, `"1.25s"`, `"-0.000000001s"`). Each getter takes the whole duration in nanoseconds toward zero.
 
 ---
 
@@ -575,27 +591,27 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 
 | Function | Description |
 |----------|-------------|
-| `math.greatest(a, b, ...)` | Returns the greatest number. Accepts 1–N numbers or a single list of them; a NaN among them is an error |
+| `math.greatest(a, b, ...)` | Returns the greatest number (int, uint, double, decimal). Accepts 1–N numbers or a single list of them; a NaN among them is an error |
 | `math.least(a, b, ...)` | Returns the least number. Accepts 1–N numbers or a single list of them; a NaN among them is an error |
-| `math.max(a, b)` | Returns the maximum of two values |
-| `math.min(a, b)` | Returns the minimum of two values |
+| `math.max(a, b)` | Returns the maximum of two values of one type, or of a list |
+| `math.min(a, b)` | Returns the minimum of two values of one type, or of a list |
 
 ### Rounding
 
 | Function | Description |
 |----------|-------------|
-| `math.ceil(x)` | Ceiling (double → double) |
-| `math.floor(x)` | Floor (double → double) |
-| `math.round(x)` | Round to nearest, half away from zero (double → double) |
-| `math.trunc(x)` | Truncate toward zero (double → double) |
+| `math.ceil(x)` | Ceiling (double → double, decimal → decimal) |
+| `math.floor(x)` | Floor (double → double, decimal → decimal) |
+| `math.round(x)` | Round to nearest, half away from zero (double → double, decimal → decimal) |
+| `math.trunc(x)` | Truncate toward zero (double → double, decimal → decimal) |
 
 ### Numeric
 
 | Function | Description |
 |----------|-------------|
-| `math.abs(x)` | Absolute value (int/uint/double). Note: `math.abs(-2^63)` returns an overflow error |
+| `math.abs(x)` | Absolute value (int/uint/double/decimal). Note: `math.abs(-2^63)` returns an overflow error |
 | `math.sign(x)` | Returns -1, 0, or 1 (same type as input) |
-| `math.sqrt(x)` | Square root as a double (int/uint/double); `NaN` of a negative number |
+| `math.sqrt(x)` | Square root as a double (int/uint/double/decimal); `NaN` of a negative number |
 
 ### Testing
 
@@ -615,6 +631,43 @@ All `math.*` functions are namespace-qualified. They are resolved at compile tim
 | `math.bitNot(a)` | Bitwise NOT. Note: on uint values, returns a signed result |
 | `math.bitShiftLeft(a, n)` | Left shift of a 64-bit word: `n` of 64 or more gives 0, a negative `n` is an error |
 | `math.bitShiftRight(a, n)` | Logical right shift of a 64-bit word, as cel-go's |
+
+---
+
+## Decimals
+
+The decimal extension adds a type, `decimal`, for amounts that must be exact: `0.1 + 0.2` of doubles is not `0.3`, of decimals it is. A decimal behaves as [decimal.js](https://github.com/MikeMcl/decimal.js) has it, the decimal library of JavaScript, configured to 34 significant digits: a value read keeps its digits, and the result of arithmetic is rounded to 34 significant digits, half up (`2 / 3` is `0.6666666666666666666666666666666667`). The test suite checks every operation against decimal.js itself.
+
+```js
+const env = new Environment()
+  .registerType('Position', { qty: 'decimal', price: 'decimal' })
+  .registerVariable('position', 'Position')
+
+env.run('position.qty * position.price', { position: { qty: '3', price: '0.1' } })        // '0.3'
+env.run('position.qty * position.price == 0.3', { position: { qty: '3', price: '0.1' } }) // true
+```
+
+| Operation | Result |
+|-----------|--------|
+| decimal `+ - * /` decimal, int or uint | decimal, rounded to 34 significant digits, half up |
+| decimal `%` decimal, int or uint | the remainder of a truncated division, with the dividend's sign, rounded alike; an error where the quotient would need more than 34 digits |
+| decimal `+ - * /` double | double |
+| `-` decimal, `math.abs`, `math.sign` | decimal, exact |
+| `math.ceil`, `math.floor`, `math.round` (half away from zero), `math.trunc` | a whole decimal, exact |
+| `math.max`, `math.min`, `math.greatest`, `math.least` | decimal |
+| `math.sqrt` | double |
+| `== != < <= > >=` and `in` with any number | as their values compare; with a double, as the double the decimal is nearest, and between the infinities |
+| `sort()`, `sortBy`, `distinct()` | by value, `distinct()` against ints and doubles as well |
+| `decimal(x)`, `isDecimal(s)`, `double(d)`, `int(d)`, `uint(d)`, `string(d)` | see [Type Conversions](#type-conversions) |
+| `type(d)` | `decimal` |
+
+A decimal keeps 100 significant digits at most; a longer one is an error. An exponent past 6144 is an error (`decimal overflow`, where decimal.js gives `Infinity`), and a value below 1e-6176 is zero, as decimal.js's `maxE` and `minE` make them. A decimal is written as decimal.js writes it: in full below 1e21 and down to 1e-30 (`0.00000001`), with an exponent beyond (`1e+21`, `1.5e-31`).
+
+`decimal()` reads digits, a point and an exponent: decimal.js also reads hexadecimal, binary and octal (`"0x10"`), `_` between digits, `Infinity` and `NaN`, in none of which an amount is written, so `isDecimal()` is false of them. Two things decimal.js does are refused, as they would let an expression run long: a remainder whose whole quotient needs more than 34 digits, which General Decimal Arithmetic calls division impossible, and a value of more than 100 digits. Every other operation takes about as long whatever its operands: an operand too small to change a sum stands in as the least value that rounds alike, so `decimal("1e6000") + decimal("1e-6000")` is no slower than `1 + 1`.
+
+No literal is a decimal: `decimal("0.1")` makes one, as a declared field or variable reads one. A decimal is no map key, and has no fields. In an environment, a map or an object the host gave that holds declared decimals, timestamps or durations is not compared whole (`position == positions[0]` is a `CheckError`): they would be compared as the host wrote them, `'1.0'` unequal to `'1'`, so compare them one by one. One compares with `null` and `optional.none()`, and what the expression built itself compares whole (`{"a": duration("1s")} == {"a": duration("1000ms")}`). `distinct()` and the `sets` functions over objects, and `format`'s `%s` of a map or an object, take them as the host wrote them.
+
+CEL has no decimal type; the extension is this library's own, and leaves the rest of the language as it is: its overloads apply where an operand is or holds a decimal, so `dyn + 1` is an `int` as before. `library: { exclude: ['decimal', 'isDecimal'] }` leaves its functions out.
 
 ---
 

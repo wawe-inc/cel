@@ -192,6 +192,7 @@ describe('type checker — permissive environment', () => {
   it('types undeclared variables as dyn', () => {
     const env = new Environment()
     assert.equal(env.check('x + 1'), 'int')
+    assert.equal(env.check('x < 1'), 'bool')
     assert.equal(env.check('x + y'), 'dyn')
     assert.equal(env.check('x.y.z'), 'dyn')
   })
@@ -398,5 +399,48 @@ describe('qualified names', () => {
   it('a variable of a namespace\'s name shadows it', () => {
     const env = new Environment().registerVariable('math', 'map<string, double>')
     assert.equal(env.run('math.pi', { math: { pi: 3.14 } }), 3.14)
+  })
+})
+
+describe('type checker — homogeneousAggregateLiterals', () => {
+  const env = new Environment({ homogeneousAggregateLiterals: true })
+    .registerType('Position', { qty: 'double', asset: 'string' })
+    .registerVariable('position', 'Position')
+  it('refuses a literal of more than one type', () => {
+    assert.throws(() => env.check('[position.asset, position.qty]'), /elements of a list literal must be of one type, got string and double/)
+    assert.throws(() => env.check('[1, 2.0]'), /got int and double/)
+    assert.throws(() => env.check('{"a": 1, "b": "x"}'), /values of a map literal/)
+    assert.throws(() => env.check('{1: "a", "b": "c"}'), /keys of a map literal/)
+  })
+  it('lets dyn and an empty literal fit any', () => {
+    assert.equal(env.check('[[1], []]'), 'list<dyn>')
+    assert.equal(env.check('[dyn(1), "a"]'), 'list<dyn>')
+    assert.equal(env.check('[position, null]'), 'list<Position>')
+  })
+  it('holds each part to the type of those before it, whatever their order', () => {
+    assert.equal(env.check('[dyn(1), 1, "a"]'), 'list<dyn>')
+    assert.equal(env.check('[1, dyn(1), "a"]'), 'list<dyn>')
+    assert.throws(() => env.check('[1, 2, "a"]'), /got int and string/)
+  })
+  it('is off by default, as in cel-go', () => {
+    assert.equal(new Environment().check('[1, "a"]'), 'list<dyn>')
+  })
+  it('takes a boolean only', () => {
+    assert.throws(() => new Environment({ homogeneousAggregateLiterals: 'yes' }), /must be a boolean/)
+  })
+})
+
+describe('type checker — the decimal extension\'s overloads', () => {
+  it('apply where an operand is or holds a decimal, so dyn arithmetic picks an overload as before', () => {
+    const env = new Environment()
+      .registerVariable('x', 'dyn')
+      .registerVariable('d', 'decimal')
+      .registerFunction('f(int): string', n => `int:${n}`)
+      .registerFunction('f(string): string', s => `string:${s}`)
+    assert.equal(env.check('x + 1'), 'int')
+    assert.equal(env.run('f(x + 1)', { x: 1n }), 'int:2')
+    assert.equal(env.check('d + 1'), 'decimal')
+    assert.equal(env.check('x + d'), 'dyn')
+    assert.equal(env.check('1 in [d]'), 'bool')
   })
 })

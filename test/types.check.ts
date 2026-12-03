@@ -6,6 +6,7 @@ import {
   Environment,
   LexError, ParseError, CheckError, CompileError, EvaluationError,
   EnvironmentError, BytecodeError,
+  type CelTimestamp, type CelDuration,
 } from '../src/index.js'
 
 // --- Core API ---
@@ -74,3 +75,12 @@ const typed = new Environment({
 const resultType: string = typed.check('orders.exists(o, o.qty > 1.0)')
 const call: (activation?: Record<string, unknown>) => unknown = typed.program('size(orders)')
 const narrowed = new Environment({ library: { include: ['size', 'exists'] } })
+
+// --- Decimals and values in the host's forms ---
+
+const money = new Environment({ homogeneousAggregateLiterals: true })
+  .registerType('Position', { qty: 'decimal', openedAt: 'timestamp' })
+  .registerVariable('position', 'Position')
+const notional: unknown = money.run('position.qty * 2', { position: { qty: '1.5', openedAt: '1751378410000000000' } })
+const opened: CelTimestamp = { __celTimestamp: true, ms: 1751378410000, ns: 1 }
+const held: CelDuration = { __celDuration: true, ms: 1500 }

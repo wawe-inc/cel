@@ -8,6 +8,9 @@
 // STORE_LOCAL read and write a slot, so nested loops keep their variables apart.
 
 import { OP, BUILTIN } from './bytecode.js'
+import * as D from './decimal.js'
+import { Decimal, DecimalError } from './decimal.js'
+import { parseType, TypeParseError } from './types.js'
 
 // ---------------------------------------------------------------------------
 // EvaluationError
@@ -32,15 +35,23 @@ function isBool(v)   { return typeof v === 'boolean' }
 function isList(v)   { return Array.isArray(v) }
 function isMap(v)    { return v instanceof Map }
 function isBytes(v)  { return v instanceof Uint8Array }
-// a timestamp or a duration of the activation is taken only within the range the VM makes them in, so one forged
-// from data (JSON can spell the marker) cannot take a date function out of range
+// A timestamp or a duration is { ms, ns }: whole milliseconds, floored, and the nanoseconds past them, 0 to
+// 999,999, which a host may leave out. One of the activation is taken only within the range the VM makes them in,
+// so one forged from data (JSON can spell the marker) cannot take a date function out of range.
 function isTimestamp(v) {
   return v !== null && typeof v === 'object' && v.__celTimestamp === true &&
-    typeof v.ms === 'number' && v.ms >= MIN_TS_MS && v.ms <= MAX_TS_MS
+    Number.isInteger(v.ms) && v.ms >= MIN_TS_MS && v.ms <= MAX_TS_MS && validNs(v.ns)
 }
 function isDuration(v) {
   return v !== null && typeof v === 'object' && v.__celDuration === true &&
-    typeof v.ms === 'number' && v.ms >= MIN_DUR_MS && v.ms <= MAX_DUR_MS
+    Number.isInteger(v.ms) && v.ms >= MIN_DUR_MS && v.ms <= MAX_DUR_MS && validNs(v.ns) &&
+    (v.ms > MIN_DUR_MS || nsOf(v) > 0)
+}
+function validNs(ns) {
+  return ns === undefined || (Number.isInteger(ns) && ns >= 0 && ns < 1000000)
+}
+function nsOf(v) {
+  return v.ns === undefined ? 0 : v.ns
 }
 function isOpt(v)    { return v !== null && typeof v === 'object' && v.__celOptional === true }
 function isError(v)  { return v !== null && typeof v === 'object' && v.__celError === true }
@@ -60,7 +71,7 @@ const QUOTE_ESCAPES = {
 // there, so nothing of a prototype can be read.
 function isStruct(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Map) &&
-    !(v instanceof Uint8Array) && v.__celTimestamp !== true && v.__celDuration !== true &&
+    !(v instanceof Uint8Array) && !(v instanceof Decimal) && v.__celTimestamp !== true && v.__celDuration !== true &&
     v.__celOptional !== true && v.__celError !== true && v.__iter !== true
 }
 
@@ -78,7 +89,8 @@ function costExceeded(maxCost, pc) {
 
 // The cost a builtin or a deep comparison may still spend, set by the dispatch loop before it calls one: work
 // that grows with what it reads (equality of nested lists, a joined or replaced string) is charged as it goes,
-// so it stops at the limit instead of after it. A call never re-enters the VM inside these, so one global serves.
+// so it stops at the limit instead of after it. Only a custom function re-enters the VM inside these, and
+// callCustom puts back what was spent before it ran, so one global serves.
 let budget = Infinity
 let spent = 0
 let budgetMax = Infinity
@@ -208,6 +220,7 @@ function celTypeName(v) {
   if (isTimestamp(v))         return 'google.protobuf.Timestamp'
   if (isDuration(v))          return 'google.protobuf.Duration'
   if (isOpt(v))              return 'optional'
+  if (v instanceof Decimal)  return 'decimal'
   return 'unknown'
 }
 
@@ -234,12 +247,10 @@ function checkUintOverflow(v) {
 // ---------------------------------------------------------------------------
 const MIN_TS_MS = -62135596800000   // 0001-01-01T00:00:00Z
 const MAX_TS_MS = 253402300799999   // 9999-12-31T23:59:59.999Z
-const MAX_DUR_MS = 315576000000000  // +315576000000s
-const MIN_DUR_MS = -315576000000000 // -315576000000s
-// Go's time.Duration is int64 nanoseconds; max ~9.22e18 ns = ~9.22e9 seconds
-// Timestamp subtraction in cel-go overflows when converting seconds to nanos
-const MAX_TS_DUR_MS = 9223372036854  // floor(MaxInt64 / 1e6) ms
-const MIN_TS_DUR_MS = -9223372036854
+// a duration within ±315,576,000,000.999999999s, as protobuf's Duration and cel-spec have it: the greatest is these
+// milliseconds and 999,999 ns past them, the least these and 1 ns past them
+const MAX_DUR_MS = 315576000000999
+const MIN_DUR_MS = -315576000001000
 
 // ---------------------------------------------------------------------------
 // Arithmetic helpers
@@ -258,21 +269,10 @@ function celAdd(a, b) {
     result.set(b, a.length)
     return result
   }
-  if (isTimestamp(a) && isDuration(b)) {
-    const ms = a.ms + b.ms
-    if (ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
-    return { __celTimestamp: true, ms }
-  }
-  if (isDuration(a) && isTimestamp(b)) {
-    const ms = a.ms + b.ms
-    if (ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
-    return { __celTimestamp: true, ms }
-  }
-  if (isDuration(a) && isDuration(b)) {
-    const ms = a.ms + b.ms
-    if (ms < MIN_DUR_MS || ms > MAX_DUR_MS) return celError('duration overflow')
-    return { __celDuration: true, ms }
-  }
+  if (a instanceof Decimal || b instanceof Decimal) return decimalArith('+', a, b)
+  if (isTimestamp(a) && isDuration(b)) return timeSum(a, b, 1, true)
+  if (isDuration(a) && isTimestamp(b)) return timeSum(b, a, 1, true)
+  if (isDuration(a) && isDuration(b)) return timeSum(a, b, 1, false)
   return celError(`no such overload: ${celTypeName(a)} + ${celTypeName(b)}`)
 }
 
@@ -281,22 +281,32 @@ function celSub(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return checkIntOverflow(a - b)
   if (isNum(a) && isNum(b)) return a - b
-  if (isTimestamp(a) && isDuration(b)) {
-    const ms = a.ms - b.ms
-    if (ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
-    return { __celTimestamp: true, ms }
-  }
+  if (a instanceof Decimal || b instanceof Decimal) return decimalArith('-', a, b)
+  if (isTimestamp(a) && isDuration(b)) return timeSum(a, b, -1, true)
   if (isTimestamp(a) && isTimestamp(b)) {
-    const ms = a.ms - b.ms
-    if (ms < MIN_TS_DUR_MS || ms > MAX_TS_DUR_MS) return celError('duration overflow')
-    return { __celDuration: true, ms }
+    // any two timestamps are within a duration of one another
+    const [ms, ns] = carry(a.ms - b.ms, nsOf(a) - nsOf(b))
+    return { __celDuration: true, ms, ns }
   }
-  if (isDuration(a) && isDuration(b)) {
-    const ms = a.ms - b.ms
-    if (ms < MIN_DUR_MS || ms > MAX_DUR_MS) return celError('duration overflow')
-    return { __celDuration: true, ms }
-  }
+  if (isDuration(a) && isDuration(b)) return timeSum(a, b, -1, false)
   return celError(`no such overload: ${celTypeName(a)} - ${celTypeName(b)}`)
+}
+
+function carry(ms, ns) {
+  if (ns >= 1000000) return [ms + 1, ns - 1000000]
+  if (ns < 0) return [ms - 1, ns + 1000000]
+  return [ms, ns]
+}
+
+// t ± d, a timestamp or a duration as t is
+function timeSum(t, d, sign, timestamp) {
+  const [ms, ns] = carry(t.ms + sign * d.ms, nsOf(t) + sign * nsOf(d))
+  if (timestamp) {
+    if (ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
+    return { __celTimestamp: true, ms, ns }
+  }
+  if (ms < MIN_DUR_MS || ms > MAX_DUR_MS || (ms === MIN_DUR_MS && ns === 0)) return celError('duration overflow')
+  return { __celDuration: true, ms, ns }
 }
 
 function celMul(a, b) {
@@ -304,6 +314,7 @@ function celMul(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return checkIntOverflow(a * b)
   if (isNum(a) && isNum(b)) return a * b
+  if (a instanceof Decimal || b instanceof Decimal) return decimalArith('*', a, b)
   return celError(`no such overload: ${celTypeName(a)} * ${celTypeName(b)}`)
 }
 
@@ -315,6 +326,7 @@ function celDiv(a, b) {
     return checkIntOverflow(a / b)
   }
   if (isNum(a) && isNum(b)) return a / b
+  if (a instanceof Decimal || b instanceof Decimal) return decimalArith('/', a, b)
   return celError(`no such overload: ${celTypeName(a)} / ${celTypeName(b)}`)
 }
 
@@ -327,6 +339,7 @@ function celMod(a, b) {
     if (a === INT64_MIN && b === -1n) return celError('integer overflow')
     return a % b
   }
+  if (a instanceof Decimal || b instanceof Decimal) return decimalArith('%', a, b)
   return celError(`no such overload: ${celTypeName(a)} % ${celTypeName(b)}`)
 }
 
@@ -343,10 +356,56 @@ function celPow(a, b) {
   return celError(`no such overload: ${celTypeName(a)} ** ${celTypeName(b)}`)
 }
 
+// The decimal extension's arithmetic, where an operand is a decimal: with a decimal or an int it is exact, with a
+// double it is the double's
+function decimalArith(op, a, b) {
+  if (isNum(a) || isNum(b)) {
+    const x = a instanceof Decimal ? D.toDouble(a) : a
+    const y = b instanceof Decimal ? D.toDouble(b) : b
+    if (isNum(x) && isNum(y) && op !== '%') return op === '+' ? x + y : op === '-' ? x - y : op === '*' ? x * y : x / y
+    return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
+  }
+  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : null
+  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : null
+  if (x === null || y === null) return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
+  try {
+    switch (op) {
+      case '+': return D.add(x, y)
+      case '-': return D.sub(x, y)
+      case '*': return D.mul(x, y)
+      case '/': return D.div(x, y)
+      default:  return D.mod(x, y)
+    }
+  } catch (e) {
+    if (e instanceof DecimalError) return celError(e.message)
+    throw e
+  }
+}
+
+// How a decimal compares with a number: -1, 0 or 1, NaN against a NaN, null against anything else
+function decimalCompare(a, b) {
+  if (isNum(a) || isNum(b)) {
+    if (!isNumber(a) || !isNumber(b)) return null
+    // a decimal is finite, though its nearest double may not be: it lies between the infinities
+    if (a === Infinity || b === -Infinity) return Number.isNaN(b) || Number.isNaN(a) ? NaN : 1
+    if (a === -Infinity || b === Infinity) return Number.isNaN(b) || Number.isNaN(a) ? NaN : -1
+    const x = a instanceof Decimal ? D.toDouble(a) : a
+    const y = b instanceof Decimal ? D.toDouble(b) : b
+    return x < y ? -1 : x > y ? 1 : x === y ? 0 : NaN
+  }
+  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : null
+  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : null
+  return x === null || y === null ? null : D.compare(x, y)
+}
+
 // Arithmetic the checker found to be of uints: both operands are, whether or not evaluation has them marked
 function celUintArith(op, a, b) {
   if (isError(a)) return a
   if (isError(b)) return b
+  // a decimal behind dyn takes the decimal extension's arithmetic
+  if (a instanceof Decimal || b instanceof Decimal) {
+    return decimalArith({ [OP.ADD_UINT]: '+', [OP.SUB_UINT]: '-', [OP.MUL_UINT]: '*', [OP.DIV_UINT]: '/' }[op] ?? '%', a, b)
+  }
   if (!isInt(a) || !isInt(b) || a < 0n || b < 0n) return celError(`no such overload: ${show(a)} and ${show(b)} as uint`)
   switch (op) {
     case OP.ADD_UINT: return checkUintOverflow(a + b)
@@ -361,7 +420,11 @@ function celNeg(a) {
   if (isError(a)) return a
   if (isInt(a)) return checkIntOverflow(-a)
   if (isNum(a)) return -a
-  if (isDuration(a)) return { __celDuration: true, ms: -a.ms }
+  if (a instanceof Decimal) return D.neg(a)
+  if (isDuration(a)) {
+    const ns = nsOf(a)
+    return ns === 0 ? { __celDuration: true, ms: -a.ms, ns: 0 } : { __celDuration: true, ms: -a.ms - 1, ns: 1000000 - ns }
+  }
   return celError(`no such overload: -${celTypeName(a)}`)
 }
 
@@ -410,8 +473,8 @@ function celEq(a, b) {
     }
     return true
   }
-  if (isTimestamp(a) && isTimestamp(b)) return a.ms === b.ms
-  if (isDuration(a) && isDuration(b)) return a.ms === b.ms
+  if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) return a.ms === b.ms && nsOf(a) === nsOf(b)
+  if (a instanceof Decimal || b instanceof Decimal) return decimalCompare(a, b) === 0
   // Cross-type numeric: int == double
   // as cel-spec has them: the int is read as a double, rounding past 2^53
   if (isInt(a) && isNum(b)) return Number(a) === b
@@ -440,8 +503,13 @@ function celLt(a, b) {
   if (isNum(a) && isNum(b)) return a < b
   if (isStr(a) && isStr(b)) return compareStrings(a, b) < 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) < (b ? 1 : 0)
-  if (isTimestamp(a) && isTimestamp(b)) return a.ms < b.ms
-  if (isDuration(a) && isDuration(b)) return a.ms < b.ms
+  if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
+    return a.ms < b.ms || (a.ms === b.ms && nsOf(a) < nsOf(b))
+  }
+  if (a instanceof Decimal || b instanceof Decimal) {
+    const c = decimalCompare(a, b)
+    if (c !== null) return c < 0
+  }
   if (isBytes(a) && isBytes(b)) {
     const len = Math.min(a.length, b.length)
     for (let i = 0; i < len; i++) {
@@ -462,8 +530,13 @@ function celLe(a, b) {
   if (isNum(a) && isNum(b)) return a <= b
   if (isStr(a) && isStr(b)) return compareStrings(a, b) <= 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) <= (b ? 1 : 0)
-  if (isTimestamp(a) && isTimestamp(b)) return a.ms <= b.ms
-  if (isDuration(a) && isDuration(b)) return a.ms <= b.ms
+  if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
+    return a.ms < b.ms || (a.ms === b.ms && nsOf(a) <= nsOf(b))
+  }
+  if (a instanceof Decimal || b instanceof Decimal) {
+    const c = decimalCompare(a, b)
+    if (c !== null) return c <= 0
+  }
   if (isBytes(a) && isBytes(b)) {
     const len = Math.min(a.length, b.length)
     for (let i = 0; i < len; i++) {
@@ -562,7 +635,8 @@ function parseDouble(s) {
 
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/
 
-// Milliseconds of an RFC 3339 timestamp, whose offset it must name; null where it is none or names no instant
+// An RFC 3339 timestamp, whose offset it must name, to the nanosecond: a longer fraction is cut; null where it is
+// none or names no instant
 function parseTimestamp(s) {
   const m = RFC3339.exec(s)
   if (m === null) return null
@@ -575,9 +649,9 @@ function parseTimestamp(s) {
     if (oh > 23 || om > 59) return null
     offset = (m[9] === '-' ? -1 : 1) * (oh * 60 + om)
   }
-  const fraction = m[7] ? Math.floor(Number('0' + m[7]) * 1000) : 0
-  const ms = utcDay(year, month - 1, day) + ((hour * 60 + minute - offset) * 60 + second) * 1000 + fraction
-  return ms < MIN_TS_MS || ms > MAX_TS_MS ? null : ms
+  const fraction = m[7] ? (m[7].slice(1) + '000000000').slice(0, 9) : '000000000'
+  const ms = utcDay(year, month - 1, day) + ((hour * 60 + minute - offset) * 60 + second) * 1000 + Number(fraction.slice(0, 3))
+  return ms < MIN_TS_MS || ms > MAX_TS_MS ? null : { __celTimestamp: true, ms, ns: Number(fraction.slice(3)) }
 }
 
 // A double as Go's strconv.FormatFloat(f, 'g', -1, 64) writes it, as cel-go's string() does
@@ -597,9 +671,9 @@ function formatDouble(x) {
 
 // A duration as cel-go writes it: seconds, with the fraction there is
 // A timestamp as Go's RFC3339Nano writes it in UTC: the fraction without its trailing zeros
-function formatTimestamp(ms) {
-  const iso = new Date(ms).toISOString()
-  const fraction = iso.slice(20, 23).replace(/0+$/, '')
+function formatTimestamp(t) {
+  const iso = new Date(t.ms).toISOString()
+  const fraction = (iso.slice(20, 23) + String(nsOf(t)).padStart(6, '0')).replace(/0+$/, '')
   return iso.slice(0, 19) + (fraction === '' ? '' : '.' + fraction) + 'Z'
 }
 
@@ -728,8 +802,9 @@ function formatPiece(v) {
   if (isNum(v)) return formatPlain(v)
   if (v === null) return 'null'
   if (isBytes(v)) { charge(v.length); return UTF8.decode(v) }
-  if (isTimestamp(v)) return formatTimestamp(v.ms)
-  if (isDuration(v)) return formatPlain(v.ms / 1000) + 's'
+  if (isTimestamp(v)) return formatTimestamp(v)
+  if (isDuration(v)) return formatDuration(v)
+  if (v instanceof Decimal) return D.toString(v)
   if (isList(v)) {
     const parts = []
     for (const e of v) {
@@ -762,10 +837,12 @@ function formatClause(clause, precision, v) {
     case 'd':
       if (isInt(v)) return String(v)
       if (isNum(v)) return formatPlain(v)
+      if (v instanceof Decimal && v.exp >= 0) return D.toFixed(v, 0)
       break
     case 'f':
       if (isInt(v)) return formatFixed(Number(v), precision)
       if (isNum(v)) return formatFixed(v, precision)
+      if (v instanceof Decimal) return D.toFixed(v, precision)
       break
     case 'e':
       if (isInt(v)) return formatScientific(Number(v), precision)
@@ -797,12 +874,24 @@ function formatClause(clause, precision, v) {
   return celError(`format: %${clause} cannot take ${celTypeName(v)}`)
 }
 
-function formatDuration(ms) {
-  const sign = ms < 0 ? '-' : ''
-  const abs = Math.abs(ms)
-  const whole = Math.trunc(abs / 1000)
-  const frac = Math.round(abs - whole * 1000)
-  return frac === 0 ? `${sign}${whole}s` : `${sign}${whole}.${String(frac).padStart(3, '0').replace(/0+$/, '')}s`
+// A duration in seconds, with the fraction there is: '90s', '1.5s', '-0.000000001s'
+function formatDuration(d) {
+  const total = durationNs(d)
+  const abs = total < 0n ? -total : total
+  const fraction = String(abs % 1000000000n).padStart(9, '0').replace(/0+$/, '')
+  return `${total < 0n ? '-' : ''}${abs / 1000000000n}${fraction === '' ? '' : '.' + fraction}s`
+}
+
+function durationNs(d) {
+  return BigInt(d.ms) * 1000000n + BigInt(nsOf(d))
+}
+
+// { ms, ns } of a whole number of nanoseconds, ms floored
+function fromNs(total) {
+  let ms = total / 1000000n
+  let ns = total % 1000000n
+  if (ns < 0n) { ms -= 1n; ns += 1000000n }
+  return [Number(ms), Number(ns)]
 }
 
 // ---------------------------------------------------------------------------
@@ -953,7 +1042,7 @@ function celOptIndex(obj, key) {
 // Custom function dispatch (IDs >= 128, separate from callBuiltin for JIT)
 // ---------------------------------------------------------------------------
 
-function callCustom(id, argc, stack, sp, functionTable) {
+function callCustom(id, argc, stack, sp, functionTable, decimalsBefore) {
   // Propagate error values from any argument
   for (let i = 0; i < argc; i++) {
     if (isError(stack[sp - i])) return stack[sp - i]
@@ -961,6 +1050,14 @@ function callCustom(id, argc, stack, sp, functionTable) {
 
   const fn = functionTable ? functionTable[id - 128] : undefined
   if (typeof fn !== 'function') return celError(`unknown custom function id: ${id}`)
+
+  // a decimal goes as its string, converted where the arguments lie on the stack, which the call pops, and charged
+  // within the budget the dispatch loop set; converting is the VM's, so what it throws is not the function's
+  if (decimalsMade !== decimalsBefore) {
+    const seen = new Map()
+    for (let i = sp - argc + 1; i <= sp; i++) stack[i] = toHost(stack[i], seen)
+  }
+  const converting = spent
 
   try {
     // Fast paths for common arities (avoid Array allocation + spread)
@@ -977,6 +1074,8 @@ function callCustom(id, argc, stack, sp, functionTable) {
   } catch (e) {
     if (e !== null && typeof e === 'object') hostErrors.add(e)
     throw e
+  } finally {
+    spent = converting
   }
 }
 
@@ -1159,6 +1258,7 @@ function callBuiltin(id, argc, stack, sp) {
     case BUILTIN.MATH_SQRT: {
       const v = stack[sp]
       if (isInt(v)) return Math.sqrt(Number(v))
+      if (v instanceof Decimal) return Math.sqrt(D.toDouble(v))
       return isNum(v) ? Math.sqrt(v) : celError('math.sqrt() requires a number')
     }
     case BUILTIN.LIST_SLICE: {
@@ -1289,6 +1389,10 @@ function callBuiltin(id, argc, stack, sp) {
       }
       if (isBool(v)) return v ? 1n : 0n
       if (isTimestamp(v)) return BigInt(Math.floor(v.ms / 1000))
+      if (v instanceof Decimal) {
+        const n = D.truncToBigInt(v, 19)
+        return n === null ? celError('int overflow') : checkIntOverflow(n)
+      }
       return celError(`int() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_UINT: {
@@ -1309,6 +1413,11 @@ function callBuiltin(id, argc, stack, sp) {
         return n > UINT64_MAX ? celError('uint overflow') : n
       }
       if (isBool(v)) return v ? 1n : 0n
+      if (v instanceof Decimal) {
+        if (v.coef < 0n) return celError('uint() cannot convert a negative decimal')
+        const n = D.truncToBigInt(v, 20)
+        return n === null || n > UINT64_MAX ? celError('uint overflow') : n
+      }
       return celError(`uint() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_DOUBLE: {
@@ -1320,6 +1429,7 @@ function callBuiltin(id, argc, stack, sp) {
         return n === null ? celError(`double() cannot parse: '${show(v)}'`) : n
       }
       if (isBool(v)) return v ? 1.0 : 0.0
+      if (v instanceof Decimal) return D.toDouble(v)
       return celError(`double() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_STRING: {
@@ -1333,8 +1443,9 @@ function callBuiltin(id, argc, stack, sp) {
         try { return UTF8_STRICT.decode(v) }
         catch (_) { return celError('string() invalid UTF-8 in bytes') }
       }
-      if (isTimestamp(v)) return formatTimestamp(v.ms)
-      if (isDuration(v)) return formatDuration(v.ms)
+      if (isTimestamp(v)) return formatTimestamp(v)
+      if (isDuration(v)) return formatDuration(v)
+      if (v instanceof Decimal) return D.toString(v)
       return celError(`string() not supported on ${celTypeName(v)}`)
     }
     case BUILTIN.TO_BOOL: {
@@ -1364,14 +1475,11 @@ function callBuiltin(id, argc, stack, sp) {
       if (isInt(v)) {
         const ms = Number(v) * 1000
         if (ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
-        return { __celTimestamp: true, ms }
+        return { __celTimestamp: true, ms, ns: 0 }
       }
       if (!isStr(v)) return celError('timestamp() requires string')
       if (v.length > 64) return celError('timestamp() cannot parse a string that long')
-      const tsMs = parseTimestamp(v)
-      if (tsMs === null) return celError(`timestamp() cannot parse: '${show(v)}'`)
-      if (tsMs < MIN_TS_MS || tsMs > MAX_TS_MS) return celError('timestamp overflow')
-      return { __celTimestamp: true, ms: tsMs }
+      return parseTimestamp(v) ?? celError(`timestamp() cannot parse: '${show(v)}'`)
     }
     case BUILTIN.DURATION: {
       const v = stack[sp]
@@ -1379,11 +1487,7 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(v)) return celError('duration() requires string')
       // no duration in range needs more; a longer string would only feed the pattern's backtracking
       if (v.length > 64) return celError('duration() cannot parse a string that long')
-      try {
-        const ms = parseDuration(v)
-        if (ms < MIN_DUR_MS || ms > MAX_DUR_MS) return celError('duration overflow')
-        return { __celDuration: true, ms }
-      } catch { return celError(`duration() cannot parse: '${show(v)}'`) }
+      return parseDuration(v)
     }
     case BUILTIN.GET_FULL_YEAR: {
       if (argc === 2) {
@@ -1481,7 +1585,7 @@ function callBuiltin(id, argc, stack, sp) {
       }
       const v = stack[sp]
       // of a duration, the milliseconds component, as cel-spec has it: not the duration in milliseconds
-      if (isDuration(v)) return BigInt(Math.trunc(v.ms % 1000))
+      if (isDuration(v)) return (durationNs(v) / 1000000n) % 1000n
       if (!isTimestamp(v)) return celError('getMilliseconds() requires timestamp')
       return BigInt(new Date(v.ms).getUTCMilliseconds())
     }
@@ -1495,7 +1599,7 @@ function callBuiltin(id, argc, stack, sp) {
         catch { return celError(`invalid timezone: '${tz}'`) }
       }
       const v = stack[sp]
-      if (isDuration(v)) return BigInt(Math.trunc(v.ms / 3600000))
+      if (isDuration(v)) return durationNs(v) / 3600000000000n
       if (!isTimestamp(v)) return celError('getHours() requires timestamp or duration')
       return BigInt(new Date(v.ms).getUTCHours())
     }
@@ -1509,7 +1613,7 @@ function callBuiltin(id, argc, stack, sp) {
         catch { return celError(`invalid timezone: '${tz}'`) }
       }
       const v = stack[sp]
-      if (isDuration(v)) return BigInt(Math.trunc(v.ms / 60000))
+      if (isDuration(v)) return durationNs(v) / 60000000000n
       if (!isTimestamp(v)) return celError('getMinutes() requires timestamp or duration')
       return BigInt(new Date(v.ms).getUTCMinutes())
     }
@@ -1523,7 +1627,7 @@ function callBuiltin(id, argc, stack, sp) {
         catch { return celError(`invalid timezone: '${tz}'`) }
       }
       const v = stack[sp]
-      if (isDuration(v)) return BigInt(Math.trunc(v.ms / 1000))
+      if (isDuration(v)) return durationNs(v) / 1000000000n
       if (!isTimestamp(v)) return celError('getSeconds() requires timestamp or duration')
       return BigInt(new Date(v.ms).getUTCSeconds())
     }
@@ -1539,12 +1643,13 @@ function callBuiltin(id, argc, stack, sp) {
         const list = stack[sp]
         if (!isList(list)) return celError('math.max() requires list or two args')
         if (list.length === 0) return celError('math.max() called on empty list')
-        if (!list.every(e => isInt(e) || isNum(e))) return celError('math.max() requires numbers')
+        if (!list.every(isNumber)) return celError('math.max() requires numbers')
         return list.reduce((a, b) => (celLt(b, a) === true) ? a : b)
       }
       const b = stack[sp]; const a = stack[sp - 1]
       if (isInt(a) && isInt(b)) return a > b ? a : b
       if (isNum(a) && isNum(b)) return Math.max(a, b)
+      if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) >= 0 ? a : b
       return celError('math.max() requires numeric args')
     }
     case BUILTIN.MATH_MIN: {
@@ -1552,12 +1657,13 @@ function callBuiltin(id, argc, stack, sp) {
         const list = stack[sp]
         if (!isList(list)) return celError('math.min() requires list or two args')
         if (list.length === 0) return celError('math.min() called on empty list')
-        if (!list.every(e => isInt(e) || isNum(e))) return celError('math.min() requires numbers')
+        if (!list.every(isNumber)) return celError('math.min() requires numbers')
         return list.reduce((a, b) => (celLt(a, b) === true) ? a : b)
       }
       const b = stack[sp]; const a = stack[sp - 1]
       if (isInt(a) && isInt(b)) return a < b ? a : b
       if (isNum(a) && isNum(b)) return Math.min(a, b)
+      if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) <= 0 ? a : b
       return celError('math.min() requires numeric args')
     }
     case BUILTIN.MATH_ABS: {
@@ -1567,6 +1673,7 @@ function callBuiltin(id, argc, stack, sp) {
         return v < 0n ? -v : v
       }
       if (isNum(v)) return Math.abs(v)
+      if (v instanceof Decimal) return D.abs(v)
       return celError('math.abs() requires numeric arg')
     }
 
@@ -1574,7 +1681,7 @@ function callBuiltin(id, argc, stack, sp) {
       // numbers only, as CEL defines it: a comparison of anything else could take the length of what it compares
       for (let i = 0; i < argc; i++) {
         const v = stack[sp - i]
-        if (!isInt(v) && !isNum(v) && !(argc === 1 && isList(v) && v.every(e => isInt(e) || isNum(e)))) {
+        if (!isNumber(v) && !(argc === 1 && isList(v) && v.every(isNumber))) {
           return celError('math.greatest() requires numbers')
         }
       }
@@ -1601,7 +1708,7 @@ function callBuiltin(id, argc, stack, sp) {
       // numbers only, as CEL defines it: a comparison of anything else could take the length of what it compares
       for (let i = 0; i < argc; i++) {
         const v = stack[sp - i]
-        if (!isInt(v) && !isNum(v) && !(argc === 1 && isList(v) && v.every(e => isInt(e) || isNum(e)))) {
+        if (!isNumber(v) && !(argc === 1 && isList(v) && v.every(isNumber))) {
           return celError('math.least() requires numbers')
         }
       }
@@ -1628,28 +1735,33 @@ function callBuiltin(id, argc, stack, sp) {
     case BUILTIN.MATH_CEIL: {
       const v = stack[sp]
       if (isNum(v)) return Math.ceil(v)
+      if (v instanceof Decimal) return decimalIntegral(v, 'ceil')
       return celError('math.ceil() requires double arg')
     }
     case BUILTIN.MATH_FLOOR: {
       const v = stack[sp]
       if (isNum(v)) return Math.floor(v)
+      if (v instanceof Decimal) return decimalIntegral(v, 'floor')
       return celError('math.floor() requires double arg')
     }
     case BUILTIN.MATH_ROUND: {
       const v = stack[sp]
       // half away from zero, where Math.round goes half up
       if (isNum(v)) return v < 0 ? -Math.round(-v) : Math.round(v)
+      if (v instanceof Decimal) return decimalIntegral(v, 'round')
       return celError('math.round() requires double arg')
     }
     case BUILTIN.MATH_TRUNC: {
       const v = stack[sp]
       if (isNum(v)) return Math.trunc(v)
+      if (v instanceof Decimal) return decimalIntegral(v, 'trunc')
       return celError('math.trunc() requires double arg')
     }
     case BUILTIN.MATH_SIGN: {
       const v = stack[sp]
       if (isInt(v)) return v > 0n ? 1n : v < 0n ? -1n : 0n
       if (isNum(v)) return Math.sign(v)
+      if (v instanceof Decimal) return D.sign(v)
       return celError('math.sign() requires numeric arg')
     }
     case BUILTIN.MATH_IS_NAN: {
@@ -1704,9 +1816,210 @@ function callBuiltin(id, argc, stack, sp) {
       return a < 0n ? BigInt.asIntN(64, BigInt.asUintN(64, a) >> b) : a >> b
     }
 
+    case BUILTIN.TO_DECIMAL: {
+      const v = stack[sp]
+      if (v instanceof Decimal) return v
+      if (!isStr(v) && !isInt(v) && !isNum(v)) return celError(`decimal() not supported on ${celTypeName(v)}`)
+      return toDecimal(v, 'decimal() cannot parse')
+    }
+    case BUILTIN.IS_DECIMAL: {
+      const v = stack[sp]
+      if (!isStr(v)) return celError(`isDecimal() requires string, got ${celTypeName(v)}`)
+      try { return D.parseDecimal(v) !== null } catch (e) {
+        if (e instanceof DecimalError) return false
+        throw e
+      }
+    }
     default:
       return celError(`unknown builtin id: ${id}`)
   }
+}
+
+// ---------------------------------------------------------------------------
+// The decimal extension, and values of the host read as the types they were declared
+// ---------------------------------------------------------------------------
+
+function isNumber(v) {
+  return isInt(v) || isNum(v) || v instanceof Decimal
+}
+
+function decimalIntegral(v, mode) {
+  try { return D.integral(v, mode) } catch (e) {
+    if (e instanceof DecimalError) return celError(e.message)
+    throw e
+  }
+}
+
+// How many times a decimal was made, which an evaluation reads as it starts and ends: only where the count moved may
+// its result, or a custom function's arguments, hold one the host is to get as a string. A count, rather than a flag
+// each evaluation resets, writes nothing on the way of an evaluation that makes none.
+let decimalsMade = 0
+
+function toDecimal(v, refusal) {
+  decimalsMade++
+  try {
+    if (isInt(v)) return D.fromBigInt(v)
+    if (isNum(v)) return D.fromDouble(v)
+    return D.parseDecimal(v) ?? celError(`${refusal}: '${show(v)}'`)
+  } catch (e) {
+    if (e instanceof DecimalError) return celError(e.message)
+    throw e
+  }
+}
+
+// A value of the host declared a decimal: a decimal string ('5000', '-0.89'), a bigint, a number, or an object of a
+// decimal library (decimal.js, Prisma's Decimal, big.js, bignumber.js), read by its own toString(). A plain object,
+// whose toString is Object's, a list, a Date or bytes is none.
+function adaptDecimal(v) {
+  if (v instanceof Decimal || isError(v)) return v
+  if (isStr(v) || isInt(v) || isNum(v)) return toDecimal(v, 'not a decimal')
+  if (v !== null && typeof v === 'object' && !isList(v) && !isBytes(v) && !(v instanceof Date) &&
+    typeof v.toString === 'function' && v.toString !== Object.prototype.toString) {
+    let s
+    try { s = v.toString() } catch { return celError('not a decimal: its toString() threw') }
+    if (isStr(s)) return toDecimal(s, 'not a decimal')
+  }
+  return celError(`a decimal is a string of its digits or a decimal library's object, got ${celTypeName(v)}`)
+}
+
+const NANOSECONDS = /^-?\d{1,25}$/
+
+// A value of the host declared a timestamp: a Date, an RFC 3339 string, or nanoseconds since the Unix epoch as a
+// bigint or a string of digits
+function adaptTimestamp(v) {
+  if (isTimestamp(v) || isError(v)) return v
+  let ms, ns = 0
+  if (v instanceof Date) {
+    ms = v.getTime()
+  } else if (isInt(v) || (isStr(v) && NANOSECONDS.test(v))) {
+    [ms, ns] = fromNs(BigInt(v))
+  } else if (isStr(v)) {
+    if (v.length > 64) return celError('not a timestamp: a string that long')
+    return parseTimestamp(v) ?? celError(`not a timestamp: '${show(v)}'`)
+  } else {
+    return celError(`a timestamp is a Date, an RFC 3339 string or nanoseconds since the epoch, got ${celTypeName(v)}`)
+  }
+  if (!Number.isFinite(ms) || ms < MIN_TS_MS || ms > MAX_TS_MS) return celError('timestamp overflow')
+  return { __celTimestamp: true, ms, ns }
+}
+
+// A value of the host declared a duration: a duration string ('1.5s', '1h30m') or nanoseconds as a bigint or a
+// string of digits
+function adaptDuration(v) {
+  if (isDuration(v) || isError(v)) return v
+  if (isInt(v) || (isStr(v) && NANOSECONDS.test(v))) {
+    const total = BigInt(v)
+    if (total > MAX_DUR_NS || total < -MAX_DUR_NS) return celError('duration overflow')
+    const [ms, ns] = fromNs(total)
+    return { __celDuration: true, ms, ns }
+  }
+  if (isStr(v)) return v.length > 64 ? celError('not a duration: a string that long') : parseDuration(v)
+  return celError(`a duration is a duration string or nanoseconds, got ${celTypeName(v)}`)
+}
+
+// OP.ADAPT's work: a value of the host read as a decimal (0), a timestamp (1) or a duration (2)
+function adaptKind(kind, v) {
+  return kind === 1 ? adaptTimestamp(v) : kind === 0 ? adaptDecimal(v) : adaptDuration(v)
+}
+
+// OP.ADAPT's work, within what is left of the cost limit: a string it reads is charged as a call's argument is, and
+// a list as it is converted. Its operand is the kind, or 3 + the constant naming a type that holds them.
+function adaptOp(operand, v, consts, left, max) {
+  budget = left; spent = 0; budgetMax = max
+  try {
+    if (isStr(v)) charge(v.length)
+    if (operand < 3) return adaptKind(operand, v)
+    const name = consts[operand - 3]
+    let type = adaptTypes.get(name)
+    if (type === undefined) {
+      try { type = parseType(name) } catch (e) {
+        if (e instanceof TypeParseError) return celError(`malformed program: ${e.message}`)
+        throw e
+      }
+      if (adaptTypes.size >= 64) adaptTypes.delete(adaptTypes.keys().next().value)
+      adaptTypes.set(name, type)
+    }
+    return adaptValue(v, type)
+  } finally {
+    budget = Infinity
+  }
+}
+
+const adaptTypes = new Map()
+
+// The lists this evaluation has converted, by their type, each to what it became: a list read again, as a map's
+// value in a loop is, is not walked again. An evaluation that used them drops them as it ends, as the host's data may
+// change before the next; one run inside it shares them, as it shares the host's data.
+let adaptedLists = null
+
+// A value of the host read as the type it was declared, however deep: a list's elements as they are read whole,
+// an optional's value; what is of another kind is left for the operation that takes it to refuse
+function adaptValue(v, type) {
+  switch (type.kind) {
+    case 'decimal': return adaptDecimal(v)
+    case 'timestamp': return adaptTimestamp(v)
+    case 'duration': return adaptDuration(v)
+    case 'optional':
+      if (!isOpt(v) || v.value === undefined) return v
+      if (isStr(v.value)) charge(v.value.length)
+      return optOf(adaptValue(v.value, type.of))
+    case 'list': {
+      if (!isList(v)) return v
+      let done = adaptedLists?.get(type)
+      if (done?.has(v)) return done.get(v)
+      charge(v.length)
+      let out = null
+      for (let i = 0; i < v.length; i++) {
+        // a string it reads is charged as OP.ADAPT charges one
+        if (isStr(v[i])) charge(v[i].length)
+        const e = adaptValue(v[i], type.elem)
+        if (isError(e)) return e
+        if (e !== v[i]) (out ??= v.slice())[i] = e
+      }
+      if (done === undefined) (adaptedLists ??= new Map()).set(type, done = new Map())
+      done.set(v, out ?? v)
+      if (out !== null) done.set(out, out)
+      return out ?? v
+    }
+    default: return v
+  }
+}
+
+// A value as the host gets it: a decimal as its string, in a list, a map's values or an optional as well. Each list,
+// map or optional is converted once, however many places hold it, so a value that shares its parts (a list of two of
+// the same list, doubled again) costs its distinct parts, as building it did; a list or a map is charged its length.
+function toHost(v, seen = new Map()) {
+  if (v instanceof Decimal) return D.toString(v)
+  if (v === null || typeof v !== 'object') return v
+  if (seen.has(v)) return seen.get(v)
+  let out = v
+  if (isList(v)) {
+    charge(v.length)
+    seen.set(v, v)
+    for (let i = 0; i < v.length; i++) {
+      const e = v[i]
+      const h = typeof e === 'object' && e !== null ? toHost(e, seen) : e
+      if (h !== e) {
+        if (out === v) { out = v.slice(); seen.set(v, out) }
+        out[i] = h
+      }
+    }
+  } else if (isMap(v)) {
+    charge(v.size)
+    seen.set(v, v)
+    for (const [k, e] of v) {
+      const h = typeof e === 'object' && e !== null ? toHost(e, seen) : e
+      if (h !== e) {
+        if (out === v) { out = new Map(v); seen.set(v, out) }
+        out.set(k, h)
+      }
+    }
+  } else if (isOpt(v) && v.value !== undefined) {
+    const h = toHost(v.value, seen)
+    if (h !== v.value) out = { __celOptional: true, value: h }
+    seen.set(v, out)
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -1770,31 +2083,41 @@ function getTimezoneComponents(ms, tz) {
 // Duration parser helper
 // ---------------------------------------------------------------------------
 
-const DURATION_UNITS = [['ms', 1], ['us', 0.001], ['µs', 0.001], ['ns', 0.000001], ['h', 3600000], ['m', 60000], ['s', 1000]]
+const DURATION_UNITS = [
+  ['ms', 1000000n], ['us', 1000n], ['µs', 1000n], ['μs', 1000n], ['ns', 1n],
+  ['h', 3600000000000n], ['m', 60000000000n], ['s', 1000000000n],
+]
+const MAX_DUR_NS = 315576000000999999999n
 
-// Parses Go-style duration strings ("300ms", "1.5h", "2h45m", "-1h") in one pass over the whole string
+// A duration as Go's time.ParseDuration reads it ("300ms", "1.5h", "2h45m", "-1h"), to the nanosecond: a fraction
+// past one is cut. A duration, or an error where the string is none or out of range.
 function parseDuration(s) {
   let i = 0
-  let sign = 1
-  if (s[0] === '-' || s[0] === '+') { sign = s[0] === '-' ? -1 : 1; i++ }
-  if (s.slice(i) === '0') return 0
-  if (i >= s.length) throw new EvaluationError(`duration() cannot parse: '${s}'`)
-  let total = 0
+  let negative = false
+  if (s[0] === '-' || s[0] === '+') { negative = s[0] === '-'; i++ }
+  if (s.slice(i) === '0') return { __celDuration: true, ms: 0, ns: 0 }
+  if (i >= s.length) return celError(`duration() cannot parse: '${show(s)}'`)
+  let total = 0n
   while (i < s.length) {
     const start = i
     while (i < s.length && s[i] >= '0' && s[i] <= '9') i++
+    const whole = s.slice(start, i)
+    let fraction = ''
     if (s[i] === '.') {
-      i++
+      const from = ++i
       while (i < s.length && s[i] >= '0' && s[i] <= '9') i++
+      fraction = s.slice(from, i)
     }
-    if (i === start || s.slice(start, i) === '.') throw new EvaluationError(`duration() cannot parse: '${s}'`)
-    const value = parseFloat(s.slice(start, i))
+    if (whole === '' && fraction === '') return celError(`duration() cannot parse: '${show(s)}'`)
     const unit = DURATION_UNITS.find(([name]) => s.startsWith(name, i))
-    if (!unit) throw new EvaluationError(`duration() cannot parse: '${s}'`)
+    if (!unit) return celError(`duration() cannot parse: '${show(s)}'`)
     i += unit[0].length
-    total += value * unit[1]
+    total += BigInt(whole || '0') * unit[1]
+    if (fraction !== '') total += BigInt(fraction) * unit[1] / 10n ** BigInt(fraction.length)
   }
-  return sign * total
+  if (total > MAX_DUR_NS) return celError('duration overflow')
+  const [ms, ns] = fromNs(negative ? -total : total)
+  return { __celDuration: true, ms, ns }
 }
 
 // ---------------------------------------------------------------------------
@@ -1909,6 +2232,7 @@ function sortKind(v) {
   if (isBytes(v)) return 'bytes'
   if (isTimestamp(v)) return 'timestamp'
   if (isDuration(v)) return 'duration'
+  if (v instanceof Decimal) return 'decimal'
   return null
 }
 
@@ -1925,7 +2249,8 @@ function compareSortable(a, b) {
     for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] - b[i]
     return a.length - b.length
   }
-  return a.ms - b.ms
+  if (a instanceof Decimal) return D.compare(a, b)
+  return a.ms - b.ms || nsOf(a) - nsOf(b)
 }
 
 function sortOrder(items) {
@@ -1950,18 +2275,27 @@ const SAFE = BigInt(Number.MAX_SAFE_INTEGER)
 function distinct(list) {
   charge(list.length)
   const scalars = new Set(); const strings = new Set(); const instants = new Set(); const spans = new Set()
-  const others = []
+  const others = []; const decimals = []
   const out = []
   for (const v of list) {
     let set = scalars; let key = v
     if (typeof v === 'string') set = strings
     else if (typeof v === 'bigint') key = v >= -SAFE && v <= SAFE ? Number(v) : v
     else if (typeof v === 'number') key = Number.isNaN(v) ? undefined : Number.isSafeInteger(v) || !Number.isInteger(v) ? v + 0 : BigInt(v)
-    else if (isTimestamp(v)) { set = instants; key = v.ms }
-    else if (isDuration(v)) { set = spans; key = v.ms }
+    else if (isTimestamp(v)) { set = instants; key = `${v.ms}.${nsOf(v)}` }
+    else if (isDuration(v)) { set = spans; key = `${v.ms}.${nsOf(v)}` }
     else if (typeof v !== 'boolean' && v !== null) key = undefined
     if (key !== undefined) {
-      if (!set.has(key)) { set.add(key); out.push(v) }
+      // a number equal to a decimal kept is that decimal
+      if (set.has(key)) continue
+      if (decimals.length > 0 && set === scalars && (typeof v === 'bigint' || typeof v === 'number')) {
+        charge(decimals.length)
+        if (decimals.some(d => celEq(d, v) === true)) continue
+      }
+      set.add(key); out.push(v)
+    } else if (v instanceof Decimal) {
+      charge(out.length)
+      if (!out.some(o => isNumber(o) && celEq(o, v) === true)) { decimals.push(v); out.push(v) }
     } else {
       charge(others.length)
       if (!others.some(o => celEq(o, v) === true)) { others.push(v); out.push(v) }
@@ -2051,7 +2385,7 @@ function optOfNonZero(v) {
     (v instanceof Uint8Array && v.length === 0) ||
     (Array.isArray(v) && v.length === 0) ||
     (isMap(v) && v.size === 0) || (isStruct(v) && structKeys(v).length === 0) ||
-    (isDuration(v) && v.ms === 0) || (isTimestamp(v) && v.ms === 0)
+    ((isDuration(v) || isTimestamp(v)) && v.ms === 0 && nsOf(v) === 0) || (v instanceof Decimal && D.isZero(v))
   return { __celOptional: true, value: isZero ? undefined : v }
 }
 
@@ -2167,12 +2501,13 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   const locals = program.localCount > 0 ? new Array(program.localCount) : NO_LOCALS
   // an evaluation a custom function or a getter runs leaves the instruction of the one it runs in as it was
   const outerPc = errPc
+  const decimalsBefore = decimalsMade
 
   try {
-    if (useFastPath) {
-      return evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost)
-    }
-    return evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost)
+    const result = useFastPath
+      ? evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost, decimalsBefore)
+      : evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost, decimalsBefore)
+    return decimalsMade !== decimalsBefore && typeof result === 'object' && result !== null ? toHost(result) : result
   } catch (e) {
     // a program that decodes may still be malformed (one written by hand): what it breaks in the VM is its error
     if (e instanceof EvaluationError || e === null || typeof e !== 'object' || hostErrors.has(e)) throw e
@@ -2182,6 +2517,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   } finally {
     budget = Infinity
     errPc = outerPc
+    if (adaptedLists !== null) adaptedLists = null
     if (fromPool) {
       // Clear the slots the program can reach, which decode() measured, so evaluate-scoped intermediates are
       // eligible for GC; slots above it were never written, so the pool invariant "slots > hw are undefined"
@@ -2197,7 +2533,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
 
 // Every instruction that leaves a value of its own clears its slot's uint flag as it breaks, or the flag of what
 // the slot held before would stay with the new value; CALL sets its own (a uint() result is a uint).
-function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost) {
+function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost, decimalsBefore) {
   const { consts, constUintFlags, opcodes, operands, varTable } = program
   const len = opcodes.length
 
@@ -2405,6 +2741,11 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         }
         break
       }
+      case OP.ADAPT: {
+        stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
+        cost += spent
+        { uintFlags[sp] = 0; break }
+      }
       case OP.ADD_INT: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { uintFlags[sp] = 0; break }
@@ -2526,15 +2867,15 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         for (let i = 0; i < argc; i++) cost += sizeOf(stack[sp - i])
         if (cost > maxCost) throw costExceeded(maxCost, pc - 1)
         let result
+        budget = maxCost - cost; spent = 0; budgetMax = maxCost
         if (builtinId >= 128) {
-          result = callCustom(builtinId, argc, stack, sp, customFunctionTable)
+          result = callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore)
         } else if (builtinId === BUILTIN.TYPE_OF && uintFlags[sp] === 1 && isInt(stack[sp])) {
           result = 'uint'
         } else {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
           result = callBuiltin(builtinId, argc, stack, sp)
-          cost += spent; budget = Infinity
         }
+        cost += spent; budget = Infinity
         if ((cost += sizeOf(result)) > maxCost) throw costExceeded(maxCost, pc - 1)
         sp -= argc - 1
         stack[sp] = result
@@ -2683,7 +3024,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 // opcode ever sets uintFlags[sp] = 1 from something other than a uint const,
 // extend hasUintConsts detection in decode() to cover it — or route all
 // traffic through evaluateDispatch.
-function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost) {
+function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost, decimalsBefore) {
   const { consts, opcodes, operands, varTable } = program
   const len = opcodes.length
 
@@ -2836,6 +3177,11 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         if (isInt(v)) stack[sp] = BigInt.asUintN(64, v)
         break
       }
+      case OP.ADAPT: {
+        stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
+        cost += spent
+        break
+      }
       case OP.ADD_INT: {
         const b = stack[sp--]; const a = stack[sp]
         if (isError(a)) { break }
@@ -2956,13 +3302,11 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         for (let i = 0; i < argc; i++) cost += sizeOf(stack[sp - i])
         if (cost > maxCost) throw costExceeded(maxCost, pc - 1)
         let result
-        if (builtinId >= 128) {
-          result = callCustom(builtinId, argc, stack, sp, customFunctionTable)
-        } else {
-          budget = maxCost - cost; spent = 0; budgetMax = maxCost
-          result = callBuiltin(builtinId, argc, stack, sp)
-          cost += spent; budget = Infinity
-        }
+        budget = maxCost - cost; spent = 0; budgetMax = maxCost
+        result = builtinId >= 128
+          ? callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore)
+          : callBuiltin(builtinId, argc, stack, sp)
+        cost += spent; budget = Infinity
         if ((cost += sizeOf(result)) > maxCost) throw costExceeded(maxCost, pc - 1)
         sp -= argc - 1
         stack[sp] = result

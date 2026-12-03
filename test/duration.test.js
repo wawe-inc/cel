@@ -20,3 +20,33 @@ describe('duration accessor methods', () => {
     it('getSeconds on timestamp', () => assertCel('timestamp("2023-06-15T14:30:45Z").getSeconds()', 45n))
   })
 })
+
+describe('nanoseconds', () => {
+  it('keep a timestamp\'s whole fraction', () => {
+    assertCel("string(timestamp('2009-02-13T23:31:30.123456789Z'))", '2009-02-13T23:31:30.123456789Z')
+    assertCel("timestamp('2009-02-13T23:31:30.000000001Z') > timestamp('2009-02-13T23:31:30Z')", true)
+    assertCel("timestamp('2009-02-13T23:31:30.123456789Z').getMilliseconds()", 123n)
+  })
+  it('carry between a timestamp and a duration', () => {
+    assertCel("string(timestamp('2009-02-13T23:31:30.999999999Z') + duration('1ns'))", '2009-02-13T23:31:31Z')
+    assertCel("string(timestamp('2009-02-13T23:31:31Z') - duration('1ns'))", '2009-02-13T23:31:30.999999999Z')
+    assertCel("duration('1.000000001s') + duration('999999999ns') == duration('2s')", true)
+  })
+  it('take a duration\'s parts toward zero', () => {
+    assertCel("duration('-1.5s').getSeconds()", -1n)
+    assertCel("duration('-1.5s').getMilliseconds()", -500n)
+    assertCel("duration('-500us').getMilliseconds()", 0n)
+    assertCel("duration('-0.000000001s') < duration('0s')", true)
+    assertCel("string(-duration('1.000000001s'))", '-1.000000001s')
+  })
+  it('make any two timestamps a duration, as cel-spec has it since its bounds follow protobuf\'s', () => {
+    assertCel("string(timestamp('9999-12-31T23:59:59.999999999Z') - timestamp('0001-01-01T00:00:00Z'))", '315537897599.999999999s')
+    assertCel("string(timestamp('2262-04-11T23:47:16.854775808Z') - timestamp('1970-01-01T00:00:00Z'))", '9223372036.854775808s')
+  })
+  it('bound a duration by 315,576,000,000.999999999 seconds', () => {
+    assertCel("string(duration('315576000000.999999999s'))", '315576000000.999999999s')
+    assertCel("string(-duration('315576000000.999999999s'))", '-315576000000.999999999s')
+    assertCelError("duration('315576000000.999999999s') + duration('1ns')")
+    assertCelError("duration('315576000001s')")
+  })
+})

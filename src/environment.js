@@ -60,10 +60,28 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 const TYPE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/
 
 function typeOf(src, what) {
+  let type
   try {
-    return parseType(src)
+    type = parseType(src)
   } catch (e) {
     throw new EnvironmentError(`${what}: ${e.message}`)
+  }
+  checkKeys(type, what)
+  return type
+}
+
+// CEL's map keys: an int, a uint, a bool or a string; one of a decimal, a timestamp or a double would be read as the
+// host spelt it
+const MAP_KEYS = new Set(['int', 'uint', 'bool', 'string', 'dyn'])
+
+function checkKeys(t, what) {
+  switch (t.kind) {
+    case 'map':
+      if (!MAP_KEYS.has(t.key.kind)) throw new EnvironmentError(`${what}: a map's key is int, uint, bool or string, got ${t.key.kind}`)
+      checkKeys(t.value, what)
+      break
+    case 'list': checkKeys(t.elem, what); break
+    case 'optional': checkKeys(t.of, what); break
   }
 }
 
@@ -81,6 +99,8 @@ export class Environment {
    * @param {object} [options.library] — the part of the standard library expressions may call
    * @param {string[]} [options.library.include] — only these functions, methods and macros
    * @param {string[]} [options.library.exclude] — all but these
+   * @param {boolean} [options.homogeneousAggregateLiterals] — refuse a list or map literal whose elements, keys
+   *   or values are of more than one type, as cel-go's option of that name does
    */
   constructor(options = {}) {
     this._constants = new Map()       // name → {tag, value}
@@ -92,6 +112,10 @@ export class Environment {
     this._debug = false
     this._limits = options.limits || null
     this._library = resolveLibrary(options.library)
+    if (options.homogeneousAggregateLiterals !== undefined && typeof options.homogeneousAggregateLiterals !== 'boolean') {
+      throw new EnvironmentError('homogeneousAggregateLiterals must be a boolean')
+    }
+    this._homogeneous = options.homogeneousAggregateLiterals === true
     this._cache = new Map()           // source string → { bytes, type }
     this._configDirty = true          // invalidate cache on registration
     this._cachedConfig = null
@@ -220,6 +244,9 @@ export class Environment {
       sig = parseSignature(nameOrSignature, (name) => this._types.has(name))
     } catch (e) {
       throw new EnvironmentError(`signature '${nameOrSignature}': ${e.message}`)
+    }
+    for (const t of [sig.receiver, ...sig.params, sig.result]) {
+      if (t !== null) checkKeys(t, `signature '${nameOrSignature}'`)
     }
     return { ...sig, impl: arityOrImpl, arity: sig.params.length, untyped: false }
   }
@@ -391,6 +418,7 @@ export class Environment {
       variables,
       objects,
       library: this._library,
+      homogeneousAggregateLiterals: this._homogeneous,
       functionTable,
       limits: this._limits,
     }

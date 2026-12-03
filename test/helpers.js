@@ -60,6 +60,8 @@ function conforms(t, v) {
     case 'type':      return typeof v === 'string'
     case 'timestamp': return v !== null && typeof v === 'object' && v.__celTimestamp === true
     case 'duration':  return v !== null && typeof v === 'object' && v.__celDuration === true
+    // a decimal reaches the host as its string
+    case 'decimal':   return typeof v === 'string'
     case 'optional':  return v !== null && typeof v === 'object' && v.__celOptional === true &&
       (v.value === undefined || conforms(t.of, v.value))
     case 'list':      return Array.isArray(v) && v.every(e => conforms(t.elem, e))

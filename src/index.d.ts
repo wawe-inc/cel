@@ -14,11 +14,31 @@ export type CelConstantType =
 export type CelTypeName = CelConstantType | "map" | "list";
 
 /**
- * A CEL type written as a string: `int`, `uint`, `double`, `bool`, `string`, `bytes`, `null_type`,
+ * A CEL type written as a string: `int`, `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null_type`,
  * `timestamp`, `duration`, `type`, `dyn`, `list<T>`, `map<K, V>`, `optional<T>`, or the name of an
  * object type registered with `Environment.registerType()`. `list`, `map` and `optional` alone hold `dyn`.
+ *
+ * Where an expression reads a value the activation gives, one declared `decimal`, `timestamp` or `duration` may
+ * be in a form of the host's: a decimal a string of its digits (`'5000.25'`), a bigint, a number or a decimal library's
+ * object (decimal.js, Prisma's `Decimal`), read by its `toString()`; a timestamp
+ * a `Date`, an RFC 3339 string or nanoseconds since the Unix epoch as a bigint or a string of digits; a duration
+ * a duration string (`'1.5s'`) or nanoseconds. A decimal reaches the host as its string.
  */
 export type CelType = string;
+
+/** A timestamp as the VM gives it and takes it: whole milliseconds since the Unix epoch, and the nanoseconds past them (0–999,999). */
+export interface CelTimestamp {
+  __celTimestamp: true;
+  ms: number;
+  ns?: number;
+}
+
+/** A duration as the VM gives it and takes it: whole milliseconds, floored, and the nanoseconds past them (0–999,999). */
+export interface CelDuration {
+  __celDuration: true;
+  ms: number;
+  ns?: number;
+}
 
 /** Options for `compile()`. */
 export interface CompileOptions {
@@ -65,6 +85,8 @@ export type LibrarySubset = { include: string[] } | { exclude: string[] };
 export interface EnvironmentOptions {
   limits?: Limits;
   library?: LibrarySubset;
+  /** Refuse a list or map literal whose elements, keys or values are of more than one type, `dyn` fitting any, as cel-go's option of that name does (default: `false`). */
+  homogeneousAggregateLiterals?: boolean;
 }
 
 /** Internal config produced by `Environment.toConfig()`. */
@@ -76,6 +98,7 @@ export interface EnvironmentConfig {
   variables: Map<string, object> | null;
   objects: Map<string, Map<string, object>>;
   library: Set<string> | null;
+  homogeneousAggregateLiterals: boolean;
   functionTable: Function[];
   limits: Limits | null;
 }
