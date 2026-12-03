@@ -3,7 +3,7 @@
 
 import {
   compile, evaluate, run, fromBase64, toBase64,
-  Environment,
+  Environment, Budget,
   LexError, ParseError, CheckError, CompileError, EvaluationError,
   EnvironmentError, BytecodeError,
   type CelTimestamp, type CelDuration,
@@ -73,6 +73,11 @@ const typed = new Environment({
   .registerEnum('Status', ['NEW', 'SHIPPED'])
   .registerFunction('Order.total(double): double', (o: { qty: number }, price: number) => o.qty * price)
   .registerMethod('string.shout(): string', (s: string) => s.toUpperCase())
+
+const declared: Record<string, string> = typed.toJSON().variables
+const copied: Environment = Environment.fromJSON(JSON.parse(JSON.stringify(typed)), { 'clamp(double, double, double): double': (v: number) => v })
+const spent: number = new Budget(1000).remaining
+const counted: unknown = typed.run('size(orders)', { orders: [] }, { budget: new Budget() })
 
 const resultType: string = typed.check('orders.exists(o, o.qty > 1.0)')
 const call: (activation?: Record<string, unknown>) => unknown = typed.program('size(orders)')

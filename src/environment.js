@@ -30,7 +30,7 @@ export class Budget {
 }
 
 import { build } from './pipeline.js'
-import { decode } from './bytecode.js'
+import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
 import {
@@ -132,6 +132,7 @@ export class Environment {
     this._debug = false
     this._limits = options.limits || null
     this._library = resolveLibrary(options.library)
+    this._options = options
     if (options.homogeneousAggregateLiterals !== undefined && typeof options.homogeneousAggregateLiterals !== 'boolean') {
       throw new EnvironmentError('homogeneousAggregateLiterals must be a boolean')
     }
@@ -344,7 +345,7 @@ export class Environment {
     for (const t of [sig.receiver, ...sig.params, sig.result]) {
       if (t !== null) checkKeys(t, `signature '${nameOrSignature}'`)
     }
-    return { ...sig, impl: arityOrImpl, arity: sig.params.length, untyped: false }
+    return { ...sig, src: nameOrSignature, impl: arityOrImpl, arity: sig.params.length, untyped: false }
   }
 
   /** @private */
@@ -481,6 +482,65 @@ export class Environment {
     return this.evaluate(bytecode, activation, options)
   }
 
+  /**
+   * The environment's declarations as plain JSON, as cel-go's environment config: its options, object types, enums,
+   * variables, constants, and its functions, methods and operators by their signatures, without their
+   * implementations. `Environment.fromJSON()` makes an environment of it, which checks and compiles alike, so a browser
+   * may check what a server will evaluate; each type is written as `check()` writes one.
+   *
+   * @returns {object}
+   */
+  toJSON() {
+    const options = {}
+    const { limits, library, homogeneousAggregateLiterals } = this._options
+    if (limits) options.limits = { ...limits }
+    if (library) options.library = library.include ? { include: [...library.include] } : { exclude: [...library.exclude] }
+    if (homogeneousAggregateLiterals) options.homogeneousAggregateLiterals = true
+    const written = (src) => format(parseType(src))
+    const signature = (o) => o.signature ?? `${o.receiver ? `${format(o.receiver)}.` : ''}${o.name}(${o.params.map(format).join(', ')}): ${format(o.result)}`
+    const operator = (o) => {
+      const op = o.name.replaceAll('_', '')
+      return o.params.length === 1
+        ? `${op}${format(o.params[0])}: ${format(o.result)}`
+        : `${format(o.params[0])} ${op} ${format(o.params[1])}: ${format(o.result)}`
+    }
+    return {
+      options,
+      types: Object.fromEntries([...this._types].map(([name, fields]) => [name, Object.fromEntries(Object.entries(fields).map(([f, t]) => [f, written(t)]))])),
+      enums: Object.fromEntries([...this._enums].map(([name, t]) => [name, [...t.enum.values]])),
+      variables: Object.fromEntries([...(this._declaredVars ?? [])].map(([name, t]) => [name, written(t)])),
+      constants: Object.fromEntries([...this._constants].map(([name, { tag, value }]) => [name, { type: CONSTANT_TYPES[tag], value: constantJSON(tag, value) }])),
+      functions: [...this._functions.values()].flat().map(o => o.untyped ? `${o.name}(${o.params.map(format).join(', ')}): dyn` : o.src),
+      methods: [...this._methods.values()].flat().map(o => o.untyped ? `dyn.${o.name}(${o.params.map(format).join(', ')}): dyn` : o.src),
+      operators: [...this._operators.values()].flat().map(operator),
+    }
+  }
+
+  /**
+   * An environment of what `toJSON()` gave. A function, method or operator is given its implementation by its
+   * signature as written there; one given none is declared, so expressions calling it check and compile, and
+   * calling it at evaluation throws.
+   *
+   * @param {object} json
+   * @param {Record<string, Function>} [implementations] - signature → implementation
+   * @returns {Environment}
+   */
+  static fromJSON(json, implementations = {}) {
+    if (json === null || typeof json !== 'object') throw new EnvironmentError('fromJSON takes what toJSON gave')
+    const env = new Environment(json.options ?? {})
+    const impl = (signature) => implementations[signature] ?? (() => {
+      throw new EnvironmentError(`'${signature}' has no implementation in this environment`)
+    })
+    for (const [name, values] of Object.entries(json.enums ?? {})) env.registerEnum(name, values)
+    for (const [name, fields] of Object.entries(json.types ?? {})) env.registerType(name, fields)
+    for (const [name, type] of Object.entries(json.variables ?? {})) env.registerVariable(name, type)
+    for (const [name, { type, value }] of Object.entries(json.constants ?? {})) env.registerConstant(name, type, constantValue(type, value))
+    for (const signature of json.functions ?? []) env.registerFunction(signature, impl(signature))
+    for (const signature of json.methods ?? []) env.registerMethod(signature, impl(signature))
+    for (const signature of json.operators ?? []) env.registerOperator(signature, impl(signature))
+    return env
+  }
+
   toConfig() {
     if (!this._configDirty && this._cachedConfig) return this._cachedConfig
 
@@ -552,6 +612,23 @@ export class Environment {
     }
     return resolved
   }
+}
+
+const CONSTANT_TYPES = Object.fromEntries(Object.entries(TYPE_TAGS).map(([name, tag]) => [tag, name]))
+
+// a constant's value in JSON: an int or uint as its digits, bytes as base64, a double that JSON cannot hold as its name
+function constantJSON(tag, value) {
+  if (typeof value === 'bigint') return String(value)
+  if (value instanceof Uint8Array) return toBase64(value)
+  if (typeof value === 'number' && !Number.isFinite(value)) return String(value)
+  return value
+}
+
+function constantValue(type, value) {
+  if (type === 'int' || type === 'uint') return BigInt(value)
+  if (type === 'bytes') return fromBase64(value)
+  if (type === 'double' && typeof value === 'string') return Number(value)
+  return value
 }
 
 function resolveLibrary(library) {

@@ -224,6 +224,28 @@ env.registerConstant('apiUrl', 'string', 'https://api.example.com')
 
 **Supported types:** `int`, `uint`, `double`, `string`, `bool`, `bytes`, `null`. Constants take precedence over activation variables with the same name.
 
+### `env.toJSON()` / `Environment.fromJSON(json, implementations?)`
+
+An environment's declarations as plain JSON, as cel-go's environment config: its options, object types, enums, variables, constants, and its functions, methods and operators by their signatures, without their implementations. `Environment.fromJSON()` makes an environment of it that checks and compiles alike, so a browser can check what a server will evaluate, and the JSON documents what expressions may read.
+
+```js
+const json = env.toJSON()   // JSON.stringify(env) gives it as well
+// {
+//   options: { limits: { maxCost: 1000000 }, library: { exclude: ['matches'] } },
+//   types: { Order: { id: 'string', status: 'Status' } },
+//   enums: { Status: ['NEW', 'SHIPPED'] },
+//   variables: { orders: 'list<Order>' },
+//   constants: { maxItems: { type: 'int', value: '10' } },
+//   functions: ['clamp(double, double, double): double'], methods: [], operators: [],
+// }
+
+const copy = Environment.fromJSON(json, {
+  'clamp(double, double, double): double': (v, lo, hi) => Math.min(Math.max(v, lo), hi),
+})
+```
+
+Each type is written as `check()` writes one, and an int or uint constant as its digits, bytes as base64. A function, method or operator takes its implementation by its signature as `toJSON()` writes it; one given none is declared, so expressions that call it check and compile, and an evaluation that calls it throws `EnvironmentError`.
+
 ### `env.check(src)`
 
 Check an expression and return the type of its result as a string: `'bool'`, `'double'`, `'list<Order>'`, or `'dyn'` where the checker cannot know it. Throws what `env.compile()` throws. The compiled bytecode is cached with the type, so a later `env.compile()` of the same source is free.

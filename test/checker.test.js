@@ -263,6 +263,46 @@ describe('registerType', () => {
   })
 })
 
+describe('toJSON and fromJSON', () => {
+  const env = new Environment({ limits: { maxCost: 10_000 }, library: { exclude: ['matches'] } })
+    .registerEnum('Status', ['NEW', 'SHIPPED'])
+    .registerType('Order', { id: 'string', status: 'Status', lines: 'list<Line>' })
+    .registerType('Line', { price: 'decimal' })
+    .registerVariable('orders', 'list<Order>').registerVariable('limits', 'map<string,  int>')
+    .registerConstant('maxItems', 'uint', 10n).registerConstant('tag', 'bytes', new Uint8Array([1, 2]))
+    .registerFunction('clamp(double, double, double): double', (v, lo, hi) => Math.min(Math.max(v, lo), hi))
+    .registerFunction('legacy', 1, (v) => v)
+    .registerMethod('Order.weight(): double', () => 2.5)
+    .registerOperator('Line + Line', (a, b) => ({ price: String(Number(a.price) + Number(b.price)) }))
+
+  it('writes the declarations as plain JSON, each type as check() writes it', () => {
+    const json = env.toJSON()
+    assert.deepEqual(json, {
+      options: { limits: { maxCost: 10_000 }, library: { exclude: ['matches'] } },
+      types: { Order: { id: 'string', status: 'Status', lines: 'list<Line>' }, Line: { price: 'decimal' } },
+      enums: { Status: ['NEW', 'SHIPPED'] },
+      variables: { orders: 'list<Order>', limits: 'map<string, int>' },
+      constants: { maxItems: { type: 'uint', value: '10' }, tag: { type: 'bytes', value: 'AQI=' } },
+      functions: ['clamp(double, double, double): double', 'legacy(dyn): dyn'],
+      methods: ['Order.weight(): double'],
+      operators: ['Line + Line: Line'],
+    })
+    assert.deepEqual(JSON.parse(JSON.stringify(env)), json)
+  })
+
+  it('makes an environment that checks and compiles alike, given implementations by signature', () => {
+    const copy = Environment.fromJSON(JSON.parse(JSON.stringify(env)), { 'clamp(double, double, double): double': (v) => v * 2 })
+    assert.deepEqual(copy.toJSON(), env.toJSON())
+    for (const src of ['orders.exists(o, o.status == Status.NEW) && maxItems > 1u', 'orders[0].weight() + clamp(1.0, 0.0, 2.0)', '(orders[0].lines[0] + orders[0].lines[0]).price']) {
+      assert.equal(copy.check(src), env.check(src))
+    }
+    assert.throws(() => copy.check('orders[0].status == "SHIPED"'), /no value of Status/)
+    assert.equal(copy.run('clamp(1.5, 0.0, 1.0)'), 3)
+    assert.throws(() => copy.run('orders[0].weight()', { orders: [{ id: 'a', status: 'NEW', lines: [] }] }), /'Order.weight\(\): double' has no implementation/)
+    assert.throws(() => copy.run('orders.all(a, orders.all(b, orders.all(c, true)))', { orders: Array(30).fill({}) }), /cost limit/)
+  })
+})
+
 describe('registerEnum', () => {
   const env = new Environment()
     .registerEnum('Status', ['NEW', 'SHIPPED', 'DELIVERED'])

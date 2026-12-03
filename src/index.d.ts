@@ -191,6 +191,24 @@ export class Budget {
   readonly remaining: number;
 }
 
+export interface EnvironmentJSON {
+  options: EnvironmentOptions;
+  /** Each object type's fields and their types. */
+  types: Record<string, Record<string, string>>;
+  /** Each enum's values. */
+  enums: Record<string, string[]>;
+  /** Each declared variable's type, as `'list<Order>'`. */
+  variables: Record<string, string>;
+  /** Each constant's type and value: an int or uint as its digits, bytes as base64. */
+  constants: Record<string, { type: string; value: unknown }>;
+  /** Signatures, as `'clamp(double, double, double): double'`. */
+  functions: string[];
+  /** Signatures, as `'Order.weight(): double'`. */
+  methods: string[];
+  /** Signatures, as `'Vec + Vec: Vec'`. */
+  operators: string[];
+}
+
 export interface EvaluationOptions {
   /** A budget the evaluation runs within and is charged. */
   budget?: Budget;
@@ -342,6 +360,18 @@ export class Environment {
    * @throws {LexError | ParseError | CheckError | CompileError | EvaluationError}
    */
   run(src: string, activation?: Record<string, unknown>, options?: EvaluationOptions): unknown;
+
+  /**
+   * The environment's declarations as plain JSON, as cel-go's environment config: its options, object types, enums,
+   * variables, constants, and its functions, methods and operators by their signatures, without implementations.
+   */
+  toJSON(): EnvironmentJSON;
+
+  /**
+   * An environment of what `toJSON()` gave, which checks and compiles alike. A function, method or operator takes
+   * its implementation by its signature as written there; one given none throws where an evaluation calls it.
+   */
+  static fromJSON(json: EnvironmentJSON, implementations?: Record<string, (...args: any[]) => unknown>): Environment;
 
   /**
    * Produce a plain config object for low-level use with `compile()` and `evaluate()`.
