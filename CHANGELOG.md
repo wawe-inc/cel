@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- A variable may have a dotted name, `registerVariable('a.b', ...)`: an expression that selects `a.b.c` reads the variable of the longest of its prefixes declared, as cel-spec resolves qualified names, and a loop or `cel.bind` variable hides them.
+- `google.protobuf.Timestamp`, `google.protobuf.Duration` and `optional_type` are type identifiers: `type(timestamp(s)) == google.protobuf.Timestamp`.
+- The conformance tests moved from google/cel-spec to cel-expr/cel-conformance; ported again from there, with its new lists and sets extension tests, 1,919 of 2,068 pass.
+
+### Changed
+
+- `type()` of an optional is `optional_type`, as cel-go names it, where it was `optional`.
+
+### Fixed
+
+- In an environment, `type()` of a type is `type`: `type(int)` was `string`, a type being its name at runtime.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added

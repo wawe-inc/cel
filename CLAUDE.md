@@ -50,7 +50,7 @@ src/environment.js — declarations, library subset, limits
 src/index.js       — public API
 ```
 
-Tests live in `test/`: `cel-spec.test.js` (ported from google/cel-spec, test data in `docs/cel-spec-testdata/`), `marcbachmann/` (ported from marcbachmann/cel-js), and the fork's own. Use Node's built-in `node:test`. `assertCel` in `test/helpers.js` also holds the checker to every value the suite evaluates.
+Tests live in `test/`: `cel-spec.test.js` (ported from cel-expr/cel-conformance, where cel-spec's conformance tests moved, test data in `docs/cel-spec-testdata/`), `marcbachmann/` (ported from marcbachmann/cel-js), and the fork's own. Use Node's built-in `node:test`. `assertCel` in `test/helpers.js` also holds the checker to every value the suite evaluates.
 
 ## Key Design Decisions
 

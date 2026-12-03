@@ -17,7 +17,7 @@ What the fork adds:
 - **Exact decimals.** An extension type, `decimal`, behaves as decimal.js does at 34 significant digits, rounded half up: `stock.qty * stock.price == 0.3` holds where doubles would miss it, and a declared decimal reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal` as it is.
 - **Values in the host's forms.** A value declared `decimal`, `timestamp` or `duration` may be a string as JSON or a database gives it (`'1.5s'`, an RFC 3339 string, nanoseconds since the epoch), a `Date` or a `BigInt`: it is read as one where an expression reads it.
 - **The rest of CEL.** Nanosecond timestamps and durations, optional chaining (`order.?lines[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`counters.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order, and cel-go's `homogeneousAggregateLiterals` option.
-- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,600 of the 1,744 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
+- **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,919 of the 2,068 ported conformance tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
 
@@ -166,7 +166,7 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 
 ## cel-spec conformance
 
-1,600 of the 1,744 cel-spec conformance tests ported pass, and all 325 marcbachmann/cel-js compatibility tests. Of the 144 left, 113 need protobuf messages, 17 want an unknown method to fail at evaluation rather than at compile time, 8 qualified names, 5 first-class type values, and one an unknown function at evaluation (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
+1,919 of the 2,068 conformance tests ported pass (from cel-expr/cel-conformance, where cel-spec's moved), and all 325 marcbachmann/cel-js compatibility tests. Of the 149 left, 128 need protobuf messages, 17 want an unknown method to fail at evaluation rather than at compile time, 2 a container to resolve names in, and 2 `type()` of a type without an environment (see below). The test suite also holds the checker to the values expressions evaluate to: wherever it accepts an expression, the value must be of the type it gave.
 
 ### Divergences
 
@@ -175,9 +175,9 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
 | **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment the checker's types make uint arithmetic run as uint; without one, only uint literals and `uint()` results are tracked | Distinct | A `BigInt` does not say which it is |
 | **Regex** | JS `RegExp` | RE2 | No native RE2 in JS; backtracking is not bounded, so leave `matches` out for untrusted expressions |
-| **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; `type(type(x))` is `string` |
+| **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; in an environment `type(int)` is `type`, without one `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
-| **Qualified names** | A variable is named by an identifier; `a.b.c` is `a`'s field `b`'s field `c` | Resolves to the longest declared prefix, such as a variable `a.b` | Containers and qualified names serve protobuf packages |
+| **Qualified names** | In an environment, `a.b.c` resolves to the longest variable declared of its prefixes, as cel-spec has it; without one, it is `a`'s field `b`'s field `c`. No container | A container resolves names within it | Containers serve protobuf packages |
 | **Extensions** | A string indexes by code point (`"abc"[1]`); `int`, `uint` and `double` take a bool | Neither | Kept from cel-vm |
 | **Decimals** | A `decimal` type as decimal.js has it at 34 digits, its operators and `decimal()`, `isDecimal()`; a remainder of a quotient past 34 digits and a value past 100 digits are refused, and `decimal()` reads decimal digits only, not decimal.js's `0x`, `_`, `Infinity` or `NaN` | No decimal type | Exact amounts; an extension, as cel-go's are, that leaves the rest as it is: its overloads apply only where an operand is a decimal |
 | **Declared values** | A declared `decimal`, `timestamp` or `duration` is read from a string, a `Date` or a `BigInt` of the host | Values of the type | How a JS host passes them is the binding's to say |
