@@ -9,7 +9,7 @@
 export class RegexError extends Error {}
 
 const MAX_REPEAT = 1000
-const MAX_PROGRAM = 10_000
+export const MAX_PROGRAM = 10_000
 
 // instructions
 const CHAR = 0, CLASS = 1, ANY = 2, SPLIT = 3, JMP = 4, ASSERT = 5, MATCH = 6

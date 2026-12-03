@@ -25,6 +25,7 @@ bun test --test-name-pattern "string literals"
 bun run test:node                            # the same tests under Node
 bun run typecheck                            # src/index.d.ts against test/types.check.ts
 bun run bench                                # benchmark against cel-js
+bun run fuzz                                 # 100,000 random expressions (CEL_FUZZ_RUNS, CEL_FUZZ_SEED)
 ```
 
 ## Commits

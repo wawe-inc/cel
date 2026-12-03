@@ -886,6 +886,11 @@ export function check(ast, config = null, issues, annotate = false) {
     const list = Ident('@sortBy')
     const keys = expandMap(list, name, null, key.node, node)
     const sorted = { type: 'Call', name: '@sortByKeys', args: [list, keys] }
+    if (annotate) {
+      list.ctype = range.type
+      keys.ctype = Object.freeze({ kind: 'list', elem: key.type })
+      sorted.ctype = range.type
+    }
     return { node: expandBind('@sortBy', range.node, sorted, node), type: range.type.kind === 'list' ? range.type : DYN }
   }
 

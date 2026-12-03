@@ -46,7 +46,7 @@ export function estimate(src, config, sizes, stringSize) {
     const checked = check(parseLimited(src, config), config, undefined, true)
     const loopBodies = new Map()
     compile(checked.ast, { debugInfo: false, env: config, loopBodies })
-    return estimateChecked(checked.ast, config.constants ?? new Map(), loopBodies, sizes, stringSize)
+    return estimateChecked(checked.ast, config.constants ?? new Map(), config.objects ?? new Map(), loopBodies, sizes, stringSize)
   } catch (e) {
     if (e instanceof RangeError && /call stack/i.test(e.message)) throw new ParseError('expression is nested too deeply')
     throw e
