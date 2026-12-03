@@ -137,27 +137,27 @@ See [DOCS.md](DOCS.md#built-in-functions) for every signature.
 
 ## Benchmarks
 
-Evaluation of an expression compiled once, against [marcbachmann/cel-js](https://github.com/marcbachmann/cel-js) 8.0 evaluating the expression it parsed once. Measured with `bun run bench` on an Apple M-series machine (Bun 1.4.5): the median of 5 runs of 1,000,000 iterations, the lowest of five `bun run bench` runs.
+Evaluation of an expression compiled once, against [marcbachmann/cel-js](https://github.com/marcbachmann/cel-js) 8.0 evaluating the expression it parsed once. Measured with `bun run bench` on an Apple M-series machine (Bun 1.4.5): the median of 5 runs of 1,000,000 iterations, the lowest of three `bun run bench` runs.
 
 | Expression | ns/op | cel-js ns/op |
 |------------|------:|-------------:|
-| `1 + 2 * 3` | 39 | 43 |
-| `(x + y) * z` | 69 | 99 |
-| `x > 100 && y < 50` | 69 | 88 |
-| `s.contains("world")` | 61 | 87 |
-| `x > 0 ? "pos" : "neg"` | 59 | 56 |
-| `5u + 3u` | 50 | 49 |
-| `[1, 2, 3, 4, 5]` | 81 | 48 |
-| `l[2]` | 58 | 45 |
-| `m.x` | 58 | 33 |
-| `l.exists(v, v > 3)` | 689 | 210 |
-| `l.filter(v, v % 2 == 0)` | 1,032 | 439 |
-| `l.map(v, v * 2)` | 825 | 346 |
-| `x > 0 && y > 0 && x + y < 100` | 338 | 202 |
+| `1 + 2 * 3` | 37 | 41 |
+| `(x + y) * z` | 66 | 97 |
+| `x > 100 && y < 50` | 57 | 89 |
+| `s.contains("world")` | 57 | 84 |
+| `x > 0 ? "pos" : "neg"` | 49 | 56 |
+| `5u + 3u` | 46 | 48 |
+| `[1, 2, 3, 4, 5]` | 71 | 45 |
+| `l[2]` | 51 | 50 |
+| `m.x` | 52 | 39 |
+| `l.exists(v, v > 3)` | 372 | 211 |
+| `l.filter(v, v % 2 == 0)` | 561 | 438 |
+| `l.map(v, v * 2)` | 503 | 347 |
+| `x > 0 && y > 0 && x + y < 100` | 171 | 204 |
 
-Arithmetic, comparisons and a call such as `contains` run 1.1–1.4× faster than cel-js, and the ternary and uint arithmetic are level with it. A list literal, an index and a field are 1.3–1.8× slower, and the comprehension macros 2.3–3.3× slower: each pass runs several instructions through the dispatch loop and is counted against the cost limit. The figures move with the order the cases run in: the last `&&` chain takes 338 ns after the loop cases and about 107 ns on its own.
+Arithmetic, comparisons, a call such as `contains`, the ternary and the `&&` chain run 1.1–1.6× faster than cel-js, and uint arithmetic and an index level with it. A list literal and a field are 1.3–1.6× slower. The comprehension macros are 1.3–1.8× slower here, after the other cases; run one to a process, `filter` and `map` are 5–7% faster than cel-js and `exists` 10% slower, as JavaScriptCore optimises the dispatch loop for what ran before. The last `&&` chain varies from 170 to 300 ns from run to run.
 
-Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, comparisons, the list literal, indexing, field access and the `&&` chain are within 10%, and `map` takes a third less time: `filter` and `map` append to their result in place, where cel-vm copied it each pass. `exists` and the ternary are 4–8% slower, and a call such as `contains` 10–30% slower, which is counting loop passes and call arguments against the cost limit. Compiling in an environment costs a type-checking pass on top of parsing.
+Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field access and uint arithmetic are level; comparisons, the ternary, the list literal and an index are 9–21% faster, `exists` 15% and `filter` 27%, and `map` takes about a third of the time. `filter` and `map` append to their result in place, where cel-vm copied it each pass, and a pass runs fewer instructions. A call such as `contains` is up to 20% slower, which is counting its arguments against the cost limit, and the last `&&` chain about 9%. Compiling in an environment costs a type-checking pass on top of parsing.
 
 ## cel-spec conformance
 
