@@ -6,33 +6,32 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `Budget`: `env.run(src, activation, { budget })`, `env.evaluate` and a program's function run within what a budget has left as well as the environment's `maxCost`, and charge it what they spent, however they end, so several evaluations share one limit and one evaluation's cost can be read (`budget.spent`), as cel-go reports an evaluation's actual cost.
+- `env.registerEnum(name, values)`: a type of string that holds one of a fixed set. The checker refuses a string literal of none of its values compared with one (`o.status == "SHIPED"`), looked up among them or passed for a parameter of one, and `Status.SHIPPED` names a value, as a protobuf enum's constant does in CEL. An enum keys a map (`map<Status, int>`), whose literal keys are held to its values.
+- Nullable types, written `decimal?`, `int?`, `timestamp?`…: a value that may be `null` as well, which compares with `null` as cel-go's wrapper types do; arithmetic on a `null` is an error at evaluation. Comparing a field without the `?` with `null` is refused with a pointer to `has()` and the `?`.
 - `env.estimateCost(src, { sizes })`: the most an evaluation may spend in `maxCost`'s units, given the sizes of the lists, maps and strings it reads, as cel-go's `EstimateCost` takes size hints, or unbounded with the list of no given size a loop runs over; so an expression that can never finish within the limit is refused where it is written.
 - `env.analyze(src)`: what an expression reads, the variables, the paths into them (`orders[].qty`) followed through loops and bindings, the lists whose elements it reads which there are, the functions it calls and the string literals it compares a path with, so a host can skip an expression nothing it reads changed for.
 - `env.validate(src, { type })`: every issue of an expression with where each is, without throwing, as cel-go's `Compile` reports them, and the result held to an expected type or one of several.
 - A stable `code` on every error of an expression (`cost_exceeded`, `division_by_zero`, `no_such_key`, `null_value`, `unknown_field`, `enum_value`…), as Node's errors carry one; an unknown field, variable, function, method or enum value names it (`subject`) and what it may misspell (`did you mean 'qty'?`), and an undeclared variable's `CompileError` gives where it is.
+- `env.toJSON()` and `Environment.fromJSON(json, implementations)`: an environment's declarations (options, object types, enums, variables, constants, and functions, methods and operators by signature) as plain JSON, and an environment of them that checks and compiles alike, as cel-go's environment config; a browser can check what a server evaluates.
 - `env.extend()`: a child environment that holds the parent's declarations, options and functions and adds its own, as cel-go's `Extend`.
 - `libraryNames`: every name the `library` option takes, sorted, so a pinned allow-list can be held to it.
 - `list.first()` and `list.last()`, which give an optional, none of an empty list, as cel-go's lists have them.
 - `math.sum(list)`: the total of a list of ints, uints, doubles or decimals, of its type, an empty list's the zero of its type. CEL has no fold to add up a list with; this library adds one, next to `math.greatest`.
-- `env.toJSON()` and `Environment.fromJSON(json, implementations)`: an environment's declarations (options, object types, enums, variables, constants, and functions, methods and operators by signature) as plain JSON, and an environment of them that checks and compiles alike, as cel-go's environment config; a browser can check what a server evaluates.
-- In an environment, a field of an object type that the host gives as `null` is unset as one it leaves out is: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as an unset protobuf field is in cel-go.
-- Nullable types, written `decimal?`, `int?`, `timestamp?`…: a value that may be `null` as well, which compares with `null` as cel-go's wrapper types do; arithmetic on a `null` is an error at evaluation. Comparing a field without the `?` with `null` is refused with a pointer to `has()` and the `?`.
-- `env.registerEnum(name, values)`: a type of string that holds one of a fixed set. The checker refuses a string literal of none of its values compared with one (`o.status == "SHIPED"`), looked up among them or passed for a parameter of one, and `Status.SHIPPED` names a value, as a protobuf enum's constant does in CEL. An enum keys a map (`map<Status, int>`), whose literal keys are held to its values.
-- `Budget`: `env.run(src, activation, { budget })`, `env.evaluate` and a program's function run within what a budget has left as well as the environment's `maxCost`, and charge it what they spent, however they end, so several evaluations share one limit and one evaluation's cost can be read (`budget.spent`), as cel-go reports an evaluation's actual cost.
 
 ### Changed
 
+- In an environment, a field of an object type that the host gives as `null` is unset as one it leaves out is: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as an unset protobuf field is in cel-go.
 - Reading a decimal is some three times faster in a loop: the decimals read from strings and ints are kept by what they were read from (4,096 of each at most), as a decimal is a value no operation changes.
+- A call of a custom function costs a nanosecond or two more: the VM charges what converting its arguments for the host spends, and tells a `Budget` what an evaluation spent before one threw.
 
 ### Fixed
 
 - `matches` takes RE2's syntax, as cel-spec has it, and finds a match in time linear in the string on an engine of this library's own, charged to the cost limit as it goes: it ran JavaScript's `RegExp`, of another syntax, whose backtracking no limit could stop, so it no longer needs leaving out of the library for untrusted expressions. A pattern RE2 refuses (a backreference, lookaround) is an error with the code `invalid_pattern`.
-
-- `line` and `col` are enumerable fields of an error: under Bun, JavaScriptCore's own `line` of every `Error` hid ours, and gave an `EvaluationError` without debug info the line of the VM it was thrown in.
-- A misspelt method or function, as `orders.exist(o, …)`, is reported as itself rather than as its loop variable undeclared.
-
 - A decimal with a double is a decimal, as decimal.js has it, where 2.1.0 made it a double: the double is read by its shortest string, so `price * 1.05` is exact where it was `10605.105000000001`, and `decimal("0.1") == 0.1` compares the decimal `0.1`. A double that is infinite or NaN in arithmetic with a decimal is an error.
 - In an environment, a decimal behind `dyn` in arithmetic the checker typed as another number (`dyn(d) + 1`, an `int`) is an error, as a value that fits no overload it chose is in cel-go; it gave a decimal the checker had not typed.
+- `line` and `col` are enumerable fields of an error: under Bun, JavaScriptCore's own `line` of every `Error` hid ours, and gave an `EvaluationError` without debug info the line of the VM it was thrown in.
+- A misspelt method or function, as `orders.exist(o, …)`, is reported as itself rather than as its loop variable undeclared.
 
 ## [2.2.0] - 2026-12-03
 
