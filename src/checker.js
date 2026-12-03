@@ -41,8 +41,12 @@ const DANGEROUS_FIELDS = new Set(['__proto__', 'constructor', 'prototype'])
 const TYPE_NAMES = new Map([
   ['bool', 'bool'], ['int', 'int'], ['uint', 'uint'], ['double', 'double'],
   ['string', 'string'], ['bytes', 'bytes'], ['list', 'list'], ['map', 'map'],
-  ['null_type', 'null_type'], ['type', 'type'], ['decimal', 'decimal'],
+  ['null_type', 'null_type'], ['type', 'type'], ['decimal', 'decimal'], ['optional_type', 'optional_type'],
+  ['google.protobuf.Timestamp', 'google.protobuf.Timestamp'], ['google.protobuf.Duration', 'google.protobuf.Duration'],
 ])
+
+// the last part of each qualified type name, which a selection must end in to be one
+const QUALIFIED_TYPE_ENDS = new Set([...TYPE_NAMES.keys()].filter(n => n.includes('.')).map(n => n.slice(n.lastIndexOf('.') + 1)))
 
 // Const pool tags (mirror compiler.js) and the types of constants of each
 const TAG_TYPES = [NULL, BOOL, INT, UINT, DOUBLE, STRING, BYTES]
@@ -244,6 +248,11 @@ function holdsHostForms(t, objects, seen = new Set()) {
   }
 }
 
+// `node` with the selection `from` within it put as `to`
+function replaceSelected(node, from, to) {
+  return node === from ? to : { ...node, object: replaceSelected(node.object, from, to) }
+}
+
 // Whether a value may hold what the host gave: one made of literals, and of the library's functions, selections and
 // indexes of them, holds only what the expression made
 function fromHost(node) {
@@ -299,6 +308,7 @@ export function check(ast, config = null) {
   const customMethods = typed ? config.customMethods ?? new Map() : new Map()
   const allowed = typed ? config.library ?? null : null
   const homogeneous = typed && config.homogeneousAggregateLiterals === true
+  const dotted = variables !== null && [...variables.keys()].some(n => n.includes('.'))
 
   function fail(node, msg) {
     throw new CheckError(msg, node.line, node.col)
@@ -468,6 +478,20 @@ export function check(ast, config = null) {
 
       case 'Select': {
         if (DANGEROUS_FIELDS.has(node.field)) fail(node, `field name '${node.field}' is not allowed`)
+        const qualified = dotted || QUALIFIED_TYPE_ENDS.has(node.field) ? qualifiedName(node) : null
+        if (qualified !== null && lookup(scope, rootName(node)) === undefined) {
+          // a variable of a dotted name, the longest that the selection begins with, as cel-spec resolves one
+          if (dotted) {
+            for (let n = node; n.type === 'Select'; n = n.object) {
+              const name = qualifiedName(n)
+              if (variables.has(name)) return walk(replaceSelected(node, n, at({ type: 'Ident', name }, n)), scope)
+            }
+          }
+          // a qualified type name, as google.protobuf.Timestamp, where its first part names no value
+          if (TYPE_NAMES.has(qualified) && !isValue(scope, rootName(node))) {
+            return { node: at({ type: 'TypeLit', name: TYPE_NAMES.get(qualified) }, node), type: TYPE }
+          }
+        }
         const object = walk(node.object, scope)
         const type = fieldType(node, object.type, node.field)
         return { node: adapt({ ...node, object: object.node }, type), type }
@@ -634,6 +658,8 @@ export function check(ast, config = null) {
     if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
       out.asUint = true
     }
+    // a type is its name at runtime, so type() of one is known here
+    if (r.id === undefined && name === 'type' && types[0].kind === 'type') out.ofType = true
     return { node: out, type: r.type }
   }
 

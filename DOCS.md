@@ -114,7 +114,7 @@ The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost
 
 ### `env.registerVariable(name, type)`
 
-The name is an identifier: `a.b` would be read as the field `b` of `a`.
+The name is an identifier or a dotted name, `a.b`: an expression that selects `a.b.c` reads the variable `a.b.c` where one is declared, else the field `c` of a variable `a.b`, else the fields of `a`, the longest declared name winning as cel-spec has it. A loop or `cel.bind` variable `a` hides them all.
 
 Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`.
 
@@ -312,7 +312,7 @@ A type is written as a string:
 | `list<T>` | `Array` of T; `list` alone is `list<dyn>` |
 | `map<K, V>` | `Map`, or a plain object for string keys; `map` alone is `map<dyn, dyn>` |
 | `optional<T>` | values of `optional.of()` and the `?.` / `[?…]` operators |
-| `type` | a type, as `int` or `type(x)` |
+| `type` | a type, as `int` or `type(x)`: the host gets its name, `'int'`; a timestamp's is `google.protobuf.Timestamp`, a duration's `google.protobuf.Duration` and an optional's `optional_type`, each also an identifier |
 | `dyn` | anything: what is done with it is checked at evaluation |
 | `Order` | an object type registered with `registerType()` |
 
@@ -416,7 +416,7 @@ What the VM gives back is in its own forms: a decimal as its string (in a list, 
 | `string(x)` | Convert to string: a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a decimal as decimal.js writes it (`"5000.25"`, `"1e+21"`), a timestamp as RFC 3339 in UTC without trailing zeros (`"2024-01-01T00:00:00.000000001Z"`), a duration in seconds (`"5400s"`, `"1.000000001s"`) |
 | `bool(x)` | Convert to bool (from `"true"`, `"TRUE"`, `"True"`, `"t"`, `"1"` and the same for false) |
 | `bytes(x)` | Convert to bytes (from string → UTF-8 encoded) |
-| `type(x)` | Returns the type of `x`, which equals a type name: `type(1) == int` |
+| `type(x)` | Returns the type of `x`, which equals a type name: `type(1) == int`, `type(optional.none()) == optional_type`. A type is its name at runtime: in an environment, `type(int)` is `type`; without one, `string` |
 | `dyn(x)` | Dynamic type wrapper — passes value through unchanged |
 
 ### Constructors

@@ -268,6 +268,20 @@ describe('registerVariable', () => {
     assert.throws(() => new Environment().registerVariable('x', 'list<int'), EnvironmentError)
   })
 
+  it('takes a dotted name, which the longest selection it begins wins, and a loop variable hides', () => {
+    const env = new Environment()
+      .registerVariable('a.b.c', 'string').registerVariable('a.b', 'map<string, string>').registerVariable('a', 'map<string, int>')
+    const activation = { 'a.b.c': 'yeah', 'a.b': new Map([['c', 'oops'], ['d', 'dee']]), a: new Map([['x', 1n]]) }
+    assert.equal(env.check('a.b.c'), 'string')
+    assert.equal(env.run('a.b.c', activation), 'yeah')
+    assert.equal(env.run('a.b.d', activation), 'dee')
+    assert.equal(env.run('a.x', activation), 1n)
+    assert.equal(env.run('has(a.b.d)', activation), true)
+    assert.deepEqual(env.run('[{"b": {"c": "loop"}}].map(a, a.b.c)', activation), ['loop'])
+    assert.equal(env.run('cel.bind(a, {"b": {"c": "bound"}}, a.b.c)', activation), 'bound')
+    for (const name of ['a..b', '.a', 'a.', 'a.b-c']) assert.throws(() => new Environment().registerVariable(name, 'int'), EnvironmentError)
+  })
+
   it('reads list, map and optional alone as holding dyn', () => {
     const env = new Environment().registerVariable('l', 'list').registerVariable('m', 'map')
     assert.equal(env.check('l'), 'list<dyn>')

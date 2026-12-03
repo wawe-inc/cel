@@ -250,7 +250,8 @@ export class Environment {
    * Declare a variable of a type. Calling this at least once enables strict mode:
    * the compiler will reject references to undeclared variables.
    *
-   * @param name - variable name, an identifier: `a.b` would be read as the field `b` of `a`
+   * @param name - variable name, an identifier or a dotted name (`a.b`), which an expression selecting `a.b.c` reads
+   *   where it is the longest name declared of its prefixes
    * @param type - CEL type, such as `double`, `list<Order>` or `map<string, double>`
    */
   registerVariable(name: string, type: CelType): this;

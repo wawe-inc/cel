@@ -852,7 +852,7 @@ export function compile(ast, options = {}) {
       for (const a of args) compileNode(a)
       // type() of a uint reads the mark on its argument; a bit function's uint result is marked after it
       if (node.asUint && name === 'type') emit(OP.AS_UINT)
-      emit(OP.CALL, builtinId, args.length)
+      emit(OP.CALL, node.ofType ? BUILTIN.TYPE_OF_TYPE : builtinId, args.length)
       if (node.asUint && name !== 'type') emit(OP.AS_UINT)
       return
     }

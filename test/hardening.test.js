@@ -701,8 +701,9 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     costs('l.distinct().size() > 0', { l: big })
   })
 
-  it('a variable or a constant is named by an identifier', () => {
-    assert.throws(() => new Environment().registerVariable('a.b', 'int'), /cannot name a variable/)
+  it('a variable is named by an identifier or a dotted name, and a constant by an identifier', () => {
+    assert.throws(() => new Environment().registerVariable('a-b', 'int'), /cannot name a variable/)
+    assert.throws(() => new Environment().registerConstant('a.b', 'int', 1n), /cannot name a constant/)
     assert.throws(() => new Environment().registerConstant('a-b', 'int', 1n), /cannot name a constant/)
   })
 

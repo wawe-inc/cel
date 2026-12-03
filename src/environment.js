@@ -278,8 +278,8 @@ export class Environment {
    * @returns {this}
    */
   registerVariable(name, type) {
-    // a dotted name would never be read: `a.b` is a field of `a`
-    if (typeof name !== 'string' || !IDENT.test(name)) throw new EnvironmentError(`'${name}' cannot name a variable`)
+    // a dotted name, `a.b`, is read where an expression selects it, before a field `b` of a variable `a`
+    if (typeof name !== 'string' || !TYPE_NAME.test(name)) throw new EnvironmentError(`'${name}' cannot name a variable`)
     if (this._declaredVars === null) this._declaredVars = new Map()
     if (this._declaredVars.has(name)) {
       throw new EnvironmentError(`variable '${name}' is already registered`)

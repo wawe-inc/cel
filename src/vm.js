@@ -219,7 +219,7 @@ function celTypeName(v) {
   if (isStruct(v))           return 'map'
   if (isTimestamp(v))         return 'google.protobuf.Timestamp'
   if (isDuration(v))          return 'google.protobuf.Duration'
-  if (isOpt(v))              return 'optional'
+  if (isOpt(v))              return 'optional_type'
   if (v instanceof Decimal)  return 'decimal'
   return 'unknown'
 }
@@ -1822,6 +1822,9 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(v) && !isInt(v) && !isNum(v)) return celError(`decimal() not supported on ${celTypeName(v)}`)
       return toDecimal(v, 'decimal() cannot parse')
     }
+    // type() of what the checker knows to be a type: a type is a string at runtime, whose type() is string
+    case BUILTIN.TYPE_OF_TYPE: return 'type'
+
     case BUILTIN.IS_DECIMAL: {
       const v = stack[sp]
       if (!isStr(v)) return celError(`isDecimal() requires string, got ${celTypeName(v)}`)

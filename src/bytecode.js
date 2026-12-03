@@ -152,7 +152,7 @@ export const BUILTIN = {
   BASE64_ENCODE: 69, BASE64_DECODE: 70,
   MATH_SQRT: 71, LIST_SLICE: 72, LIST_SORT: 73, LIST_DISTINCT: 74, LIST_FLATTEN: 75, LISTS_RANGE: 76,
   SETS_CONTAINS: 77, SETS_EQUIVALENT: 78, SETS_INTERSECTS: 79, SORT_BY_KEYS: 80,
-  TO_DECIMAL: 81, IS_DECIMAL: 82,
+  TO_DECIMAL: 81, IS_DECIMAL: 82, TYPE_OF_TYPE: 83,
 };
 
 // The arguments each built-in takes, its receiver counted, at least and at most: no CALL reads below its own
@@ -180,7 +180,7 @@ const BUILTIN_ARITY = new Map([
   [BUILTIN.MATH_SQRT, [1, 1]], [BUILTIN.LIST_SLICE, [3, 3]], [BUILTIN.LIST_SORT, [1, 1]], [BUILTIN.LIST_DISTINCT, [1, 1]],
   [BUILTIN.LIST_FLATTEN, [1, 2]], [BUILTIN.LISTS_RANGE, [1, 1]], [BUILTIN.SETS_CONTAINS, [2, 2]],
   [BUILTIN.SETS_EQUIVALENT, [2, 2]], [BUILTIN.SETS_INTERSECTS, [2, 2]], [BUILTIN.SORT_BY_KEYS, [2, 2]],
-  [BUILTIN.TO_DECIMAL, [1, 1]], [BUILTIN.IS_DECIMAL, [1, 1]],
+  [BUILTIN.TO_DECIMAL, [1, 1]], [BUILTIN.IS_DECIMAL, [1, 1]], [BUILTIN.TYPE_OF_TYPE, [1, 1]],
 ]);
 
 // ---------------------------------------------------------------------------
