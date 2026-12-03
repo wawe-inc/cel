@@ -32,6 +32,16 @@ describe('int64 overflow detection', () => {
     it('-(INT64_MIN) overflows', () => assertCelError('x * -1', { x: -9223372036854775808n }))
   })
 
+  describe('a uint through dyn()', () => {
+    it('stays a uint, held to its range', () => {
+      assertCel('type(dyn(1u)) == uint', true)
+      assertCelError('dyn(1u) - dyn(2u)')
+      assertCel('dyn(18446744073709551615u) / dyn(1u)', 18446744073709551615n)
+      assertCel('dyn(18446744073709551615u) % dyn(2u)', 1n)
+      assertCelError('dyn(5u) % dyn(0u)')
+    })
+  })
+
   describe('overflow absorbed by short-circuit', () => {
     it('false && overflow → false', () => assertCel('false && (9223372036854775807 + 1 == 0)', false))
     it('true || overflow → true', () => assertCel('true || (9223372036854775807 + 1 == 0)', true))

@@ -35,6 +35,7 @@ Bytecode an earlier version wrote no longer decodes, as the format is now versio
 ### Fixed
 
 - `-9223372036854775808 % -1` is an overflow error, as cel-go has it: the compiler folded it to `0`.
+- A uint stays one through `dyn()`, as cel-go keeps it: `type(dyn(1u))` is `uint`, where it was `int`, and `dyn(1u) - dyn(2u)` overflows, where it gave `-1`. A uint divided by, or taken modulo, a uint the checker could not type is held to uint's range: `dyn(18446744073709551615u) / dyn(1u)` was an int overflow.
 
 ## [2.3.0] - 2026-12-03
 

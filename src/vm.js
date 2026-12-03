@@ -2815,8 +2815,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case 12 /* DIV */: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
-        stack[sp] = celDiv(a, b)
         const bothUint = aIsUint && bIsUint
+        stack[sp] = bothUint && isInt(a) && isInt(b) ? celUintArith(55 /* DIV_UINT */, a, b) : celDiv(a, b)
         if (bothUint) uintFlags[sp] = 1
         else uintFlags[sp] = 0
         break
@@ -2824,8 +2824,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       case 13 /* MOD */: {
         const bIsUint = uintFlags[sp]
         const b = stack[sp--]; const aIsUint = uintFlags[sp]; const a = stack[sp]
-        stack[sp] = celMod(a, b)
         const bothUint = aIsUint && bIsUint
+        stack[sp] = bothUint && isInt(a) && isInt(b) ? celUintArith(56 /* MOD_UINT */, a, b) : celMod(a, b)
         if (bothUint) uintFlags[sp] = 1
         else uintFlags[sp] = 0
         break
@@ -2840,10 +2840,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         break
       }
 
-      // ── Typed arithmetic (compile-time specialization) ────────────────────
-      // Emitted by the compiler when both operand numeric types are statically
-      // known. Skips the typeof-chain dispatch in celAdd/celMul. Error
-      // propagation still requires isError checks at the top of each case.
+      // arithmetic the checker found to be of uints, whatever flags its operands carry
       case 52 /* ADD_UINT */: case 53 /* SUB_UINT */: case 54 /* MUL_UINT */: case 55 /* DIV_UINT */: case 56 /* MOD_UINT */: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
@@ -2983,7 +2980,8 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         if ((cost += sizeOf(result)) > maxCost) throw costExceeded(maxCost, pc - 1)
         sp -= argc - 1
         stack[sp] = result
-        uintFlags[sp] = builtinId === BUILTIN.TO_UINT && isInt(result) ? 1 : 0
+        // uint() makes a uint, and dyn() keeps one
+        if (builtinId !== BUILTIN.DYN) uintFlags[sp] = builtinId === BUILTIN.TO_UINT && isInt(result) ? 1 : 0
         break
       }
 
@@ -3268,7 +3266,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         break
       }
 
-      // ── Typed arithmetic (compile-time specialization) ────────────────────
+      // arithmetic the checker found to be of uints, whatever flags its operands carry
       case 52 /* ADD_UINT */: case 53 /* SUB_UINT */: case 54 /* MUL_UINT */: case 55 /* DIV_UINT */: case 56 /* MOD_UINT */: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
