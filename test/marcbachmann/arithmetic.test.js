@@ -1,8 +1,5 @@
 import { describe, it } from 'node:test'
-import assert from 'node:assert/strict'
-import { assertCel, assertCelError, cel } from '../helpers.js'
-import { compile } from '../../src/index.js'
-import { decode, OP } from '../../src/bytecode.js'
+import { assertCel, assertCelError } from '../helpers.js'
 
 describe('arithmetic', () => {
   it('1 + 1', () => assertCel('1 + 1', 2n))
@@ -26,34 +23,4 @@ describe('arithmetic', () => {
   it('string concat two', () => assertCel('"a" + "b"', 'ab'))
   it('int + float is type error', () => assertCelError('1 + 1.0'))
   it('division by zero throws', () => assertCelError('1 / 0'))
-})
-
-// Decode compiled bytecode and return the list of opcodes emitted.
-function opcodesOf(src, vars) {
-  const bytes = compile(src, { cache: false })
-  const { opcodes } = decode(bytes)
-  return Array.from(opcodes)
-}
-
-describe('constant folding', () => {
-  it('folds operators of literals to one constant, however deep', () => {
-    for (const src of ['1.5 + 2.5 * 3.0', '(1.5 + 2.5) * (3.0 + 4.0)', '9223372036854775806 + (1 + 0)', '-(2 * 3) + 1', '!(1 == 1)']) {
-      assert.deepEqual(opcodesOf(src), [OP.PUSH_CONST, OP.RETURN], src)
-    }
-    assert.strictEqual(cel('1.5 + 2.5 * 3.0'), 9.0)
-    assert.strictEqual(cel('(1.5 + 2.5) * (3.0 + 4.0)'), 28.0)
-    assert.strictEqual(cel('9223372036854775806 + (1 + 0)'), 9223372036854775807n)
-    assert.strictEqual(cel('(1.5 + 2.5 * 3.0) + x', { x: 1.0 }), 10.0)
-  })
-
-  it('leaves an operation that fails to the evaluation', () => {
-    for (const src of ['9223372036854775807 + 1', '-9223372036854775808 % -1', '(-9223372036854775807 - 1) % -1', '-(-9223372036854775807 - 1)', '1 / (2 - 2)']) {
-      assert.throws(() => cel(src), /overflow|division by zero/, src)
-    }
-  })
-
-  it('compiles an operand that is no literal as it is', () => {
-    assert.ok(opcodesOf('x + 1.0').includes(OP.ADD))
-    assert.ok(opcodesOf('x * (60 * 60 * 24)').includes(OP.MUL))
-  })
 })

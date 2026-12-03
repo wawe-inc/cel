@@ -44,7 +44,7 @@ export interface CelDuration {
 export interface CompileOptions {
   /** Include line/column debug info in bytecode (default: `false`). */
   debugInfo?: boolean;
-  /** Use compilation cache (default: `true`). */
+  /** Use compilation cache (default: `true`; not used with `env`). */
   cache?: boolean;
   /** Environment config from `env.toConfig()`. Prefer `Environment.compile()` instead. */
   env?: EnvironmentConfig;
@@ -98,6 +98,8 @@ export interface EnvironmentConfig {
   declaredVars: Map<string, string> | null;
   variables: Map<string, object> | null;
   objects: Map<string, Map<string, object>>;
+  /** Each enum's type, by name. */
+  enums: Map<string, object>;
   library: Set<string> | null;
   homogeneousAggregateLiterals: boolean;
   functionTable: Function[];
@@ -106,7 +108,8 @@ export interface EnvironmentConfig {
 
 /**
  * Compile a CEL source string to bytecode. Without `options.env`, nothing is type-checked: types are left
- * to evaluation, and only a call with a number of arguments none of its overloads takes is refused.
+ * to evaluation, and only what no type can excuse is refused: an unknown function or method, a call with a number
+ * of arguments none of its overloads takes, a malformed macro, a reserved word, a field such as `__proto__`.
  *
  * @param src - CEL expression
  * @param options - compilation options
@@ -174,12 +177,6 @@ export function run(
 ): unknown;
 
 /**
- * Declarations an expression is checked and evaluated against.
- *
- * Every expression compiled in an environment is type-checked against its variables, object types,
- * constants and functions; a call or operator none of whose overloads takes its arguments throws CheckError.
- */
-/**
  * What several evaluations may spend together, in the units of `limits.maxCost`: an evaluation given it runs within
  * what is left of it as well as its environment's limit, and is charged what it spent, however it ends (its limit
  * where it ran past it). One given a single evaluation tells what that evaluation cost.
@@ -220,6 +217,12 @@ export interface EvaluationOptions {
  */
 export const libraryNames: readonly string[];
 
+/**
+ * Declarations an expression is checked and evaluated against.
+ *
+ * Every expression compiled in an environment is type-checked against its variables, object types,
+ * constants and functions; a call or operator none of whose overloads takes its arguments throws CheckError.
+ */
 export class Environment {
   constructor(options?: EnvironmentOptions);
 
@@ -369,7 +372,8 @@ export class Environment {
    * Compile a CEL expression within this environment.
    *
    * @param src - CEL expression
-   * @param options - compilation options: `debugInfo`, which only an environment with `enableDebug()` reads, and `cache`
+   * @param options - compilation options: `debugInfo`, to write source positions (always on with `enableDebug()`,
+   *   and only such an environment reports them), and `cache`
    * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
    */
   compile(
@@ -382,12 +386,13 @@ export class Environment {
    *
    * @param bytecode - output of `env.compile()`
    * @param activation - variable bindings
-   * @throws {EvaluationError}
+   * @throws {EvaluationError | BytecodeError | EnvironmentError}
    */
   evaluate(bytecode: Uint8Array, activation?: Record<string, unknown>, options?: EvaluationOptions): unknown;
 
   /**
-   * Compile a CEL expression and return a function that evaluates it, within the cost limit.
+   * Compile a CEL expression and return a function that evaluates it, within the cost limit. The function throws
+   * EvaluationError, or EnvironmentError for a budget it cannot use.
    *
    * @throws {LexError | ParseError | CheckError | CompileError | EnvironmentError}
    */
@@ -401,7 +406,7 @@ export class Environment {
    *
    * @param src - CEL expression
    * @param activation - variable bindings
-   * @throws {LexError | ParseError | CheckError | CompileError | EvaluationError}
+   * @throws {LexError | ParseError | CheckError | CompileError | EvaluationError | EnvironmentError}
    */
   run(src: string, activation?: Record<string, unknown>, options?: EvaluationOptions): unknown;
 

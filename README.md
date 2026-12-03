@@ -10,7 +10,7 @@ It is a fork of [cel-vm](https://github.com/marvec/cel-vm) by Martin Večeřa an
 
 What the fork adds:
 
-- **Type checking.** Declare variables, object types, enums, nullable types (`decimal?`) and functions. Every expression compiled in an `Environment` is checked against them before it runs. A typo in a field name (`did you mean 'qty'?`), `double * int`, or a status the enum does not have is an error, with its position and a stable code. `env.validate()` reports every problem at once.
+- **Type checking.** Declare variables, object types, enums, nullable types (`decimal?`) and functions. Every expression compiled in an `Environment` is checked against them before it runs. A typo in a field name (`did you mean 'qty'?`), `double * int`, a status the enum does not have, or a literal that cannot be read (a pattern RE2 refuses, `timestamp("2024-13-01")`) is an error, with its position and a stable code. `env.validate()` reports every problem at once.
 - **A cost limit.** `limits.maxCost` bounds the work of one evaluation: each loop pass and each large value counts. Nested loops, values that double in size at each step and deep comparisons stop within milliseconds. A `Budget` bounds many evaluations together, and `env.estimateCost()` bounds one before it runs.
 - **A library subset.** `library: { include }` or `{ exclude }` limits the functions, methods and macros expressions may call. `libraryNames` lists them all.
 - **Linear-time regular expressions.** `matches` uses RE2 syntax, as cel-spec requires, on an engine of its own. It finds a match in time linear in the string for any pattern, where JavaScript's `RegExp` can backtrack for minutes.
@@ -74,9 +74,12 @@ An `Environment` holds what expressions are checked and run against.
 | `check(src)` | the type of the result |
 | `validate(src, { type })` | every problem, with positions, without throwing |
 | `analyze(src)` | what the expression reads |
-| `estimateCost(src, { sizes })` | the most an evaluation can cost |
+| `estimateCost(src, { sizes, stringSize })` | the most an evaluation can cost |
 | `program(src)`, `run(src, activation)`, `compile(src)`, `evaluate(bytecode, activation)` | run an expression; `run`, `evaluate` and a program's function take `{ budget }` |
-| `toJSON()`, `Environment.fromJSON(json)` | the declarations as JSON, and back |
+| `toJSON()`, `Environment.fromJSON(json, implementations)` | the declarations as JSON, and back with the functions' implementations |
+| `enableDebug()` | source positions (`line`, `col`) in evaluation errors |
+
+`new Environment({ limits, library, homogeneousAggregateLiterals })` takes the cost limit (`maxCost`) and the limits of an expression's size (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`), the library subset, and cel-go's option of that name. A `Budget` bounds several evaluations together, and `libraryNames` lists every name `library` takes.
 
 ### Standalone functions: unchecked expressions
 
@@ -118,9 +121,9 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 
 ## Supported features
 
-- **Types:** `int` (64-bit via BigInt), `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration` (to the nanosecond), `type`, and object types declared on an environment
+- **Types:** `int` (64-bit via BigInt), `uint`, `double`, `decimal`, `bool`, `string`, `bytes`, `null`, `list`, `map`, `optional`, `timestamp`, `duration` (to the nanosecond), `type`, the type names `google.protobuf.Timestamp` and `google.protobuf.Duration`, and the object types, enums and nullable types (`int?`) declared on an environment
 - **Operators:** `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !`, `in`, `?:`, `.`, `.?`, `[]`, `[?]`
-- **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
+- **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `matches(s, pattern)`
 - **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`, `upperAscii`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`
 - **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
 - **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap`, `transformMapEntry` (`counters.all(k, v, v >= 0.0)`)
@@ -151,15 +154,15 @@ Each row times one evaluation of an expression compiled once; [marcbachmann/cel-
 | `l.map(v, v * 2)` | 239 | 302 |
 | `x > 0 && y > 0 && x + y < 100` | 128 | 176 |
 
-Arithmetic, comparisons, `contains` and the `&&` chain run 1.4–1.6× faster than cel-js, and an expression of literals, which folds to one constant, about twice as fast. `exists` and `map` are 1.1–1.3× faster, and `filter` is 8% slower. The ternary and indexing are about the same. A list literal and a map's field are 1.3× slower.
+Arithmetic, comparisons, `contains` and the `&&` chain run 1.4–1.6× faster than cel-js, and an expression of literals, which folds to one constant, 1.7–2× as fast. `exists` and `map` are 1.1–1.3× faster, and `filter` is 8% slower. The ternary and indexing are about the same. A list literal and a map's field are 1.3× slower.
 
 Compared with cel-vm 1.0.6 in one process, `exists` takes 40% of the time, `filter` half and `map` a third: a loop's pass runs half the instructions, and `filter` and `map` append in place where cel-vm copied the list on each pass. An expression of literals folds whole and takes about half the time. Comparisons, the list literal, indexing, a map's field and the `&&` chain are 10–15% faster, and other arithmetic and the ternary about the same. A call such as `contains` is 5% slower, the price of charging its arguments to the cost limit. Compiling in an environment adds a type-checking pass to parsing.
 
 ## cel-spec conformance
 
-1,919 of the 2,068 ported conformance tests pass (from cel-expr/cel-conformance, where cel-spec's tests moved), and all 325 marcbachmann/cel-js compatibility tests. Of the 149 that fail, 128 need protobuf messages, 17 expect an unknown method to fail at evaluation rather than at compile time, 2 need a container to resolve names, and 2 test `type()` of a type without an environment (see below).
+1,919 of the 2,068 ported conformance tests pass (from cel-expr/cel-conformance, where cel-spec's tests moved), and all 314 ported marcbachmann/cel-js tests (all but `2 ** 10`: CEL has no `**`). Of the 149 that fail, 128 need protobuf messages, 17 expect an unknown method to fail at evaluation rather than at compile time, 2 need a container to resolve names, and 2 test `type()` of a type without an environment (see below).
 
-The test suite also checks the checker: wherever it accepts an expression, the value the expression evaluates to must have the type it reported. A fuzzer runs 10,000 random expressions in CI against the same promises, and the regex engine is held to Go's regexp.
+The test suite also checks the checker: wherever it accepts an expression, the value the expression evaluates to must have the type it reported. A fuzzer runs 10,000 random expressions in CI against the same promises, and holds 2,000 random trees of literals, which the compiler folds, to what evaluating them gives; the regex engine is held to Go's regexp.
 
 ### Divergences
 
@@ -168,15 +171,15 @@ The test suite also checks the checker: wherever it accepts an expression, the v
 | **Messages** | Plain JS objects, typed by `registerType` | Protobuf messages | No protobuf schema in JS runtimes |
 | **Enums** | `registerEnum` declares string values; `Status.SHIPPED` is the string `"SHIPPED"` | Protobuf enums, whose values are ints | A JS host's enum values are strings already |
 | **Nullable types** | `T?` for any type, `decimal?` included, compared with `null` as cel-go's wrapper types are | Wrapper types for scalars (`google.protobuf.DoubleValue`) | Wrapper types are protobuf's |
-| **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment, the checker's types decide; without one, only uint literals and `uint()` results stay uint | Distinct types | A `BigInt` does not say which it is |
+| **uint at runtime** | `uint` and `int` are both `BigInt`. The checker's types decide where it knows them; where it does not (`dyn`), a uint literal, a `uint()` result and arithmetic of them stay uint, through `dyn()` as well, but a uint read from the activation without an environment, or out of a list or map typed `dyn`, is an int | Distinct types | A `BigInt` does not say which it is |
 | **Regex** | RE2 syntax on this library's own linear-time engine, charged to the cost limit. Unicode classes come from JavaScript's tables, by the names RE2 accepts (Go 1.25+ also accepts `\p{Letter}` and lower-case names) | RE2 | No native RE2 in JS, and `RegExp` can backtrack without bound |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier: `type(x) == int` holds. In an environment that declares its variables `type(int)` is `type`; otherwise `int` may name a variable, and it is `string` | First-class type values | Types as strings need no new value kind |
 | **Qualified names** | In an environment, `a.b.c` resolves to the longest declared prefix; without one, to `a`'s field `b`'s field `c`. No containers | A container resolves names | Containers serve protobuf packages |
-| **Extensions** | `math.sum` adds up a list | No such function | CEL has no fold to sum with |
-| **Decimals** | A `decimal` type as decimal.js has it at 34 digits. A remainder whose quotient needs more than 34 digits and a value of more than 100 digits are errors; `decimal()` reads digits only, not `0x`, `_`, `Infinity` or `NaN` | No decimal type | Exact amounts, in bounded time. Its overloads apply only where an operand is a decimal |
+| **Extensions** | `math.sum` adds up a list; `optional.ofNonZero` is another name of `optional.ofNonZeroValue`, kept from cel-vm | No such functions | CEL has no fold to sum with |
+| **Decimals** | A `decimal` type as decimal.js has it at 34 digits. A remainder whose quotient needs more than 34 digits and a value of more than 100 significant digits are errors; `decimal()` reads digits only, not `0x`, `_`, `Infinity` or `NaN` | No decimal type | Exact amounts, in bounded time. Its overloads apply only where an operand is a decimal |
 | **Declared values** | A declared `decimal`, `timestamp` or `duration` is read from a string, a `Date` or a `BigInt` | Values of the type | How a JS host passes them is up to the binding |
 | **Error codes** | Every error of an expression has a stable `code` | Errors have messages only | So hosts need not parse messages |
-| **`strings.quote`** | Control characters other than `\a \b \f \n \r \t \v` are written `\xHH` | cel-go writes them as they are | The result prints as it reads |
+| **`strings.quote`** | ASCII control characters other than `\a \b \f \n \r \t \v`, and DEL, are written `\xHH` | cel-go writes them as they are | The result prints as it reads |
 
 ## Architecture
 
@@ -191,8 +194,9 @@ src/checker.js     — macro expansion, name resolution, type inference
 src/compiler.js    — AST → bytecode; constant folding, variable pre-resolution
 src/bytecode.js    — binary encode/decode with operand checks, Base64 serialisation
 src/vm.js          — while/switch dispatch loop with a cost counter
-src/analyze.js     — what a checked expression reads
-src/regex.js       — RE2 for matches(), in linear time
+src/decimal.js     — the decimal type's arithmetic, as decimal.js at 34 digits
+src/analyze.js     — what a checked expression reads, and the most it can cost
+src/regex.js       — RE2 for matches() and the regex extension, in linear time
 src/errors.js      — error codes, locations and "did you mean"
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — Environment: declarations, library subset, limits

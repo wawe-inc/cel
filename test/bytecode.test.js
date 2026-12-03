@@ -2,7 +2,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { encode, decode, BytecodeError, OP } from '../src/bytecode.js'
-import { evaluate } from '../src/index.js'
+import { compile, evaluate } from '../src/index.js'
+import { cel } from './helpers.js'
 
 describe('BytecodeError — decode error paths', () => {
   it('rejects bytecode that is too short', () => {
@@ -212,4 +213,29 @@ describe('the dispatch loops', () => {
       assert.deepEqual(new Set(labels.map(l => Number.parseInt(l))), new Set(Object.values(OP)))
     })
   }
+})
+
+describe('constant folding', () => {
+  const opcodesOf = (src) => Array.from(decode(compile(src, { cache: false })).opcodes)
+
+  it('folds operators of literals to one constant, however deep', () => {
+    for (const src of ['1.5 + 2.5 * 3.0', '(1.5 + 2.5) * (3.0 + 4.0)', '9223372036854775806 + (1 + 0)', '-(2 * 3) + 1', '!(1 == 1)']) {
+      assert.deepEqual(opcodesOf(src), [OP.PUSH_CONST, OP.RETURN], src)
+    }
+    assert.strictEqual(cel('1.5 + 2.5 * 3.0'), 9.0)
+    assert.strictEqual(cel('(1.5 + 2.5) * (3.0 + 4.0)'), 28.0)
+    assert.strictEqual(cel('9223372036854775806 + (1 + 0)'), 9223372036854775807n)
+    assert.strictEqual(cel('(1.5 + 2.5 * 3.0) + x', { x: 1.0 }), 10.0)
+  })
+
+  it('leaves an operation that fails to the evaluation', () => {
+    for (const src of ['9223372036854775807 + 1', '-9223372036854775808 % -1', '(-9223372036854775807 - 1) % -1', '-(-9223372036854775807 - 1)', '1 / (2 - 2)']) {
+      assert.throws(() => cel(src), /overflow|division by zero/, src)
+    }
+  })
+
+  it('compiles an operand that is no literal as it is', () => {
+    assert.ok(opcodesOf('x + 1.0').includes(OP.ADD))
+    assert.ok(opcodesOf('x * (60 * 60 * 24)').includes(OP.MUL))
+  })
 })

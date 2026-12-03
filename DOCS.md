@@ -198,7 +198,7 @@ const env = new Environment({
 })
 ```
 
-Every option is optional and unlimited by default. A parse limit throws `ParseError` when you compile. `maxCost` throws `EvaluationError` when you evaluate.
+Every option is optional and unlimited by default. A parse limit throws `ParseError` when you compile (a `LexError` for a source too long to fit in `maxAstNodes`). `maxCost` throws `EvaluationError` when you evaluate.
 
 `homogeneousAggregateLiterals` works like cel-go's option of that name. It refuses a list or map literal whose elements are of different types: `[order.id, order.qty]` is a `CheckError` instead of a `list<dyn>`. `dyn` and empty literals fit any type.
 
@@ -270,7 +270,7 @@ env.run('order.status.startsWith("SH")', { order: { id: 'a', status: 'SHIPPED' }
 
 - An enum value is a string everywhere: `type(order.status) == string`.
 - `Status.SHIPPED` names a value as it names a protobuf enum constant in CEL; here the value is the string `"SHIPPED"`. A variable named `Status` takes precedence.
-- An enum can key a map (`map<Status, int>`). Literal keys are then held to its values.
+- An enum can key a map (`map<Status, int>`). A string literal that looks a key up (`m["SHIPPED"]`, `"SHIPPED" in m`) is then held to its values; the keys of a map literal are not.
 - The host's values are not checked against the set at runtime.
 
 CEL has enums only as protobuf integers. This enum is this library's own, for string values a host already has.
@@ -378,14 +378,14 @@ Returns the type of the expression's result as a string: `'bool'`, `'double'`, `
 
 #### `env.validate(src, options?)`
 
-Returns `{ type, issues }` and never throws for a problem in the expression. `type` is the result type, or `null` where the checker could not find one. Each issue has `code`, `message`, `line`, `col`, and `subject` for an unknown name. The checker continues past each error, treating the bad node as `dyn`. A syntax error is reported alone: nothing is checked until the expression parses. `options.type` is a type, or a list of types, the result must have; a result of another type is an issue with the code `type_mismatch`. See [the guide](#checking-expressions-as-people-type-them).
+Returns `{ type, issues }` and never throws for a problem in the expression. `type` is the result type, or `null` when the expression has an issue other than `type_mismatch`. Each issue has `code`, `message`, `line`, `col`, and `subject` for an unknown name. The checker continues past each error, treating the bad node as `dyn`. A syntax error is reported alone: nothing is checked until the expression parses. `options.type` is a type, or a list of types, the result must have; a result of another type is an issue with the code `type_mismatch`. See [the guide](#checking-expressions-as-people-type-them).
 
 #### `env.analyze(src)`
 
 Returns what the expression reads:
 
 - `variables`: the variables.
-- `paths`: each value the expression reads. A path covers everything under it: `prices` covers `prices.base`. A path is a variable followed by `.field`, `[0]`, `["key"]` (written in the expression) or `[]` (any element or value).
+- `paths`: each value the expression reads. A path covers everything under it: `prices` covers `prices.base`. A path is a variable followed by `.field` (or a map's key that is an identifier, `m["a"]` as `m.a`), `[0]`, `["key"]` (any other key) or `[]` (any element or value).
 - `elements`: lists and maps whose set of elements is read, by a loop, `size()` or `in`.
 - `functions`: the functions and methods called.
 - `literals`: the string literals a path is compared with (`==`, `!=`, `in`) or looked up by (`m["key"]`), with where they are.
@@ -409,7 +409,7 @@ env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders
 ```
 
 - `sizes` maps a path (written as `analyze()` writes it) to the most elements, entries or characters it holds.
-- A list or map with no size makes the estimate unbounded, and `unbounded` names it.
+- A list or map with no size makes the estimate unbounded, and `unbounded` names it: by its path, or by where it is (`the result of items at 1:1`) where no path leads to it, which no size can bound.
 - A string with no size counts as `options.stringSize` characters, 32 by default.
 - A value declared `dyn` counts as the size given for its path, and is unbounded without one.
 - A timestamp getter in a named time zone counts what building the zone's formatter costs.
@@ -451,7 +451,7 @@ env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // throws Evaluatio
 budget.spent                                                 // → 1500
 ```
 
-- `new Budget()` has no limit: use it to read what one evaluation cost.
+- `new Budget()` has no limit: use it to read what one evaluation cost. `budget.limit` is the limit, `budget.spent` and `budget.remaining` what has been spent and what is left.
 - The units are `maxCost`'s: a budget bounds loops and large values, not the number of evaluations.
 - An evaluation started from a custom function cannot use a budget that an outer evaluation is using. Give it its own.
 
@@ -472,7 +472,7 @@ env.run('a / b + c', { a: 1n, b: 0n, c: 3n })  // throws EvaluationError: divisi
 
 `toJSON()` returns the declarations as plain JSON, like cel-go's environment config: options, types, enums, variables, constants, and the signatures of functions, methods and operators. `JSON.stringify(env)` gives the same.
 
-`Environment.fromJSON()` builds an environment that checks and compiles the same way. Pass implementations by signature, as `toJSON()` writes it. A function without one still checks and compiles. Calling it throws `EnvironmentError`. JSON that `toJSON()` could not have written throws `EnvironmentError`.
+`Environment.fromJSON()` builds an environment that checks and compiles the same way. Pass implementations by signature, as `toJSON()` writes it. A function without one still checks and compiles. Calling it throws `EnvironmentError`. A declaration it cannot read throws `EnvironmentError`; a key `toJSON()` does not write is ignored.
 
 ```js
 import { Environment } from '@wawe-inc/cel'
@@ -491,7 +491,7 @@ copy.run('clamp(15, 0, limit)')  // → 10n
 
 #### Bytecode
 
-`toBase64(bytecode)` and `fromBase64(text)` store bytecode as text. Bytecode that calls custom functions refers to them by number, so evaluate it with the environment that compiled it. Bytecode is verified as it is decoded (operands, stack depth, loop shape), and a program that still breaks the VM fails with a `malformed_program` error. Hand-written bytecode can loop forever, so evaluate untrusted bytecode with `env.evaluate()` in an environment with `maxCost`. Bytecode from cel-vm 1.x does not decode: compile the source again.
+`toBase64(bytecode)` and `fromBase64(text)` store bytecode as text. Bytecode that calls custom functions refers to them by number, so evaluate it with the environment that compiled it. Bytecode is verified as it is decoded (operands, stack depth, loop shape), and a program that still breaks the VM fails with a `malformed_program` error. Hand-written bytecode can loop forever, so evaluate untrusted bytecode with `env.evaluate()` in an environment with `maxCost`. Bytecode written before 2.4.0 does not decode: compile the source again.
 
 #### `env.toConfig()`
 
@@ -558,7 +558,7 @@ The checker follows CEL's standard overloads:
 
 - Arithmetic needs two operands of one numeric type: `credit * 2` is refused when `credit` is a `double`, `credit * 2.0` is not. Comparisons take any two numbers: `credit > 3` is fine.
 - A decimal mixes with ints, uints and doubles, and the result is a decimal.
-- The two branches of `?:` have one type. `null` fits an object, an optional, a `T?` or `dyn`.
+- The two branches of `?:` have one type. `null` fits an object, a `T?` or `dyn`; an optional is never `null`, its empty value is `optional.none()`.
 - A list or map literal of mixed types is `list<dyn>` or `map<…, dyn>`, or an error with `homogeneousAggregateLiterals`.
 - A map key is an `int`, `uint`, `bool`, `string` or enum.
 - `has(x.f)` takes a field of a map, an object type that declares `f`, or `dyn`.
@@ -610,8 +610,8 @@ Pass variables as a plain object, the activation.
 - A string, list, bytes, map or object that an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container.
 - `==`, `!=` and `in` cost every element they compare, however deep.
 - A function whose result can outgrow its arguments (`join`, `replace`, `format`) is charged before it builds the result.
-- `matches` costs the size of its compiled pattern, plus its work for each character.
-- A named time zone costs 256 per call. The first use of a zone in a process also pays 4,096 to build its formatter.
+- `matches` and the `regex.` functions cost the size of their compiled pattern, plus their work for each character.
+- A named time zone costs 256 per call, and 4,096 more to build its formatter where the process has none for it: the first time, and again once 64 other zones have been used since.
 - Code that handles only small values costs nothing: `1 + 2 > 0` costs 0.
 
 Evaluation stops as soon as the cost passes the limit, so nested loops, values that double in size at each step (`s + s`) and deep comparisons stop within it. One unit is a few nanoseconds: `orders.all(o, o.qty > 0)` over 100 orders costs 606, and 1,000,000 bounds an evaluation to a few milliseconds.
@@ -619,7 +619,7 @@ Evaluation stops as soon as the cost passes the limit, so nested loops, values t
 **`library`** narrows what expressions may call. It takes these names:
 
 - functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`, `optional.unwrap`
-- methods: `contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `unwrapOpt`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
+- methods: `contains`, `startsWith`, `endsWith`, `matches` (which names the function `matches(s, re)` as well), `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `unwrapOpt`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
 - macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `transformMapEntry`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
 
 Operators and custom functions are always available. `libraryNames` exports the list, sorted. With `exclude`, a name a new version adds is allowed silently: compare `libraryNames` with a list you keep in a test, so an upgrade that adds a name fails it.
@@ -670,9 +670,9 @@ e.col      // → 10
 error(() => env.run('orders[5].qty', { orders: [] })).code  // → 'index_out_of_bounds'
 ```
 
-- `LexError`, `ParseError`, `CheckError` and `CompileError` have `line` and `col`. An `EvaluationError` has them in debug mode.
+- `LexError`, `ParseError`, `CheckError` and `CompileError` have `line` and `col`, but for a `CompileError` about the size of the whole program. An `EvaluationError` has them in debug mode.
 - An unknown name sets `subject` and suggests a near declared name: `no field 'qtty' on Order (did you mean 'qty'?)`.
-- A call no overload fits sets `args`, the argument types.
+- A function call no overload fits sets `subject`, the function, and `args`, the argument types; a method or operator call sets neither.
 
 **Errors are values inside an expression**, as in CEL. `x || true` is `true` even if `x` fails. Only an error that reaches the result is thrown. If the condition of `?:` fails, the whole expression fails: `order.status == "NEW" ? "open" : "closed"` throws when `status` is missing. It does not pick a branch. An error a custom function throws is different: it stops evaluation at once, even inside `||`.
 
@@ -704,12 +704,12 @@ From the loosest to the tightest:
 | `double(x)` | from int, uint, decimal (nearest), or a string as Go's `ParseFloat` reads it (`"1e3"`, `"-Inf"`, `"NaN"`) |
 | `decimal(x)` | from a string of digits with an optional point or exponent (100 significant digits at most), int, uint, or a double by its shortest string |
 | `isDecimal(s)` | whether `decimal(s)` would accept the string |
-| `string(x)` | a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a decimal as decimal.js does, a timestamp as RFC 3339 in UTC, a duration in seconds (`"5400s"`) |
+| `string(x)` | a double as cel-go writes it (`"1.5"`, `"1.234567e+06"`), a decimal as decimal.js does, a timestamp as RFC 3339 in UTC, a duration in seconds (`"5400s"`), bytes as UTF-8 (an error where they are not) |
 | `bool(x)` | from `"true"`, `"TRUE"`, `"True"`, `"t"`, `"1"`, and the same for false |
 | `bytes(x)` | from a string, as UTF-8 |
 | `type(x)` | the type of `x`: `type(1) == int`, `type(optional.none()) == optional_type` |
 | `dyn(x)` | `x`, typed `dyn` |
-| `timestamp(s)` | from RFC 3339 (`"2025-07-01T09:30:00Z"`, any fraction, `Z` or `±HH:MM`) |
+| `timestamp(x)` | from RFC 3339 (`"2025-07-01T09:30:00Z"`, any fraction, `Z` or `±HH:MM`), or an int of Unix seconds |
 | `duration(s)` | from a Go duration string (`"1h30m"`, `"300s"`, `"1.5ms"`) |
 | `size(x)` | the length of a string (in code points), bytes, list or map |
 
@@ -750,12 +750,12 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 | `base64.encode(b)`, `base64.decode(s)` | standard base64 |
 | `base64.encodeUrl(b)`, `base64.decodeUrl(s)` | base64url, `-` and `_` for `+` and `/`, written padded and read either way |
 | `regex.replace(s, re, r)`, `regex.replace(s, re, r, n)` | each match, or the first `n`, replaced by `r`, in which `\1` is the first group's text, `\0` the match's and `\\` a backslash |
-| `regex.extract(s, re)` | the first match as an optional, or its group's text where `re` has one group; none where there is no match |
-| `regex.extractAll(s, re)` | every match, or its group's text where `re` has one group |
+| `regex.extract(s, re)` | the first match as an optional, or its group's text where `re` has one group; none where there is no match, or its group took no part in it |
+| `regex.extractAll(s, re)` | every match, or its group's text where `re` has one group, leaving out a match its group took no part in |
 
 Strings index and compare by code point, not by UTF-16 unit.
 
-`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). The `regex.` functions find matches as Go's regexp does: leftmost, a group's text as the branches are tried in order, a lazy repeat (`+?`) the shortest. They refuse what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error: a `CheckError` where the pattern is a literal, an `EvaluationError` where it is computed.
+`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). The `regex.` functions find matches as Go's regexp does: leftmost, a group's text as the branches are tried in order, a lazy repeat (`+?`) the shortest. They refuse what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error: a `CheckError` where an environment checks a literal pattern, an `EvaluationError` otherwise. `regex.extract` and `regex.extractAll` take one group at most: a pattern of more is refused where an environment checks a literal one, and otherwise fails with `invalid_argument`, as does a replacement that names a group the pattern does not have (`\9`).
 
 `format` clauses:
 

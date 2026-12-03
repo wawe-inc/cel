@@ -12,6 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Any changes in the implementation/architecture must be reflected in IMPLEMENTATION.md
 - Any changes to usage must be documented in DOCS.md and in `src/index.d.ts` (checked by `bun run typecheck`). The ```js examples of README.md and DOCS.md run as tests (`test/docs.test.js`): `expr // → value` asserts a value, `expr // throws Name: message` an error; write an illustration that cannot run as ```javascript
 - Any user-visible change goes in CHANGELOG.md under the next version
+- **Docs stay in sync with the code, always:** a change updates, in the same commit, every claim of README.md, DOCS.md, IMPLEMENTATION.md, this file and `src/index.d.ts` it makes untrue, numbers included (test counts, costs, benchmarks, opcodes, limits). Before a release, read each doc against the code.
 - A built-in the VM implements must have its signatures in `src/library.js`, or a typed environment refuses it
 - **Safety is a feature:** nothing an expression can do may read a prototype, run unbounded under `maxCost`, or crash the VM. Add a test for every such path.
 - **Performance analysis required:** analyse impact on compile-time (lexer → parser → checker → compiler → bytecode) and run-time (the VM dispatch loops, `evaluate()`). Changes that slow the hot path must be justified. Run `bun run bench` before and after.
@@ -41,13 +42,13 @@ src/lexer.js       — hand-written tokeniser
 src/parser.js      — recursive-descent, returns plain-object AST nodes
 src/types.js       — type model: parse type strings and signatures, assignability, substitution
 src/library.js     — every overload of the standard library, as signature strings
-src/checker.js     — macro expansion, name resolution, type inference; throws CheckError in an environment
+src/checker.js     — macro expansion, name resolution, type inference, literal validation; throws CheckError in an environment, and without one for what no type can excuse (a malformed macro, a forbidden field, a number out of range)
 src/compiler.js    — checked AST → bytecode; constant folding, short-circuit jumps, local slots for loops
 src/bytecode.js    — binary encode/decode with operand checks, Base64 ser/deser
 src/vm.js          — plain while/switch dispatch loops (not a class, for JIT), cost counter
 src/decimal.js     — the decimal extension's arithmetic: decimal.js's behaviour at 34 digits, bounded work per operation
-src/analyze.js     — what a checked expression reads: variables, paths, functions, literals
-src/regex.js       — RE2 patterns for matches(): parsed, compiled, run as a Pike VM in linear time
+src/analyze.js     — what a checked expression reads (variables, paths, functions, literals), and the most it can cost
+src/regex.js       — RE2 patterns for matches() and the regex extension: parsed, compiled, run as a Pike VM in linear time
 src/errors.js      — what the error classes share: codes read from messages, enumerable locations, "did you mean"
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — declarations, library subset, limits
