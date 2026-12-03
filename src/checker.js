@@ -19,6 +19,8 @@ import {
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
 import { CompileError } from './compiler.js'
 import { locate, codeOf, didYouMean, nearest, CHECK_CODES } from './errors.js'
+import { compilePattern, RegexError } from './regex.js'
+import { literalError } from './vm.js'
 
 export class CheckError extends Error {
   constructor(msg, line, col) {
@@ -56,6 +58,9 @@ const INT64_MAX = 2n ** 63n - 1n
 const UINT64_MAX = 2n ** 64n - 1n
 
 // what cel-vm, and this library before 3.0, took beyond CEL, and what CEL has in its place
+// the conversions whose string literal is read as the checker walks it
+const LITERALS = new Set(['timestamp', 'duration', 'decimal'])
+
 const RETIRED = new Map([['math.max', 'math.greatest'], ['math.min', 'math.least'], ['toLowerCase', 'lowerAscii'], ['toUpperCase', 'upperAscii']])
 const hint = (name, known) => RETIRED.has(name) ? ` (did you mean '${RETIRED.get(name)}'?)` : didYouMean(name, known)
 
@@ -759,7 +764,25 @@ export function check(ast, config = null, issues, annotate = false) {
     if (r.id === undefined && name === 'math.sum') out.sumOf = types[0].kind === 'list' ? types[0].elem.kind : 'dyn'
     // a type is its name at runtime, so type() of one is known here
     if (r.id === undefined && name === 'type' && types[0].kind === 'type') out.ofType = true
+    if (r.id === undefined && name === 'matches') validPattern(out.args[1])
+    if (r.id === undefined && LITERALS.has(name)) validLiteral(name, out.args[0])
     return { node: out, type: r.type }
+  }
+
+  // A literal a builtin cannot read is an error where it is written, as cel-go's literal validators have it: the
+  // expression would fail wherever it reached it
+  function validPattern(node) {
+    if (!typed || node?.type !== 'StringLit') return
+    try { compilePattern(node.value) } catch (e) {
+      if (!(e instanceof RegexError)) throw e
+      mistyped(node, e.message)
+    }
+  }
+
+  function validLiteral(name, node) {
+    if (!typed || node?.type !== 'StringLit') return
+    const why = literalError(name, node.value)
+    if (why !== null) mistyped(node, `invalid literal: ${why}`)
   }
 
   function variadicNumeric(node, name, types) {
@@ -844,6 +867,7 @@ export function check(ast, config = null, issues, annotate = false) {
       adapt(out, r.type)
       r.params.forEach((p, i) => enumLiteral(p, i === 0 ? out.receiver : out.args[i - 1]))
     }
+    if (r.id === undefined && method === 'matches') validPattern(out.args[0])
     return { node: out, type: r.type }
   }
 

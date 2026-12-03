@@ -1103,6 +1103,16 @@ function buildList(list) {
 // Builtin function dispatch
 // ---------------------------------------------------------------------------
 
+/**
+ * What timestamp(), duration() or decimal() of the string `s` fails with, or null: a literal one would fail in
+ * every evaluation, so the checker reports it where it is written, as cel-go's literal validators do.
+ */
+export function literalError(name, s) {
+  const id = name === 'timestamp' ? BUILTIN.TIMESTAMP : name === 'duration' ? BUILTIN.DURATION : BUILTIN.TO_DECIMAL
+  const v = callBuiltin(id, 1, [s], 0)
+  return isError(v) ? v.message : null
+}
+
 // The program evaluating, whose patterns matches() keeps
 let evaluating = null
 

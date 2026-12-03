@@ -89,6 +89,7 @@ const CALL_BUILTINS = {
   dyn:       BUILTIN.DYN,
   decimal:   BUILTIN.TO_DECIMAL,
   isDecimal: BUILTIN.IS_DECIMAL,
+  matches:   BUILTIN.STRING_MATCHES,
 }
 
 // A value the host gives read as the type the checker found: OP.ADAPT of its kind for a decimal, a timestamp or a

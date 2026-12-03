@@ -446,7 +446,7 @@ export class ParseError extends Error {
 /** Type-checking / macro expansion error, with the location of the node it is about. */
 export class CheckError extends Error {
   code: 'enum_value' | 'unknown_field' | 'unknown_function' | 'unknown_type' | 'not_allowed' | 'whole_comparison'
-    | 'mixed_literal' | 'no_such_overload' | 'out_of_range' | 'reserved_word' | 'invalid';
+    | 'mixed_literal' | 'no_such_overload' | 'out_of_range' | 'reserved_word' | 'invalid_pattern' | 'invalid_literal' | 'invalid';
   /** The name the error is about, where there is one: a field, a function, an enum's value. */
   subject?: string;
   /** The enum an `enum_value` error is about. */

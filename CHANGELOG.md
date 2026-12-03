@@ -17,6 +17,11 @@ What cel-vm took beyond CEL, so an expression this library accepts runs on cel-g
 
 Bytecode of version 2 that holds `**`, `^`, `math.max` or `math.min` no longer decodes: compile the source again.
 
+### Added
+
+- A literal that could never be read is a `CheckError` where it is written, as cel-go's literal validators report one: a pattern RE2 refuses (`s.matches("(")`, code `invalid_pattern`), and a `timestamp()`, `duration()` or `decimal()` of a string it cannot parse (`invalid_literal`). `env.validate()` lists them with the rest.
+- The global form of `matches`, `matches(s, pattern)`, which cel-spec has beside the method.
+
 ### Changed
 
 - Compiling in an environment takes half the time: `env.program()`, `env.run()` and `env.check()` build the program the VM runs from the compiler's output, where they wrote bytecode only to read it back, and `compile()` writes the bytes when asked for them. `compile(src, { debugInfo: true })` outside an environment is cached apart from `compile(src)`.

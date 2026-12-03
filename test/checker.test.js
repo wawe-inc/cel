@@ -328,6 +328,27 @@ describe('validate', () => {
   })
 })
 
+describe('literals checked as they are written', () => {
+  const env = new Environment().registerVariable('s', 'string').registerVariable('t', 'timestamp')
+
+  it('refuses a pattern, a timestamp, a duration or a decimal that would fail wherever it is reached', () => {
+    for (const [src, code, col] of [
+      ['s.matches("(")', 'invalid_pattern', 11], ['matches(s, "a(")', 'invalid_pattern', 12], ['false && s.matches("[")', 'invalid_pattern', 20],
+      ['timestamp("bad") > t', 'invalid_literal', 11], ['duration("1x") > duration("1s")', 'invalid_literal', 10], ['decimal("1.2.3") > 1', 'invalid_literal', 9],
+    ]) {
+      assert.throws(() => env.check(src), (e) => e instanceof CheckError && e.code === code && e.col === col, src)
+    }
+    assert.deepEqual(env.validate('s.matches("(") || timestamp("x") > t').issues.map(i => i.code), ['invalid_pattern', 'invalid_literal'])
+  })
+
+  it('takes a literal that reads, a pattern computed, and the global matches() of cel-spec', () => {
+    assert.equal(env.check('s.matches("^a+$") && timestamp("2025-07-01T00:00:00Z") < t + duration("1h") && decimal("1.5") > 1'), 'bool')
+    assert.equal(env.check('s.matches(s + "(")'), 'bool')
+    assert.equal(env.run('matches(s, "^a.c$")', { s: 'abc' }), true)
+    assert.equal(run('false && "a".matches("[")'), false)
+  })
+})
+
 describe('extend', () => {
   const parent = new Environment({ limits: { maxCost: 10_000 } })
     .registerType('Order', { id: 'string', qty: 'double' })

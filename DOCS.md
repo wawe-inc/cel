@@ -136,7 +136,7 @@ result.issues.map(i => i.message)  // → ["no field 'qtty' on Order (did you me
 result.issues.map(i => [i.line, i.col, i.code])  // → [[1, 19, 'unknown_field'], [1, 33, 'unknown_function']]
 ```
 
-`options.type` holds the result to a type, or to one of a list of types.
+`options.type` holds the result to a type, or to one of a list of types. A literal that could never be read is an issue too: a pattern RE2 refuses (`s.matches("(")`), or a `timestamp()`, `duration()` or `decimal()` of a string it cannot parse, as cel-go's literal validators report them.
 
 To check in a browser what a server will run, send the environment's declarations as JSON. `env.toJSON()` writes them without the function implementations, and `Environment.fromJSON()` builds an environment that checks the same way.
 
@@ -650,7 +650,7 @@ Each error of an expression has a stable `code`, so you can tell "the cost limit
 | Class | `code` |
 |-------|--------|
 | `LexError`, `ParseError` | `syntax`, `too_large` |
-| `CheckError` | `unknown_field`, `unknown_function`, `unknown_type`, `enum_value`, `no_such_overload`, `not_allowed` (left out of the library), `whole_comparison`, `mixed_literal`, `out_of_range`, `reserved_word`, `invalid` |
+| `CheckError` | `unknown_field`, `unknown_function`, `unknown_type`, `enum_value`, `no_such_overload`, `not_allowed` (left out of the library), `whole_comparison`, `mixed_literal`, `out_of_range`, `reserved_word`, `invalid_pattern`, `invalid_literal`, `invalid` |
 | `CompileError` | `unknown_variable`, `unknown_function`, `compile` |
 | `EvaluationError` | `cost_exceeded`, `division_by_zero`, `no_such_field`, `no_such_key`, `index_out_of_bounds`, `overflow`, `null_value`, `no_such_overload`, `no_such_variable`, `invalid_pattern`, `malformed_program`, `too_deep`, `invalid_argument` |
 
@@ -733,7 +733,7 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 | Method | |
 |--------|---|
 | `s.contains(t)`, `s.startsWith(t)`, `s.endsWith(t)` | substring tests |
-| `s.matches(re)` | whether the RE2 pattern matches anywhere in `s`, in time linear in `s` |
+| `s.matches(re)`, `matches(s, re)` | whether the RE2 pattern matches anywhere in `s`, in time linear in `s` |
 | `s.size()` | length in code points |
 | `s.lowerAscii()`, `s.upperAscii()` | ASCII letters lowered or raised |
 | `s.trim()` | without white space at either end, as Go's `TrimSpace` |
@@ -750,7 +750,7 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 
 Strings index and compare by code point, not by UTF-16 unit.
 
-`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). It refuses what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error.
+`matches` takes RE2 syntax: flags `(?i)`, `(?m)`, `(?s)`, `(?U)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX classes (`[[:alpha:]]`) and Unicode classes (`\p{Greek}`, `\p{Lu}`). It refuses what RE2 refuses: backreferences, lookaround, and repeats whose nested counts multiply past 1,000. A refused pattern is an `invalid_pattern` error: a `CheckError` where the pattern is a literal, an `EvaluationError` where it is computed.
 
 `format` clauses:
 

@@ -23,6 +23,8 @@ export const SYNTAX_CODES = [
 ]
 
 export const CHECK_CODES = [
+  [/^invalid regular expression/, 'invalid_pattern'],
+  [/^invalid literal/, 'invalid_literal'],
   [/is no value of /, 'enum_value'],
   [/^no field '/, 'unknown_field'],
   [/^unknown (function|method) /, 'unknown_function'],

@@ -103,7 +103,7 @@ const FUNCTIONS = [
   'string.contains(string): bool',
   'string.startsWith(string): bool',
   'string.endsWith(string): bool',
-  'string.matches(string): bool',
+  'string.matches(string): bool', 'matches(string, string): bool',
   'string.substring(int): string', 'string.substring(int, int): string',
   'string.indexOf(string): int', 'string.indexOf(string, int): int',
   'string.lastIndexOf(string): int', 'string.lastIndexOf(string, int): int',
