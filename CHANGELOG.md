@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-12-03
+
+### Added
+
+- The decimal extension: a `decimal` type for amounts that must be exact (`decimal("0.1") + decimal("0.2") == decimal("0.3")`), behaving as decimal.js does configured to 34 significant digits, which the test suite checks it against. A value read keeps its digits (100 at most); `+ - * / %` of a decimal with a decimal, an int or a uint round to 34 significant digits, half up, and with a double are a double; it compares with every number; `decimal()` and `isDecimal()` make and tell one, and `double()`, `int()`, `uint()`, `string()`, `type()`, the `math` functions, `format`'s `%s %d %f`, `sort`, `sortBy` and `distinct` take it. A remainder whose quotient needs more than 34 digits is an error, where decimal.js works it out at a cost that grows with the exponents. A decimal reaches the host as its string, and the host may give one as a string, a `BigInt`, a `number` or a decimal library's object (decimal.js, Prisma's `Decimal`).
+- Values in the host's forms: in an environment, a value declared `decimal`, `timestamp` or `duration` may be a string (a decimal's digits, an RFC 3339 string, nanoseconds since the Unix epoch, a duration string such as `"1.5s"`), a `Date` or a `BigInt`, read as one where an expression reads it. A list of them is read whole, a map's values and an object's fields one by one.
+- Nanosecond timestamps and durations, as cel-spec has them: `timestamp()` and `duration()` read to the nanosecond, `string()` writes it, and arithmetic and comparisons keep it. A timestamp or duration the VM gives carries `ns`, the nanoseconds past `ms`. With cel-spec's latest bounds and their tests ported, 1,600 of 1,744 ported cel-spec tests pass.
+- The environment option `homogeneousAggregateLiterals`, as cel-go's: a list or map literal of elements, keys or values of more than one type is refused.
+
+### Changed
+
+- A map's key type in a declaration or a function's signature is an `int`, `uint`, `bool` or `string`, as CEL has it: `map<double, int>` or `map<decimal, int>` throws `EnvironmentError`.
+- In an environment, comparing a map or an object the host gave that holds declared decimals, timestamps or durations whole (`==`, `!=`, `in`) is a `CheckError`, as they would be compared as the host wrote them: compare them one by one. Comparing one with `null` or `optional.none()`, and comparing what the expression built itself, is unchanged.
+- Durations reach ±315,576,000,000.999999999 seconds and the difference of any two timestamps is a duration, as cel-spec has had them since it aligned its bounds with protobuf's well-known types; the difference was bound by int64 nanoseconds, as cel-go's. `duration()` cuts a fraction finer than a nanosecond. A timestamp or duration given as `{ __celTimestamp, ms }` must have whole milliseconds.
+- An expression with uint arithmetic evaluates about 5% slower, and a call of a custom function about 2%, for what the decimal extension and the conversion of host values add to the VM; other expressions evaluate 1–6% faster than on 2.0.2.
+- Bytecode compiled by this version may use a new opcode, `ADAPT`, and new builtins, which 2.0 does not evaluate; bytecode compiled by 2.0 evaluates as before.
+
 ## [2.0.2] - 2026-12-03
 
 ### Changed
