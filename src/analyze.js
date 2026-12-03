@@ -201,6 +201,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
   // elements' path where it was built of them, `seen` the object types it lies within.
   // A string of no given size counts as stringSize characters, an enum's as its longest value
   const textSize = (type) => type?.enum === undefined ? stringSize : Math.max(0, ...[...type.enum.values].map(v => v.length))
+  // reduce's accumulators, and the paths within them, whose strings may grow with each pass: of no size to count
+  const growing = new Set()
+  const grows = (path) => path !== null && path !== undefined && [...growing].some(g => path === g || path.startsWith(`${g}.`) || path.startsWith(`${g}[`))
+  const textOf = (type, path) => grows(path) ? unknown(path) : textSize(type)
   function deep(type, path, size, each, text, seen = new Set()) {
     switch (type?.kind) {
       case 'list':
@@ -214,7 +218,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         return n * (1 + element + (text ? 4 : 0))
       }
       case 'string':
-      case 'bytes': return (hint(path) ?? size ?? textSize(type)) + (text ? 2 : 0)
+      case 'bytes': return (hint(path) ?? size ?? textOf(type, path)) + (text ? 2 : 0)
       case 'type': return typeName + (text ? 2 : 0)
       // a value of the host declared dyn is as large as its size says, and unbounded without one
       case 'dyn': return path === null ? (size ?? 0) : hint(path) ?? unknown(path)
@@ -249,7 +253,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     const known = p.items?.length ?? hint(p.path) ?? p.size
     switch (type?.kind) {
       case 'list': case 'map': return known ?? unknown(p.path ?? `the ${type.kind} at ${p.node.line ?? 1}:${p.node.col ?? 1}`)
-      case 'string': case 'bytes': return known ?? textSize(type)
+      case 'string': case 'bytes': return known ?? textOf(type, p.path)
       case 'type': return typeName
       case 'object': return objects.get(type.name)?.size ?? 0
       case 'dyn': return deepOf(p, false)
@@ -333,7 +337,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const range = walk(node.iterRange, scope)
         const n = range.items !== undefined ? range.items.length : hint(range.path) ?? range.size ?? unknown(range.path ?? `the list at ${node.line ?? 1}:${node.col ?? 1}`)
         const init = walk(node.accuInit, scope)
-        inner.set(node.accuVar, null)
+        // reduce's accumulator, which an expression names, may grow with each pass: read whole, it has no size
+        const named = `the accumulator ${node.accuVar} of reduce at ${node.line ?? 1}:${node.col ?? 1}`
+        if (!node.accuVar.startsWith('@')) growing.add(named)
+        inner.set(node.accuVar, node.accuVar.startsWith('@') ? null : named)
         const element = range.each ?? (range.path === null ? null : `${range.path}[]`)
         if (node.iterVar2 !== undefined) { inner.set(node.iterVar, null); inner.set(node.iterVar2, element) } else inner.set(node.iterVar, element)
         const condition = walk(node.loopCondition, inner)

@@ -58,6 +58,8 @@ function generator(random) {
         () => `(${gen('int', depth + 1, scope)} * 2)`, () => `math.sum(${gen('ints', depth + 1, scope)})`,
         () => orderVar ? `${orderVar}.qty` : 'orders.size()', () => lineVar ? `${lineVar}.qty` : 'n',
         () => `(${gen('bool', depth + 1, scope)} ? ${gen('int', depth + 1, scope)} : 7)`, () => `size(${gen('string', depth + 1, scope)})`,
+        () => { const [a, v] = [fresh(), fresh()]; return `orders.reduce(${a}, ${v}, 0, ${a} + ${v}.qty)` },
+        () => { const [a, v] = [fresh(), fresh()]; return `orders.reduce(${a}, ${v}, [0, 0], ${v}.qty < 0 ? [${a}[0] + 1, math.greatest(${a}[1], ${a}[0] + 1)] : [0, ${a}[1]])[1]` },
       ])()
       case 'bool': return deep ? pick(['true', 'n > 1', 'size(orders) == 0']) : pick([
         () => `${gen('int', depth + 1, scope)} > ${gen('int', depth + 1, scope)}`,
@@ -88,6 +90,7 @@ function generator(random) {
         () => `${gen('string', depth + 1, scope)}.${pick(['lowerAscii()', 'trim()', 'substring(1)', 'charAt(0)', 'reverse()'])}`,
         () => `${gen('string', depth + 1, scope)}.replace(${pick(['"a"', '""', '"NEW"'])}, ${pick(['"bb"', '""', 'name'])})`,
         () => `strings.quote(${gen('string', depth + 1, scope)})`,
+        () => { const [a, v] = [fresh(), fresh()]; return `orders.reduce(${a}, ${v}, "", ${a} + ${v}.id)` },
         () => `regex.replace(${gen('string', depth + 1, scope)}, ${JSON.stringify(pick(PATTERNS))}, ${pick(['"-"', '"<\\\\0>"', 'name'])})`,
         () => `regex.extract(${gen('string', depth + 1, scope)}, ${JSON.stringify(pick(PATTERNS))}).orValue("")`, () => `base64.encode(bytes(${gen('string', depth + 1, scope)}))`,
         () => `string(base64.decode(base64.encode(bytes(${gen('string', depth + 1, scope)}))))`,
@@ -102,6 +105,7 @@ function generator(random) {
         () => '[1, 2, 3]', () => { const v = fresh(); return `orders.map(${v}, ${v}.qty)` }, () => `lists.range(${random(20)})`,
         () => `${gen('ints', depth + 1, scope)}.sort()`, () => `${gen('ints', depth + 1, scope)}.distinct()`,
         () => { const v = fresh(); return `${gen('ints', depth + 1, scope)}.filter(${v}, ${v} > 2)` },
+        () => { const [a, v] = [fresh(), fresh()]; return `${gen('ints', depth + 1, scope)}.reduce(${a}, ${v}, [], ${a} + [${v}])` },
       ])()
       case 'strings': return deep ? '["a"]' : pick([
         () => '["a", "NEW"]', () => orderVar ? `${orderVar}.tags` : '["x"]', () => { const v = fresh(); return `orders.map(${v}, ${v}.id)` },

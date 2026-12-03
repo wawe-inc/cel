@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { run, Environment } from '../src/index.js'
+import { run, Environment, Budget } from '../src/index.js'
 
 const orders = [{ id: 'a', qty: 1.0 }, { id: 'b', qty: 5.0 }]
 
@@ -85,5 +85,43 @@ describe('typed comprehensions', () => {
     assert.equal(env.check('m.map(k, k)'), 'list<string>')
     assert.equal(env.check('l.map(x, double(x) / 2.0)'), 'list<double>')
     assert.equal(env.check('l.map(x, l.map(y, x + y))'), 'list<list<int>>')
+  })
+})
+
+describe('reduce', () => {
+  const env = new Environment().registerType('Trade', { id: 'string', pnl: 'double' })
+    .registerVariable('trades', 'list<Trade>').registerVariable('pnl', 'list<double>')
+  const trades = [5, -1, -2, 3, -1, -1, -1, 2].map((p, i) => ({ id: `t${i}`, pnl: p }))
+
+  it('folds a list from its initial value, or gives that value for an empty one', () => {
+    assert.equal(run('[1, 2, 3].reduce(a, x, 0, a + x)'), 6n)
+    assert.equal(run('[].reduce(a, x, 7, a + x)'), 7n)
+    assert.equal(run('{"a": 1, "b": 2}.reduce(a, k, "", a + k)'), 'ab')
+    assert.deepEqual(run('[1, 2].reduce(a, x, [], a + [x * 10])'), [10n, 20n])
+  })
+
+  it('keeps state across a list: a losing streak, a drawdown', () => {
+    const streak = 'trades.reduce(s, t, [0, 0], t.pnl < 0.0 ? [s[0] + 1, math.greatest(s[1], s[0] + 1)] : [0, s[1]])[1]'
+    assert.equal(env.check(streak), 'int')
+    assert.equal(env.run(streak, { trades }), 3n)
+    const drawdown = 'pnl.reduce(s, x, {"eq": 0.0, "peak": 0.0, "dd": 0.0}, cel.bind(eq, s.eq + x, cel.bind(peak, math.greatest(s.peak, eq), {"eq": eq, "peak": peak, "dd": math.greatest(s.dd, peak - eq)}))).dd'
+    assert.equal(env.run(drawdown, { pnl: [5, -1, -2, 3, -4, 1] }), 4)
+  })
+
+  it('holds its step to the initial value\'s type, and its variables to names that differ', () => {
+    assert.throws(() => env.check('pnl.reduce(a, x, 0, 1.5)'), /the step of 'reduce' must be of its initial value's type, int, got double/)
+    assert.throws(() => env.check('pnl.reduce(a, a, 0.0, a)'), /must differ/)
+    assert.throws(() => env.check('pnl.reduce(a, x, 0.0)'), /takes 4 arguments/)
+    assert.throws(() => new Environment({ library: { exclude: ['reduce'] } }).check('[1].reduce(a, x, 0, a + x)'), /not available/)
+  })
+
+  it('is estimated as bounded where its accumulator keeps its size, and unbounded where it grows', () => {
+    const sizes = { trades: 8, pnl: 8 }
+    assert.deepEqual(env.estimateCost('trades.reduce(a, t, "", a + t.id)', { sizes }).unbounded, ['the accumulator a of reduce at 1:8'])
+    const streak = 'trades.reduce(s, t, [0, 0], t.pnl < 0.0 ? [s[0] + 1, math.greatest(s[1], s[0] + 1)] : [0, s[1]])[1]'
+    const { max } = env.estimateCost(streak, { sizes })
+    const budget = new Budget()
+    env.run(streak, { trades }, { budget })
+    assert.ok(Number.isFinite(max) && max >= budget.spent)
   })
 })

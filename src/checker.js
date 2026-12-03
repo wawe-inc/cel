@@ -853,6 +853,11 @@ export function check(ast, config = null, issues, annotate = false) {
       return walkSortBy(node, scope)
     }
 
+    if (method === 'reduce') {
+      requireAvailable(node, method)
+      return walkReduce(node, scope)
+    }
+
     // a qualified function: math.abs(x), strings.quote(s), optional.of(v) or a custom fin.clamp(...)
     const qualified = qualifiedName(receiver)
     if (qualified !== null && !isValue(scope, rootName(receiver))) {
@@ -872,7 +877,7 @@ export function check(ast, config = null, issues, annotate = false) {
     if (!custom && LIBRARY.methods.has(method)) requireAvailable(node, method)
     // an unknown name is the mistake, before what its arguments name, as a loop variable of a misspelt macro
     if (typed && !custom && !builtin) {
-      const macros = [...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy'].filter(available)
+      const macros = [...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy', 'reduce'].filter(available)
       const known = [...customMethods.keys(), ...LIBRARY.methods.keys(), ...macros].filter(available)
       mistyped(node, `unknown method '${method}'${hint(method, known)}`, { subject: method })
       // a misspelt macro's arguments name its loop variables, which would each be reported undeclared
@@ -929,6 +934,31 @@ export function check(ast, config = null, issues, annotate = false) {
     const init = walk(initNode, scope)
     const body = walk(bodyNode, bind(scope, new Map([[nameNode.name, init.type]])))
     return { node: expandBind(nameNode.name, init.node, body.node, node), type: body.type }
+  }
+
+  // l.reduce(acc, x, init, step): acc is init, then step of acc and each element (a map's key) in turn, as cel-go's
+  // lead drew it in cel-spec#143; a comprehension whose accumulator the expression names, of init's type throughout
+  function walkReduce(node, scope) {
+    const { receiver, args } = node
+    if (args.length !== 4) fail(node, `macro 'reduce' takes 4 arguments, got ${args.length}`)
+    const [acc, iter] = args
+    for (const n of [acc, iter]) {
+      if (n.type !== 'Ident') fail(n, `the first two arguments of macro 'reduce' must be the names of variables`)
+      if (RESERVED.has(n.name)) fail(n, `'${n.name}' is a reserved word and cannot be used as an identifier`)
+    }
+    if (acc.name === iter.name) fail(iter, `the two variables of macro 'reduce' must differ`)
+    const range = walk(receiver, scope)
+    const elem = range.type.kind === 'list' ? range.type.elem : range.type.kind === 'map' ? range.type.key
+      : range.type.kind === 'dyn' ? DYN : mistyped(receiver, `cannot iterate over ${format(range.type)}`)
+    const init = walk(args[2], scope)
+    const step = walk(args[3], bind(scope, new Map([[iter.name, elem], [acc.name, init.type]])))
+    if (!isAssignable(init.type, step.type, new Map())) {
+      mistyped(args[3], `the step of 'reduce' must be of its initial value's type, ${format(init.type)}, got ${format(step.type)}`)
+    }
+    return {
+      node: makeComprehension(iter.name, range.node, acc.name, init.node, BoolLit(true), step.node, Ident(acc.name), node),
+      type: init.type,
+    }
   }
 
   // l.sortBy(x, key): the list bound once, its keys made by map, and the two sorted together by @sortByKeys

@@ -168,7 +168,7 @@ export const VARIADIC_NUMERIC = new Set(['math.greatest', 'math.least'])
 /** Macros, by the name an expression calls them by. */
 export const MACROS = new Set([
   'has', 'all', 'exists', 'exists_one', 'existsOne', 'filter', 'map', 'transformList', 'transformMap', 'transformMapEntry',
-  'sortBy', 'optMap', 'optFlatMap', 'cel.bind',
+  'sortBy', 'optMap', 'optFlatMap', 'cel.bind', 'reduce',
 ])
 
 function group(signatures, operator = false) {

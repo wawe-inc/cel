@@ -412,6 +412,7 @@ env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders
 - A list or map with no size makes the estimate unbounded, and `unbounded` names it: by its path, or by where it is (`the result of items at 1:1`) where no path leads to it, which no size can bound.
 - A string with no size counts as `options.stringSize` characters, 32 by default, and a value of an enum as its longest value.
 - A value declared `dyn` counts as the size given for its path, and is unbounded without one.
+- The accumulator of `reduce` may grow with each pass: one read whole, or a string within it, makes the estimate unbounded, named in `unbounded`. One of a fixed shape (a number, a list or map built anew each pass) does not.
 - A timestamp getter in a named time zone counts what building the zone's formatter costs.
 - The estimate assumes every loop runs to its end. For data within the given sizes, an evaluation never costs more than `max`.
 
@@ -620,7 +621,7 @@ Evaluation stops as soon as the cost passes the limit, so nested loops, values t
 
 - functions: `size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, each `math.` function by its full name (`math.abs`, `math.ceil`, … `math.sum`), `strings.quote`, `base64.encode`, `base64.decode`, `base64.encodeUrl`, `base64.decodeUrl`, `regex.replace`, `regex.extract`, `regex.extractAll`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `optional.unwrap`
 - methods: `contains`, `startsWith`, `endsWith`, `matches` (which names the function `matches(s, re)` as well), `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, `first`, `last`, `hasAll`, `hasAny`, `hasExactly`, `hasOnly`, `unwrapOpt`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`
-- macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `transformMapEntry`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`
+- macros: `has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `transformMapEntry`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`, `reduce`
 
 Operators and custom functions are always available. `libraryNames` exports the list, sorted. With `exclude`, a name a new version adds is allowed silently: compare `libraryNames` with a list you keep in a test, so an upgrade that adds a name fails it.
 
@@ -785,8 +786,16 @@ A field whose name is not an identifier goes in backticks: ``headers.`content-ty
 | `e.transformMapEntry(k, v, m)` | a map of the entries of each map `m` gives (`{v: k}` turns a map around); a key given twice is an error; takes a filter before `m` |
 | `has(x.f)` | whether the field is set |
 | `cel.bind(x, value, e)` | `e` with `x` bound to `value` |
+| `list.reduce(acc, x, init, step)` | `acc` starts as `init` and becomes `step` for each element `x` in turn (a map's key); the result is the last. `step` is of `init`'s type. This library's own, in the shape cel-go's lead proposed (cel-spec#143), as CEL has no fold |
 
 A one-variable macro over a map iterates its keys.
+
+`reduce` keeps state from one element to the next, which no other macro does. A losing streak over trades, and the drawdown of an equity series:
+
+```javascript
+trades.reduce(s, t, [0, 0], t.pnl < 0.0 ? [s[0] + 1, math.greatest(s[1], s[0] + 1)] : [0, s[1]])[1]
+equity.reduce(s, x, {"peak": 0.0, "dd": 0.0}, {"peak": math.greatest(s.peak, x), "dd": math.greatest(s.dd, s.peak - x)}).dd
+```
 
 ### Lists and sets
 
