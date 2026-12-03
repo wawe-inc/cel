@@ -270,7 +270,7 @@ env.run('order.status.startsWith("SH")', { order: { id: 'a', status: 'SHIPPED' }
 
 - An enum value is a string everywhere: `type(order.status) == string`.
 - `Status.SHIPPED` names a value as it names a protobuf enum constant in CEL; here the value is the string `"SHIPPED"`. A variable named `Status` takes precedence.
-- An enum can key a map (`map<Status, int>`). A string literal that looks a key up (`m["SHIPPED"]`, `"SHIPPED" in m`) is then held to its values; the keys of a map literal are not.
+- An enum can key a map (`map<Status, int>`). A string literal that looks a key up (`m["SHIPPED"]`, `"SHIPPED" in m`) is then held to its values, and so is a key or value of a list or map literal that stands where the enum's type is expected (`{"SHIPPED": 1} == m`).
 - The host's values are not checked against the set at runtime.
 
 CEL has enums only as protobuf integers. This enum is this library's own, for string values a host already has.

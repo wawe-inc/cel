@@ -468,7 +468,19 @@ export function check(ast, config = null, issues, annotate = false) {
   }
 
   // a string literal compared with a value of an enum must be one of its values: the mistake an author makes most
+  // a string literal where an enum stands is one of its values, inside a list or map literal as well
   function enumLiteral(type, node) {
+    if (type.kind === 'list' && node.type === 'List') {
+      for (const e of node.elements) enumLiteral(type.elem, e)
+      return
+    }
+    if (type.kind === 'map' && node.type === 'Map') {
+      for (const { key, value } of node.entries) {
+        enumLiteral(type.key, key)
+        enumLiteral(type.value, value)
+      }
+      return
+    }
     if (type.enum === undefined || node.type !== 'StringLit' || type.enum.values.has(node.value)) return
     const values = [...type.enum.values]
     const listed = values.length > 12 ? `${values.slice(0, 12).join(', ')}…` : values.join(', ')

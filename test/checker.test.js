@@ -457,7 +457,7 @@ describe('registerEnum', () => {
   })
 
   it('refuses a string literal of none of its values, compared with it, found in it or passed for it', () => {
-    for (const src of ['o.status == "SHIPED"', '"SHIPED" != o.status', 'o.status in ["NEW", "SHIPED"]', '"LOST" in o.history', 'label("LOST")', '[o].exists(x, x.status == "NEWW")']) {
+    for (const src of ['o.status == "SHIPED"', '"SHIPED" != o.status', 'o.status in ["NEW", "SHIPED"]', '"LOST" in o.history', 'label("LOST")', '[o].exists(x, x.status == "NEWW")', 'o.history == ["NEW", "LOST"]', '{"LOST": 1} == {o.status: 1}']) {
       assert.throws(() => env.check(src), (e) => e instanceof CheckError && /is no value of Status \(NEW, SHIPPED, DELIVERED\)/.test(e.message), src)
     }
   })

@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - `dyn()` of a variable declared `uint` stays a uint, as 2.4.0 had it only for a literal: `type(dyn(u))` was `int`, and `dyn(u) - dyn(2u)` gave `-1`. A value the host gave out of uint's range is refused there.
 - `estimateCost` counts a value declared `dyn` as large as its size, as documented: `x + x` was estimated at 0 however long `x` was, and `size(x)` of no given size at 32 where it is unbounded.
+- A list or map literal compared with, or passed where, a type holding an enum is expected has its string literals held to the enum's values, as the 2.3.0 notes promised a map's literal keys would be: `{"LOST": 1} == m` with `m` a `map<Status, int>` passed the check.
 - An unknown function or method in an expression compiled without an environment has its `line` and `col`, and a method's code is `unknown_function`, where it was `compile`.
 
 ## [2.4.0] - 2026-12-03
