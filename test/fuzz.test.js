@@ -162,6 +162,7 @@ describe('fuzz: random expressions', () => {
     const random = (n) => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n }
     const LITERALS = {
       int: ['0', '1', '-1', '3', '7', '9223372036854775807', '-9223372036854775808', '4611686018427387904'],
+      uint: ['0u', '1u', '3u', '9223372036854775808u', '18446744073709551615u'],
       double: ['0.0', '-0.0', '1.5', '-2.5', '0.1', '1e308'],
       bool: ['true', 'false'],
       string: ['""', '"a"', '"b"'],
@@ -178,13 +179,13 @@ describe('fuzz: random expressions', () => {
       }
       if (kind === 'bool') {
         if (random(4) === 0) return gen('bool', depth - 1).map(x => `!${x}`)
-        const k = ['int', 'double', 'string', 'bool'][random(4)]
-        const ops = k === 'int' || k === 'double' ? ['==', '!=', '<', '<=', '>', '>='] : ['==', '!=']
+        const k = ['int', 'uint', 'double', 'string', 'bool'][random(5)]
+        const ops = k === 'string' || k === 'bool' ? ['==', '!='] : ['==', '!=', '<', '<=', '>', '>=']
         return pair(k, ops[random(ops.length)])
       }
       if (kind === 'string') return gen('string', 0)
-      if (random(5) === 0) return gen(kind, depth - 1).map(x => `-${x}`)
-      const ops = kind === 'int' ? ['+', '-', '*', '/', '%'] : ['+', '-', '*', '/']
+      if (kind !== 'uint' && random(5) === 0) return gen(kind, depth - 1).map(x => `-${x}`)
+      const ops = kind === 'double' ? ['+', '-', '*', '/'] : ['+', '-', '*', '/', '%']
       return pair(kind, ops[random(ops.length)])
     }
     const outcome = (src) => {
@@ -196,7 +197,7 @@ describe('fuzz: random expressions', () => {
       }
     }
     for (let i = 0; i < RUNS / 5; i++) {
-      const [folded, dynamic] = gen(['int', 'double', 'bool'][random(3)], 4)
+      const [folded, dynamic] = gen(['int', 'uint', 'double', 'bool'][random(4)], 4)
       assert.equal(outcome(folded), outcome(dynamic), folded)
     }
   })

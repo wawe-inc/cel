@@ -727,6 +727,25 @@ export function compile(ast, options = {}) {
       }
     }
 
+    if (lk === TAG_UINT64 && rk === TAG_UINT64) {
+      const l = lv.value, r = rv.value
+      const uint = (v) => v < 0n || v > 2n ** 64n - 1n ? null : { tag: TAG_UINT64, value: v }
+      switch (op) {
+        case '+':  return uint(l + r)
+        case '-':  return uint(l - r)
+        case '*':  return uint(l * r)
+        case '/':  return r === 0n ? null : uint(l / r)
+        case '%':  return r === 0n ? null : uint(l % r)
+        case '==': return { tag: TAG_BOOL, value: l === r }
+        case '!=': return { tag: TAG_BOOL, value: l !== r }
+        case '<':  return { tag: TAG_BOOL, value: l < r }
+        case '<=': return { tag: TAG_BOOL, value: l <= r }
+        case '>':  return { tag: TAG_BOOL, value: l > r }
+        case '>=': return { tag: TAG_BOOL, value: l >= r }
+        default:   return null
+      }
+    }
+
     // Double ops
     if (lk === TAG_DOUBLE && rk === TAG_DOUBLE) {
       const l = lv.value, r = rv.value
