@@ -769,8 +769,8 @@ export function check(ast, config = null, issues, annotate = false) {
       adapt(out, r.type)
       r.params.forEach((p, i) => enumLiteral(p, out.args[i]))
     }
-    // a uint result of a bit function, or a uint whose type() is asked, is marked one as evaluation goes
-    if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
+    // a uint result of a bit function, or a uint whose type() is asked or dyn() is taken, is marked one as evaluation goes
+    if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : (name === 'type' || name === 'dyn') && types[0].kind === 'uint')) {
       out.asUint = true
     }
     if (r.id === undefined && name === 'math.sum') out.sumOf = types[0].kind === 'list' ? types[0].elem.kind : 'dyn'

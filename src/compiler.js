@@ -877,10 +877,11 @@ export function compile(ast, options = {}) {
     }
     if (builtinId !== undefined) {
       for (const a of args) compileNode(a)
-      // type() of a uint reads the mark on its argument; a bit function's uint result is marked after it
+      // type() of a uint reads the mark on its argument; a bit function's uint result is marked after it; dyn() of a
+      // uint is uint(), which marks it, and refuses a value the host gave out of uint's range
       if (node.asUint && name === 'type') emit(OP.AS_UINT)
-      emit(OP.CALL, node.ofType ? BUILTIN.TYPE_OF_TYPE : builtinId, args.length)
-      if (node.asUint && name !== 'type') emit(OP.AS_UINT)
+      emit(OP.CALL, node.ofType ? BUILTIN.TYPE_OF_TYPE : node.asUint && name === 'dyn' ? BUILTIN.TO_UINT : builtinId, args.length)
+      if (node.asUint && name !== 'type' && name !== 'dyn') emit(OP.AS_UINT)
       return
     }
 

@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
 import { assertCel, assertCelError } from './helpers.js'
+import { Environment } from '../src/index.js'
 
 describe('int64 overflow detection', () => {
   describe('addition overflow', () => {
@@ -39,6 +41,14 @@ describe('int64 overflow detection', () => {
       assertCel('dyn(18446744073709551615u) / dyn(1u)', 18446744073709551615n)
       assertCel('dyn(18446744073709551615u) % dyn(2u)', 1n)
       assertCelError('dyn(5u) % dyn(0u)')
+    })
+
+    it('stays a uint when it is a variable declared uint, and one out of range is refused', () => {
+      const env = new Environment().registerVariable('u', 'uint')
+      assert.equal(env.run('type(dyn(u)) == uint', { u: 1n }), true)
+      assert.throws(() => env.run('dyn(u) - dyn(2u)', { u: 1n }), /unsigned integer overflow/)
+      assert.equal(env.run('dyn(u)', { u: 18446744073709551615n }), 18446744073709551615n)
+      assert.throws(() => env.run('dyn(u)', { u: -1n }), /negative/)
     })
   })
 
