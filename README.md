@@ -137,23 +137,23 @@ Each row times one evaluation of an expression compiled once; [marcbachmann/cel-
 
 | Expression | ns/op | cel-js ns/op |
 |------------|------:|-------------:|
-| `1 + 2 * 3` | 37 | 40 |
-| `(x + y) * z` | 67 | 95 |
-| `x > 100 && y < 50` | 56 | 88 |
-| `s.contains("world")` | 56 | 85 |
-| `x > 0 ? "pos" : "neg"` | 49 | 56 |
-| `5u + 3u` | 46 | 47 |
-| `[1, 2, 3, 4, 5]` | 71 | 45 |
-| `l[2]` | 51 | 49 |
-| `m.x` | 53 | 38 |
-| `l.exists(v, v > 3)` | 372 | 210 |
-| `l.filter(v, v % 2 == 0)` | 563 | 437 |
-| `l.map(v, v * 2)` | 497 | 352 |
-| `x > 0 && y > 0 && x + y < 100` | 162 | 206 |
+| `1 + 2 * 3` | 20 | 41 |
+| `(x + y) * z` | 65 | 96 |
+| `x > 100 && y < 50` | 53 | 78 |
+| `s.contains("world")` | 53 | 83 |
+| `x > 0 ? "pos" : "neg"` | 47 | 49 |
+| `5u + 3u` | 24 | 41 |
+| `[1, 2, 3, 4, 5]` | 52 | 40 |
+| `l[2]` | 40 | 42 |
+| `m.x` | 45 | 36 |
+| `l.exists(v, v > 3)` | 170 | 193 |
+| `l.filter(v, v % 2 == 0)` | 364 | 337 |
+| `l.map(v, v * 2)` | 239 | 302 |
+| `x > 0 && y > 0 && x + y < 100` | 128 | 176 |
 
-Arithmetic, comparisons, `contains`, the ternary and the `&&` chain run 1.1–1.6× faster than cel-js. uint arithmetic and indexing are about the same. A list literal and a field read are 1.4–1.6× slower. The macros are 1.3–1.8× slower when they run after the other cases. Run alone in a process, `filter` and `map` are 5–7% faster than cel-js and `exists` is 10% slower, because JavaScriptCore optimises the dispatch loop for the code that ran before. The last `&&` chain varies between 160 and 300 ns from run to run.
+Arithmetic, comparisons, `contains` and the `&&` chain run 1.4–1.6× faster than cel-js, and an expression of literals, which folds to one constant, about twice as fast. `exists` and `map` are 1.1–1.3× faster, and `filter` is 8% slower. The ternary and indexing are about the same. A list literal and a map's field are 1.3× slower.
 
-Compared with cel-vm 1.0.6 in one process, arithmetic, field access and uint arithmetic are the same. Comparisons, the ternary, the list literal and indexing are 9–21% faster, `exists` 15% and `filter` 27%, and `map` takes about a third of the time, because `filter` and `map` append in place where cel-vm copied the list on each pass. A call such as `contains` is up to 20% slower, the price of charging its arguments to the cost limit. Compiling in an environment adds a type-checking pass to parsing.
+Compared with cel-vm 1.0.6 in one process, `exists` takes 40% of the time, `filter` half and `map` a third: a loop's pass runs half the instructions, and `filter` and `map` append in place where cel-vm copied the list on each pass. An expression of literals folds whole and takes about half the time. Comparisons, the list literal, indexing, a map's field and the `&&` chain are 10–15% faster, and other arithmetic and the ternary about the same. A call such as `contains` is 5% slower, the price of charging its arguments to the cost limit. Compiling in an environment adds a type-checking pass to parsing.
 
 ## cel-spec conformance
 
