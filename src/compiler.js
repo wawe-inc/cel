@@ -902,10 +902,10 @@ export function compile(ast, options = {}) {
   //   loop:
   //   ITER_NEXT   done            [pushes the next element]
   //   STORE_LOCAL iter
-  //   compile(loopCondition)
+  //   compile(loopCondition)      [none for `true`; `!x` is x and JUMP_IF_TRUE_K]
   //   JUMP_IF_FALSE_K exit
   //   POP
-  //   compile(loopStep)
+  //   compile(loopStep)           [a step `c ? x : accu` jumps to loop for false]
   //   STORE_LOCAL accu
   //   JUMP loop
   //   exit:
@@ -914,12 +914,21 @@ export function compile(ast, options = {}) {
   //   ITER_POP
   //   compile(result)
   //   end:
+  //
+  // all and exists, a condition `accu` or `!accu` with a step `accu && x` or `accu || x` from a start it passes,
+  // test the step's value in its place, which no longer short-circuits: `accu && x`, JUMP_IF_FALSE_K to an exit
+  // that stores it. A loop over an empty list literal, which cel.bind is, runs no pass: it binds its accumulator
+  // and no more.
 
   function compileComprehension(node) {
     const { iterVar, iterVar2, iterRange, accuVar, accuInit, loopCondition, loopStep, result } = node
+    const passes = !(iterRange.type === 'List' && iterRange.elements.length === 0)
 
-    compileNode(iterRange)
-    const iterInit = emitJump(iterVar2 ? OP.ITER_INIT2 : OP.ITER_INIT)
+    let iterInit
+    if (passes) {
+      compileNode(iterRange)
+      iterInit = emitJump(iterVar2 ? OP.ITER_INIT2 : OP.ITER_INIT)
+    }
     compileNode(accuInit)
 
     // three slots a nesting level: the variable, the accumulator, and the second variable of a two-variable loop
@@ -934,22 +943,61 @@ export function compile(ast, options = {}) {
     compScopeStack.push(scope)
 
     emit(OP.STORE_LOCAL, accuSlot)
-    const loopStart = instrs.length
-    const iterNext = emitJump(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT)
-    if (iterVar2) emit(OP.STORE_LOCAL, iter2Slot)
-    emit(OP.STORE_LOCAL, iterSlot)
-    compileNode(loopCondition)
-    const jumpExit = emitJump(OP.JUMP_IF_FALSE_K)
-    emit(OP.POP)
-    compileNode(loopStep)
-    emit(OP.STORE_LOCAL, accuSlot)
-    patchJump(emitJump(OP.JUMP), loopStart)
-    patchJump(jumpExit, instrs.length)
-    emit(OP.POP)
-    patchJump(iterNext, instrs.length)
-    emit(OP.ITER_POP)
+    if (passes) {
+      const loopStart = instrs.length
+      const iterNext = emitJump(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT)
+      if (iterVar2) emit(OP.STORE_LOCAL, iter2Slot)
+      emit(OP.STORE_LOCAL, iterSlot)
+      const isAccu = (n) => n.type === 'Ident' && n.name === accuVar
+      const negated = loopCondition.type === 'Unary' && loopCondition.op === '!'
+      const and = loopStep.op === '&&'
+      const decides = loopStep.type === 'Binary' && (and || loopStep.op === '||') && isAccu(loopStep.left) &&
+        (and ? isAccu(loopCondition) : negated && isAccu(loopCondition.operand)) &&
+        accuInit.type === 'BoolLit' && accuInit.value === and
+      if (decides) {
+        compileNode(loopStep.left)
+        compileNode(loopStep.right)
+        emit(and ? OP.LOGICAL_AND : OP.LOGICAL_OR)
+        const jumpExit = emitJump(and ? OP.JUMP_IF_FALSE_K : OP.JUMP_IF_TRUE_K)
+        emit(OP.STORE_LOCAL, accuSlot)
+        patchJump(emitJump(OP.JUMP), loopStart)
+        patchJump(jumpExit, instrs.length)
+        emit(OP.STORE_LOCAL, accuSlot)
+      } else {
+        let jumpExit = -1
+        if (loopCondition.type !== 'BoolLit' || loopCondition.value !== true) {
+          compileNode(negated ? loopCondition.operand : loopCondition)
+          jumpExit = emitJump(negated ? OP.JUMP_IF_TRUE_K : OP.JUMP_IF_FALSE_K)
+          emit(OP.POP)
+        }
+        if (loopStep.type === 'Ternary' && isAccu(loopStep.else)) {
+          compileNode(loopStep.cond)
+          const jumpTrue = emitJump(OP.JUMP_IF_TRUE_K)
+          const jumpFalse = emitJump(OP.JUMP_IF_FALSE_K)
+          const jumpError = emitJump(OP.JUMP)
+          patchJump(jumpTrue, instrs.length)
+          emit(OP.POP)
+          compileNode(loopStep.then)
+          patchJump(jumpError, instrs.length)
+          emit(OP.STORE_LOCAL, accuSlot)
+          patchJump(emitJump(OP.JUMP), loopStart)
+          patchJump(jumpFalse, instrs.length)
+          emit(OP.POP)
+        } else {
+          compileNode(loopStep)
+          emit(OP.STORE_LOCAL, accuSlot)
+        }
+        patchJump(emitJump(OP.JUMP), loopStart)
+        if (jumpExit >= 0) {
+          patchJump(jumpExit, instrs.length)
+          emit(OP.POP)
+        }
+      }
+      patchJump(iterNext, instrs.length)
+      emit(OP.ITER_POP)
+    }
     compileNode(result)
-    patchJump(iterInit, instrs.length)
+    if (passes) patchJump(iterInit, instrs.length)
 
     compScopeStack.pop()
   }

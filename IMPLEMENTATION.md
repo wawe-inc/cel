@@ -6,7 +6,7 @@
 
 The fundamental problem with tree-walking is that it re-traverses the parsed AST on every evaluation. In use-cases like policy engines, rule engines, or analytics pipelines, the same expression is evaluated thousands or millions of times against different inputs. A tree-walker pays the full traversal cost every time. CEL-VM pays it once — at compile time — and subsequent evaluations run a tight dispatch loop over a flat array of instructions.
 
-cel-vm set out to be 5–25× faster than tree-walking implementations. Against marcbachmann/cel-js 8, a tree-walker that binds each node's evaluation as it parses, it is faster on arithmetic and comparisons and slower on literals, field access and comprehensions (see the README's Benchmarks). What the fork adds is that it checks expressions statically against typed declarations and bounds what one evaluation may cost, so expressions written by someone else can be accepted, refused or stopped before they do harm. It has no runtime dependencies.
+cel-vm set out to be 5–25× faster than tree-walking implementations. Against marcbachmann/cel-js 8, a tree-walker that binds each node's evaluation as it parses, it is faster on arithmetic, comparisons and calls, and slower on list literals, field access and, after other expressions have run, comprehensions (see the README's Benchmarks). What the fork adds is that it checks expressions statically against typed declarations and bounds what one evaluation may cost, so expressions written by someone else can be accepted, refused or stopped before they do harm. It has no runtime dependencies.
 
 ---
 
@@ -201,6 +201,8 @@ done:
 end:
 ```
 
+A pass runs as few instructions as the macros allow. A condition `true` (`filter`, `map`, `existsOne`, `transformList`, `transformMap`) is left out with its jump, and `!x` compiles as `x` and `JUMP_IF_TRUE_K`. `all` and `exists`, a condition `@result` or `!@result` with a step `@result && p` or `@result || p` from a start the condition passes, test the step's value instead: `LOAD_LOCAL accu`, `p`, `LOGICAL_AND`, `JUMP_IF_FALSE_K` to an exit that stores it, else `STORE_LOCAL accu` and back; the step no longer short-circuits, as the accumulator it reads never decides it. A step `c ? x : @result`, as `filter` has, jumps back to the loop when `c` is false instead of storing the accumulator again. A loop over an empty list literal, which `cel.bind` is (and so `optMap` and `optFlatMap`), runs no pass and compiles to `<accuInit>`, `STORE_LOCAL accu` and its result.
+
 `filter` and `map` build their list in place. Their accumulator starts as `ACCUM_LIST`, an `Accum` (a class only that instruction makes), each element is added by `APPEND` and charged one unit, and the result expression ends in `ACCUM_DONE`, which takes the list out. `@result + [x]`, as cel-vm wrote it, copied the list each pass: quadratic in time and, once values built were charged, in cost. As no data is an `Accum`, no program appends to a list of the activation.
 
 A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` pushes the index (a list's, counted) or key, then the element or value, which the loop stores in its two slots. One `Iter` serves both: it holds a map's keys and values listed once, charged as they are listed. `transformMap` builds its map as `filter` and `map` build their list, with `ACCUM_MAP` and `INSERT`, which refuses a key given twice.
@@ -269,6 +271,8 @@ The Adler-32 checksum covers all preceding bytes. Decoding verifies magic, versi
 The VM is a **plain function** (not a class) containing a single `while (pc < len) { switch (opcode) { … } }` dispatch loop. This is deliberate: V8 can JIT-compile a monomorphic loop more aggressively than it can a polymorphic method dispatch.
 
 **Keep the loops small.** Under Bun, JavaScriptCore optimises a dispatch loop markedly worse once it grows: a few error checks added to the optional cases slowed every evaluation by half (`1 + 2 * 3` from 37 to 54 ns) though none of them ran. The work of instructions that are rare or carry long error paths (the optionals, `LOGICAL_AND`/`LOGICAL_OR`, `NOT`, `BUILD_MAP`, `ITER_INIT`, `XOR`, and the charging around `EQ`, `NEQ` and `IN`) lives in small functions the loops call (`optOf`, `logicalAnd`, `buildMap`, `iterOver`, `eqCharged`, …), which the JIT inlines where they are hot, and instructions that differ in a detail share a case (`ITER_NEXT` and `ITER_NEXT2`, `ACCUM_LIST` and `ACCUM_MAP`). Four cases more in the uint loop cost `5u + 3u` a third of its speed until they were merged. `CALL` is the exception: through a helper, JavaScriptCore inlined `callBuiltin` into the loop, and every evaluation after the first call ran several times slower, loops most of all. Measure a sequence of expression kinds, as `bun run bench` does, not one alone. Measure a change to either loop with `bun run bench`, not only under Node.
+
+What every instruction does weighs most. A check after each, which read `__celError` of whatever was on top of the stack, took 40% of a loop's pass: JavaScriptCore cannot cache one property read across the iterators, accumulators and lists that come there. An error now takes its instruction from `errPc`, a module-level variable the loops set as each instruction begins, when `celError` makes it. A watermark of the stack pointer, kept for `evaluate()` to clear the stack up to, took another tenth; it clears up to `program.maxStack`, which the verifier measures as it decodes.
 
 **Stack machine.** A pre-allocated JavaScript `Array` acts as the operand stack. The stack pointer `sp` is an integer — values are accessed as `stack[sp]`, `stack[sp-1]`, etc.
 
@@ -463,7 +467,7 @@ When enabled, `env.compile()` automatically emits debug info (one `{line, col}` 
 
 The production `evaluate()` function is untouched. `evaluateDebug()` is a separate function that wraps `evaluate()` in a try/catch and enriches `EvaluationError` with `{line, col}` from the debug info before rethrowing.
 
-The only change to the production hot path is a post-dispatch check that tags fresh `celError` values with their originating instruction index (`_instrIndex`). This check (`isError(stack[sp])`) short-circuits immediately for non-error values and only executes its body on error paths (cold).
+The only part on the production hot path is `errPc`, which the dispatch loops set to each instruction's index as it begins: `celError` stamps a fresh error with it (`_instrIndex`). An evaluation that runs inside an instruction, such as a custom function's or a `Map` subclass's `has`, puts it back as it ends.
 
 ### Source Position Pipeline
 

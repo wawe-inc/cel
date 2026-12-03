@@ -45,7 +45,12 @@ function isDuration(v) {
 function isOpt(v)    { return v !== null && typeof v === 'object' && v.__celOptional === true }
 function isError(v)  { return v !== null && typeof v === 'object' && v.__celError === true }
 
-function celError(msg) { return { __celError: true, message: msg, _instrIndex: -1 } }
+// The instruction running, which an error takes as where it arose: the dispatch loops set it as each begins. A
+// check after every instruction instead read a property of whatever object was on top, which JavaScriptCore
+// cannot cache, and took 40% of a loop's pass.
+let errPc = -1
+
+function celError(msg) { return { __celError: true, message: msg, _instrIndex: errPc } }
 
 const QUOTE_ESCAPES = {
   '\\': '\\\\', '"': '\\"', '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
@@ -1832,11 +1837,7 @@ let pooledVars = (() => {
   return a
 })()
 
-// Watermark carrier: dispatch writes its max sp here so evaluate()'s finally
-// knows how many slots to clear. Reused across non-re-entrant calls; re-entrant
-// calls allocate their own so each frame has private state.
-const _hwCarrier = new Int32Array(1)
-// Last call's watermark — bounds the pooledUintFlags reset on the next entry.
+// The highest slot the last call's program reaches — bounds the pooledUintFlags reset on the next entry.
 let _lastHw = -1
 
 // ---------------------------------------------------------------------------
@@ -2101,7 +2102,6 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   const n = varTable.length
   let stack, uintFlags, vars
 
-  let hwOut
   if (fromPool) {
     pooledInUse = true
     if (pooledStack.length < requiredCapacity) {
@@ -2146,7 +2146,6 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
         vars[i] = Object.hasOwn(activation, name) ? activation[name] : undefined
       }
     }
-    hwOut = _hwCarrier
   } else {
     stack = new Array(requiredCapacity)
     for (let i = 0; i < requiredCapacity; i++) stack[i] = undefined
@@ -2164,18 +2163,16 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
     } else {
       for (let i = 0; i < vars.length; i++) vars[i] = undefined
     }
-    // Re-entrant calls get their own carrier — negligible (24 B) and keeps
-    // frames independent of the module-level pool state.
-    hwOut = new Int32Array(1)
   }
-  hwOut[0] = -1
   const locals = program.localCount > 0 ? new Array(program.localCount) : NO_LOCALS
+  // an evaluation a custom function or a getter runs leaves the instruction of the one it runs in as it was
+  const outerPc = errPc
 
   try {
     if (useFastPath) {
-      return evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, hwOut, maxCost)
+      return evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost)
     }
-    return evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, hwOut, maxCost)
+    return evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost)
   } catch (e) {
     // a program that decodes may still be malformed (one written by hand): what it breaks in the VM is its error
     if (e instanceof EvaluationError || e === null || typeof e !== 'object' || hostErrors.has(e)) throw e
@@ -2184,12 +2181,12 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
     throw new EvaluationError(`malformed program: ${e.message}`)
   } finally {
     budget = Infinity
+    errPc = outerPc
     if (fromPool) {
-      // Clear only the slots dispatch actually touched so evaluate-scoped
-      // intermediates are eligible for GC. Slots above hw were never written
-      // by this call, so the pool invariant "slots > hw are undefined" holds.
-      // A throw leaves no watermark: then every slot is cleared, and the flags with them on the next call.
-      const hw = hwOut[0] >= 0 ? hwOut[0] : stack.length - 1
+      // Clear the slots the program can reach, which decode() measured, so evaluate-scoped intermediates are
+      // eligible for GC; slots above it were never written, so the pool invariant "slots > hw are undefined"
+      // holds. A watermark kept as it ran cost a tenth of a loop's pass.
+      const hw = program.maxStack - 1
       for (let i = 0; i <= hw; i++) stack[i] = undefined
       for (let i = 0; i < n; i++) vars[i] = undefined
       _lastHw = hw
@@ -2200,7 +2197,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
 
 // Every instruction that leaves a value of its own clears its slot's uint flag as it breaks, or the flag of what
 // the slot held before would stay with the new value; CALL sets its own (a uint() result is a uint).
-function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, hwOut, maxCost) {
+function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost) {
   const { consts, constUintFlags, opcodes, operands, varTable } = program
   const len = opcodes.length
 
@@ -2209,22 +2206,14 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
   // Program counter
   let pc = 0
 
-
-  // Watermark tracks the highest sp seen this call. Updated once at the loop
-  // header so we cannot miss an sp-modification site; kept as a local so JSC
-  // can register-promote it (module-level `let` would spill to the environment
-  // record on every touch).
-  let maxSp = -1
-
   // a loop's pass costs the instructions of its body, and a value an instruction makes or reads whole costs its
   // size (see sizeOf); code that does not loop runs once, so it needs no count
   let cost = 0
 
   while (pc < len) {
-    if (sp > maxSp) maxSp = sp
     const op = opcodes[pc]
     const operand = operands[pc]
-    pc++
+    errPc = pc++
 
     switch (op) {
       // ── Push / Load ───────────────────────────────────────────────────────
@@ -2265,10 +2254,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       case OP.RETURN: {
         const result = stack[sp]
-        // Sync watermark before returning — RETURN leaves via return, not
-        // the loop header, so the final sp update would otherwise be missed.
-        if (sp > maxSp) maxSp = sp
-        hwOut[0] = maxSp
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
         return result
       }
@@ -2683,16 +2668,10 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       default:
         throw new EvaluationError(`unknown opcode: ${op}`, pc - 1)
     }
-    // Tag fresh errors with their originating instruction index (for debug source mapping)
-    if (sp >= 0 && isError(stack[sp]) && stack[sp]._instrIndex < 0) {
-      stack[sp]._instrIndex = pc - 1
-    }
   }
 
   // Should not reach here if bytecode ends with RETURN
   const result = stack[sp]
-  if (sp > maxSp) maxSp = sp
-  hwOut[0] = maxSp
   if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
   return result
 }
@@ -2704,23 +2683,21 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 // opcode ever sets uintFlags[sp] = 1 from something other than a uint const,
 // extend hasUintConsts detection in decode() to cover it — or route all
 // traffic through evaluateDispatch.
-function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, hwOut, maxCost) {
+function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost) {
   const { consts, opcodes, operands, varTable } = program
   const len = opcodes.length
 
   let sp = -1
   let pc = 0
-  let maxSp = -1
 
   // a loop's pass costs the instructions of its body, and a value an instruction makes or reads whole costs its
   // size (see sizeOf); code that does not loop runs once, so it needs no count
   let cost = 0
 
   while (pc < len) {
-    if (sp > maxSp) maxSp = sp
     const op = opcodes[pc]
     const operand = operands[pc]
-    pc++
+    errPc = pc++
 
     switch (op) {
       // ── Push / Load ───────────────────────────────────────────────────────
@@ -2759,8 +2736,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       case OP.RETURN: {
         const result = stack[sp]
-        if (sp > maxSp) maxSp = sp
-        hwOut[0] = maxSp
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
         return result
       }
@@ -3119,14 +3094,9 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       default:
         throw new EvaluationError(`unknown opcode: ${op}`, pc - 1)
     }
-    if (sp >= 0 && isError(stack[sp]) && stack[sp]._instrIndex < 0) {
-      stack[sp]._instrIndex = pc - 1
-    }
   }
 
   const result = stack[sp]
-  if (sp > maxSp) maxSp = sp
-  hwOut[0] = maxSp
   if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
   return result
 }

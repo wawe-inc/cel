@@ -172,3 +172,26 @@ describe('Non-debug mode has no source positions', () => {
     }
   })
 })
+
+describe('Debug source mapping — an evaluation run inside an instruction', () => {
+  it('leaves the position of the instruction it ran in', () => {
+    const env = new Environment().enableDebug()
+    const inner = env.compile('[1, 2, 3].map(v, v * 2)')
+    class Probe extends Map {
+      has(key) { env.evaluate(inner, {}); return super.has(key) }
+    }
+    const position = (m) => {
+      try {
+        env.run('1 + m.missing', { m })
+      } catch (e) {
+        assert.ok(e instanceof EvaluationError)
+        assert.match(e.message, /^no such key: 'missing'/)
+        return [e.line, e.col]
+      }
+      assert.fail('expected EvaluationError')
+    }
+    const plain = position(new Map())
+    assert.equal(plain[0], 1)
+    assert.deepEqual(position(new Probe()), plain)
+  })
+})

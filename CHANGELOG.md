@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `exists`, `all`, `filter` and `map` evaluate 40–60% faster, and other expressions 5–17%: a loop's pass runs fewer instructions (a condition `true` is left out, `all` and `exists` test the value their step computes, and a step `c ? x : accumulator` jumps straight back when `c` is false); `cel.bind`, `optMap` and `optFlatMap` compile to no loop; and the VM no longer checks the top of its stack after every instruction. The bytecode format is unchanged: bytecode 2.0.1 compiled evaluates as before, and bytecode this version compiles evaluates on 2.0.1.
+
+### Fixed
+
+- The README's benchmarks compare with marcbachmann/cel-js 8 as measured; the ratios in 2.0.1's README came from a different package of the same name.
+
 ## [2.0.1] - 2026-12-02
 
 The first version on npm, published with provenance; 2.0.0 was withdrawn from it.
