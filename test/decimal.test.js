@@ -229,7 +229,7 @@ describe('decimal: safety', () => {
     const env = new Environment().registerFunction('show(decimal): string', d => `[${typeof d}:${d}]`)
     assert.equal(env.run('show(decimal("1.50") * 2)'), '[string:3]')
     assert.deepEqual(env.run('[decimal("1"), decimal("2")]'), ['1', '2'])
-    assert.deepEqual(run('optional.of(decimal("0.5"))'), { __celOptional: true, value: '0.5' })
+    assert.deepEqual({ ...run('optional.of(decimal("0.5"))') }, { __celOptional: true, value: '0.5' })
   })
   it('converts what the host gets once a part, however many places share it', () => {
     const env = new Environment({ limits: { maxCost: 1000 } }).registerFunction('sink(dyn): int', () => 0n)

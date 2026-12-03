@@ -29,6 +29,9 @@ export class Budget {
   }
 }
 
+// the budgets of the evaluations running
+const running = new WeakSet()
+
 import { build, validate, analyze, estimate } from './pipeline.js'
 import { decode, toBase64, fromBase64 } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
@@ -523,10 +526,14 @@ export class Environment {
     const budget = options?.budget
     if (budget === undefined) return (this._debug ? evalProgramDebug : evalProgram)(program, activation || {}, config.functionTable, this._maxCost)
     if (!(budget instanceof Budget)) throw new EnvironmentError('options.budget must be a Budget')
+    // what an evaluation spends is charged as it ends, so one it runs within (a custom function's) could spend the same
+    if (running.has(budget)) throw new EnvironmentError('a budget is in use by an evaluation still running: give one that runs within it a budget of its own')
+    running.add(budget)
     const meter = { cost: 0 }
     try {
       return (this._debug ? evalProgramDebug : evaluateMetered)(program, activation || {}, config.functionTable, Math.min(this._maxCost, budget.remaining), meter)
     } finally {
+      running.delete(budget)
       budget.spent += meter.cost
     }
   }

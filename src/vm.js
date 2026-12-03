@@ -58,15 +58,23 @@ function validNs(ns) {
 function nsOf(v) {
   return v.ns === undefined ? 0 : v.ns
 }
-function isOpt(v)    { return v !== null && typeof v === 'object' && v.__celOptional === true }
-function isError(v)  { return v !== null && typeof v === 'object' && v.__celError === true }
+// An optional and an error are of classes of the VM's own, which no data can make: an object of the activation with
+// the same properties is a map. The host is given an optional as { __celOptional: true, value }.
+class Optional {
+  constructor(value) { this.__celOptional = true; this.value = value }
+}
+class ErrorValue {
+  constructor(message, instrIndex) { this.message = message; this._instrIndex = instrIndex }
+}
+function isOpt(v)    { return v instanceof Optional }
+function isError(v)  { return v instanceof ErrorValue }
 
 // The instruction running, which an error takes as where it arose: the dispatch loops set it as each begins. A
 // check after every instruction instead read a property of whatever object was on top, which JavaScriptCore
 // cannot cache, and took 40% of a loop's pass.
 let errPc = -1
 
-function celError(msg) { return { __celError: true, message: msg, _instrIndex: errPc } }
+function celError(msg) { return new ErrorValue(msg, errPc) }
 
 const QUOTE_ESCAPES = {
   '\\': '\\\\', '"': '\\"', '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
@@ -77,7 +85,7 @@ const QUOTE_ESCAPES = {
 function isStruct(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Map) &&
     !(v instanceof Uint8Array) && !(v instanceof Decimal) && v.__celTimestamp !== true && v.__celDuration !== true &&
-    v.__celOptional !== true && v.__celError !== true && v.__iter !== true
+    !(v instanceof Optional) && !(v instanceof ErrorValue) && !(v instanceof Iter)
 }
 
 // What a value counts for in the cost of an evaluation: the length of a string, a list or bytes, the size of a map.
@@ -94,8 +102,15 @@ function costExceeded(maxCost, pc) {
   return e
 }
 
-// What an evaluation had spent where the custom function it called threw, which evaluate() gives a meter
+// What a custom function last threw, and what the evaluation had spent where it threw it, which evaluateMetered()
+// gives its meter; the error is the host's, so it reaches the caller as it is
+let hostThrown = Symbol('none')
 let hostErrorCost = 0
+
+// What an error the VM priced had spent where it arose (-1 where that is unknown), which evaluateMetered() gives its
+// meter: one from within a builtin, as far as it had got
+let pricedError = null
+let pricedCost = -1
 
 // The cost a builtin or a deep comparison may still spend, set by the dispatch loop before it calls one: work
 // that grows with what it reads (equality of nested lists, a joined or replaced string) is charged as it goes,
@@ -185,7 +200,7 @@ function splitBy(s, sep) {
   parts.push(s.slice(from))
   return parts
 }
-const NONE = Object.freeze({ __celOptional: true, value: undefined })
+const NONE = Object.freeze(new Optional(undefined))
 
 function structGet(o, key) {
   if (typeof key !== 'string' || !Object.hasOwn(o, key)) return MISSING
@@ -1019,7 +1034,7 @@ function celOptSelect(obj, field) {
   let v = MISSING
   if (isMap(target)) v = target.has(field) ? target.get(field) : MISSING
   else if (isStruct(target)) v = structGet(target, field)
-  return v === MISSING ? NONE : { __celOptional: true, value: v }
+  return v === MISSING ? NONE : new Optional(v)
 }
 
 function celOptIndex(obj, key) {
@@ -1037,7 +1052,7 @@ function celOptIndex(obj, key) {
     const i = listIndex(key)
     if (i !== null && i >= 0 && i < codePointLen(target)) v = codePointCharAt(target, i)
   }
-  return v === MISSING ? NONE : { __celOptional: true, value: v }
+  return v === MISSING ? NONE : new Optional(v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,6 +1075,8 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
     for (let i = sp - argc + 1; i <= sp; i++) stack[i] = toHost(stack[i], seen)
   }
   const converting = spent
+  // the host charges nothing, and what it evaluates within has a budget of its own
+  budget = Infinity
 
   try {
     // Fast paths for common arities (avoid Array allocation + spread)
@@ -1074,7 +1091,7 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
       }
     }
   } catch (e) {
-    if (e !== null && typeof e === 'object') hostErrors.add(e)
+    hostThrown = e
     hostErrorCost = cost + converting
     throw e
   } finally {
@@ -1082,17 +1099,13 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
   }
 }
 
-// Errors a custom function threw, which reach the caller as they are; any other error that is no EvaluationError
-// is the VM's, from a malformed program, and is reported as an EvaluationError
-const hostErrors = new WeakSet()
-
 // A list literal of an error is that error, and its `?x` elements unwrap (none drops out)
 function buildList(list) {
   let hasOpt = false
   for (let i = 0; i < list.length; i++) {
     const el = list[i]
     if (el !== null && typeof el === 'object') {
-      if (el.__celError === true) return el
+      if (el instanceof ErrorValue) return el
       if (el instanceof OptElem) hasOpt = true
     }
   }
@@ -2065,7 +2078,7 @@ function toHost(v, seen = new Map()) {
     }
   } else if (isOpt(v) && v.value !== undefined) {
     const h = toHost(v.value, seen)
-    if (h !== v.value) out = { __celOptional: true, value: h }
+    if (h !== v.value) out = new Optional(h)
     seen.set(v, out)
   }
   return out
@@ -2414,7 +2427,7 @@ function celXor(a, b) {
 // The optional and logical opcodes' work, kept out of the dispatch loops: JavaScriptCore optimises a smaller
 // loop markedly better, and a call this small is inlined where it is hot
 function optOf(v) {
-  return isError(v) ? v : { __celOptional: true, value: v }
+  return isError(v) ? v : new Optional(v)
 }
 
 function optOrValue(opt, def) {
@@ -2435,7 +2448,7 @@ function optOfNonZero(v) {
     (Array.isArray(v) && v.length === 0) ||
     (isMap(v) && v.size === 0) || (isStruct(v) && structKeys(v).length === 0) ||
     ((isDuration(v) || isTimestamp(v)) && v.ms === 0 && nsOf(v) === 0) || (v instanceof Decimal && D.isZero(v))
-  return { __celOptional: true, value: isZero ? undefined : v }
+  return new Optional(isZero ? undefined : v)
 }
 
 function optHasValue(v) {
@@ -2465,17 +2478,22 @@ function logicalOr(lhs, right) {
 
 /**
  * evaluate(), and `meter.cost` set to what the evaluation spent, however it ends: its cost as it returned, which the
- * dispatch loop leaves on the program, its limit where it ran past it, and what it had spent where a custom function
- * threw. A wrapper of its own, so an evaluation nobody meters pays nothing for it.
+ * dispatch loop leaves on the program, its limit where it ran past it, what it had spent where a custom function
+ * threw or a builtin failed, and where nothing tells, the limit. A wrapper of its own, so an evaluation nobody meters
+ * pays nothing for it.
  */
 export function evaluateMetered(program, activation, customFunctionTable, maxCost, meter) {
-  program.cost = 0
+  program.cost = -1
   try {
     const result = evaluate(program, activation, customFunctionTable, maxCost)
     meter.cost = program.cost
     return result
   } catch (e) {
-    meter.cost = hostErrors.has(e) ? hostErrorCost : e instanceof EvaluationError && e.cost !== undefined ? e.cost : program.cost
+    meter.cost = e === hostThrown ? hostErrorCost
+      : e instanceof EvaluationError && e.cost !== undefined ? e.cost
+        : e === pricedError && pricedCost >= 0 ? pricedCost
+          : program.cost >= 0 ? program.cost
+            : Number.isFinite(maxCost) ? maxCost : 0
     throw e
   }
 }
@@ -2494,6 +2512,17 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   // to five typed-array accesses per arithmetic op plus the PUSH_CONST flag
   // copy.
   const fromPool = !pooledInUse
+  // one evaluating within another (from a custom function or a getter) may run within a builtin of it, whose budget
+  // it leaves as it was
+  let outerBudget = Infinity
+  let outerSpent = 0
+  let outerBudgetMax = Infinity
+  if (!fromPool) {
+    outerBudget = budget
+    outerSpent = spent
+    outerBudgetMax = budgetMax
+    budget = Infinity
+  }
   const useFastPath = !program.hasUintConsts
   const len = program.opcodes.length
   // no cap: past one, uintFlags (a fixed Uint8Array) would drop the flags of the slots above it
@@ -2575,13 +2604,20 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
       : evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost, decimalsBefore)
     return decimalsMade !== decimalsBefore && typeof result === 'object' && result !== null ? toHost(result) : result
   } catch (e) {
-    // a program that decodes may still be malformed (one written by hand): what it breaks in the VM is its error
-    if (e instanceof EvaluationError || e === null || typeof e !== 'object' || hostErrors.has(e)) throw e
-    // a value of the activation nested deeper than the call stack, compared, formatted or flattened
-    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new EvaluationError('a value is nested too deeply to evaluate')
-    throw new EvaluationError(`malformed program: ${e.message}`)
+    if (e === hostThrown || e === null || typeof e !== 'object') throw e
+    // a value of the activation nested deeper than the call stack, compared, formatted or flattened; and a program
+    // that decodes may still be malformed (one written by hand): what it breaks in the VM is its error
+    pricedError = e instanceof EvaluationError ? e
+      : e instanceof RangeError && /call stack/i.test(e.message) ? new EvaluationError('a value is nested too deeply to evaluate')
+        : new EvaluationError(`malformed program: ${e.message}`)
+    pricedCost = budget === Infinity ? -1 : budgetMax - budget + spent
+    throw pricedError
   } finally {
-    budget = Infinity
+    budget = outerBudget
+    if (!fromPool) {
+      spent = outerSpent
+      budgetMax = outerBudgetMax
+    }
     errPc = outerPc
     if (adaptedLists !== null) adaptedLists = null
     if (fromPool) {
@@ -2992,7 +3028,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       // ── Optional types ────────────────────────────────────────────────────
       case OP.OPT_NONE: {
-        stack[++sp] = { __celOptional: true, value: undefined }
+        stack[++sp] = new Optional(undefined)
         { uintFlags[sp] = 0; break }
       }
       case OP.OPT_OF: {
@@ -3423,7 +3459,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       // ── Optional types ────────────────────────────────────────────────────
       case OP.OPT_NONE: {
-        stack[++sp] = { __celOptional: true, value: undefined }
+        stack[++sp] = new Optional(undefined)
         break
       }
       case OP.OPT_OF: {

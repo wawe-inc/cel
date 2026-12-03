@@ -371,29 +371,3 @@ export function parseSignature(src, isTypeName = () => false, operator = false) 
   return { name, receiver, params, result }
 }
 
-// ---------------------------------------------------------------------------
-// Runtime values
-// ---------------------------------------------------------------------------
-
-/** Whether a runtime value is one of type `t`; a type parameter and `dyn` take anything. */
-export function valueMatches(t, v) {
-  switch (t.kind) {
-    case 'dyn': case 'param': return true
-    case 'null_type': return v === null
-    case 'bool':      return typeof v === 'boolean'
-    case 'int':
-    case 'uint':      return typeof v === 'bigint'
-    case 'double':    return typeof v === 'number'
-    case 'string':    return typeof v === 'string'
-    case 'bytes':     return v instanceof Uint8Array
-    case 'list':      return Array.isArray(v)
-    case 'timestamp': return v !== null && typeof v === 'object' && v.__celTimestamp === true
-    case 'duration':  return v !== null && typeof v === 'object' && v.__celDuration === true
-    case 'decimal':   return typeof v === 'string'
-    case 'optional':  return v !== null && typeof v === 'object' && v.__celOptional === true
-    case 'map':
-    case 'object':    return v instanceof Map || (v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array))
-    case 'type':      return typeof v === 'string'
-    default:          return false
-  }
-}

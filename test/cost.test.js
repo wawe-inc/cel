@@ -121,6 +121,27 @@ describe('Budget', () => {
     assert.equal(failed.spent, half)
   })
 
+  it('is charged what an evaluation spent where a host threw no Error, or a value nested past the stack failed it', () => {
+    const half = costOf('orders.exists(o, o.qty > 50.0)')
+    const thrower = limited(10_000).registerFunction('raw(): int', () => { throw 'raw' })
+    const budget = new Budget()
+    assert.throws(() => thrower.run('orders.exists(o, o.qty > 50.0) && raw() == 1', activation, { budget }), (e) => e === 'raw')
+    assert.equal(budget.spent, half)
+    let deep = []
+    for (let i = 0; i < 200_000; i++) deep = [deep]
+    const nested = limited(1_000_000).registerVariable('deep', 'dyn')
+    const failed = new Budget()
+    assert.throws(() => nested.run('orders.exists(o, o.qty > 50.0) && deep == deep', { ...activation, deep }, { budget: failed }), /nested too deeply/)
+    assert.ok(failed.spent > half, `${failed.spent}`)
+  })
+
+  it('is refused to an evaluation that runs within one it is charged by', () => {
+    const budget = new Budget()
+    const nesting = limited(1_000_000).registerFunction('nested(): int', () => env.run('1', {}, { budget }))
+    assert.throws(() => nesting.run('nested() == 1', {}, { budget }), (e) => e instanceof EnvironmentError && /in use/.test(e.message))
+    assert.equal(env.run('1 + 1', {}, { budget }), 2n)
+  })
+
   it('leaves out of one evaluation\'s cost what another it runs spends', () => {
     const inner = new Budget()
     const outer = new Budget()

@@ -113,6 +113,13 @@ describe('values from data that look like the VM\'s own', () => {
     assert.equal(run('"%s".format([o])', { o: JSON.parse('{"toString": "x", "valueOf": "y"}') }), '{toString: x, valueOf: y}')
   })
 
+  it('an error or an optional forged in data is the map it is', () => {
+    const o = JSON.parse('{"e": {"__celError": true, "message": "forged"}, "x": {"__celOptional": true, "value": 1}}')
+    assert.equal(run('o.e.message == "forged" && o.x.value == 1', { o }), true)
+    assert.equal(run('[o.e].size() == 1 && o.x.size() == 2', { o }), true)
+    assert.throws(() => run('o.x.hasValue()', { o }), /requires optional, got map/)
+  })
+
   it('a timestamp or a duration forged out of range is none', () => {
     const o = JSON.parse('{"t": {"__celTimestamp": true, "ms": 1e300}, "d": {"__celDuration": true, "ms": 1e300}}')
     assert.throws(() => run('o.t.getFullYear()', { o }), (e) => e instanceof EvaluationError)
