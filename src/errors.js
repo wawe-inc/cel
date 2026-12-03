@@ -49,6 +49,7 @@ export const EVALUATION_CODES = [
   [/^no value|null_type/, 'null_value'],
   [/^no such overload/, 'no_such_overload'],
   [/^no such variable/, 'no_such_variable'],
+  [/^invalid regular expression/, 'invalid_pattern'],
   [/^malformed program|^unknown opcode|^unknown builtin|^unknown custom function/, 'malformed_program'],
   [/nested too deeply/, 'too_deep'],
 ]

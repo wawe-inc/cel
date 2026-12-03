@@ -856,3 +856,57 @@ describe('error codes', () => {
     assert.ok(e instanceof RangeError && e.code === undefined)
   })
 })
+
+describe('matches: RE2 in linear time', () => {
+  const env = new Environment({ limits: { maxCost: 100_000 } }).registerVariable('s', 'string').registerVariable('p', 'string')
+  const m = (pattern, text) => env.run('s.matches(p)', { s: text, p: pattern })
+
+  it('takes RE2\'s syntax, as cel-spec has it', () => {
+    for (const [pattern, text, want] of [
+      ['(?i)hello', 'HeLLo', true], ['\\Ahello\\z', 'hello', true], ['\\Ahello\\z', 'hello\n', false], ['(?m)^b$', 'a\nb\nc', true], ['^b$', 'a\nb\nc', false],
+      ['(?s)a.c', 'a\nc', true], ['a.c', 'a\nc', false], ['\\Qa.b\\E', 'axb', false], ['(?P<year>\\d{4})-(?<month>\\d{2})', '2026-12', true],
+      ['[[:alpha:]]+\\d', 'ab1', true], ['[[:^digit:]]', '123', false], ['\\p{Greek}+', 'αβγ', true], ['\\pL', '123', false], ['\\bword\\b', 'swordfish', false],
+      ['(?i:AB)c', 'abC', false], ['(?i)a|B', 'b', true], ['x{2,3}y', 'xxxy', true], ['\\x{1F600}', '😀', true], ['(a+)+$', 'aaa', true],
+    ]) assert.equal(m(pattern, text), want, `${pattern} on ${JSON.stringify(text)}`)
+  })
+
+  it('refuses what RE2 refuses, as an error of its own code', () => {
+    for (const pattern of ['(?=a)', '(?<!a)b', '\\1', 'a**', '(?>a)', 'a{1001}', '\\p{Nope}', '(a', '[z-a]']) {
+      assert.throws(() => m(pattern, 'a'), (e) => e instanceof EvaluationError && e.code === 'invalid_pattern', pattern)
+    }
+  })
+
+  it('finds a match in time linear in the string, whatever the pattern, charged as it goes', () => {
+    const wide = new Environment({ limits: { maxCost: 10_000_000 } }).registerVariable('s', 'string')
+    let t = performance.now()
+    assert.equal(wide.run('s.matches("(x+x+)+y")', { s: 'x'.repeat(20_000) }), false)
+    assert.equal(wide.run('s.matches("(a|aa)+$")', { s: 'a'.repeat(5_000) + '!' }), false)
+    assert.ok(performance.now() - t < 2000)
+    t = performance.now()
+    assert.throws(() => env.run('s.matches("(x+x+)+y")', { s: 'x'.repeat(200_000) }), /cost limit/)
+    assert.ok(performance.now() - t < 2000)
+  })
+
+  it('agrees with JavaScript\'s RegExp on the syntax both take', () => {
+    let seed = 42
+    const pick = (n) => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n }
+    const atom = (d) => {
+      const r = pick(12)
+      if (d > 3 || r < 4) return ['a', 'b', 'c', '.', '[ab]', '[^a]', '\\d', '\\w', 'x'][pick(9)]
+      if (r < 7) return `(${pattern(d + 1)})`
+      if (r < 9) return `(?:${pattern(d + 1)})`
+      return ['^', '$', '\\b'][pick(3)]
+    }
+    const piece = (d) => { const a = atom(d); return /^(\^|\$|\\b)$/.test(a) ? a : a + ['', '', '', '*', '+', '?', '{1,2}', '{2}', '*?'][pick(9)] }
+    function pattern(d = 0) { let s = ''; for (let i = 1 + pick(3); i > 0; i--) s += piece(d); return pick(5) === 0 ? `${s}|${pattern(d + 1)}` : s }
+    for (let i = 0; i < 3000; i++) {
+      const p = pattern()
+      const flags = ['', 'i', 'm', 's', 'im'][pick(5)]
+      let s = ''
+      // short strings: JavaScript's backtracking is the reference, and gives up past a limit of its own
+      for (let k = pick(8); k > 0; k--) s += 'abcxAB1 \n'[pick(9)]
+      const want = new RegExp(p, `u${flags}`).test(s)
+      assert.equal(m(flags ? `(?${flags})${p}` : p, s), want, `${flags} ${p} on ${JSON.stringify(s)}`)
+    }
+  })
+})

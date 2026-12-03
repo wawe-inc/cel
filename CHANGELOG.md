@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `matches` takes RE2's syntax, as cel-spec has it, and finds a match in time linear in the string on an engine of this library's own, charged to the cost limit as it goes: it ran JavaScript's `RegExp`, of another syntax, whose backtracking no limit could stop, so it no longer needs leaving out of the library for untrusted expressions. A pattern RE2 refuses (a backreference, lookaround) is an error with the code `invalid_pattern`.
+
 - `line` and `col` are enumerable fields of an error: under Bun, JavaScriptCore's own `line` of every `Error` hid ours, and gave an `EvaluationError` without debug info the line of the VM it was thrown in.
 - A misspelt method or function, as `orders.exist(o, …)`, is reported as itself rather than as its loop variable undeclared.
 

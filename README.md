@@ -32,7 +32,7 @@ import { Environment } from '@wawe-inc/cel'
 
 const env = new Environment({
   limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 },
-  library: { exclude: ['matches', 'dyn'] },
+  library: { exclude: ['dyn'] },
 })
   .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', placedAt: 'double' })
   .registerType('Customer', { credit: 'double', spent: 'double' })
@@ -182,7 +182,7 @@ Against cel-vm 1.0.6 on the same expressions in one process, arithmetic, field a
 |------|--------|----------|--------|
 | **Proto messages / enums** | Plain JS objects, typed by `registerType` | Proto schema types | No protobuf schema in JS runtimes |
 | **uint at runtime** | `uint` and `int` are both `BigInt`. In an environment the checker's types make uint arithmetic run as uint; without one, only uint literals and `uint()` results are tracked | Distinct | A `BigInt` does not say which it is |
-| **Regex** | JS `RegExp` | RE2 | No native RE2 in JS; backtracking is not bounded, so leave `matches` out for untrusted expressions |
+| **Regex** | RE2's syntax, matched in time linear in the string by this library's own engine, and charged to the cost limit; Unicode classes (`\p{Greek}`) as JavaScript's tables have them | RE2 | No native RE2 in JS, and JavaScript's own `RegExp` backtracks without bound |
 | **Type values** | `type()` gives the type's name as a string, equal to the type identifier | First-class type values | `type(x) == int` holds; in an environment `type(int)` is `type`, without one `string` |
 | **Equality of mixed types** | `false` at runtime | Error unless checked | In an environment the checker refuses most of them first |
 | **Qualified names** | In an environment, `a.b.c` resolves to the longest variable declared of its prefixes, as cel-spec has it; without one, it is `a`'s field `b`'s field `c`. No container | A container resolves names within it | Containers serve protobuf packages |
@@ -205,6 +205,7 @@ src/compiler.js    — AST → bytecode; constant folding, variable pre-resoluti
 src/bytecode.js    — binary encode/decode with operand checks, Base64 serialisation
 src/vm.js          — while/switch dispatch loop with a cost counter
 src/analyze.js     — what a checked expression reads
+src/regex.js       — RE2 for matches(), in linear time
 src/errors.js      — error codes, locations and "did you mean"
 src/pipeline.js    — source to bytecode, shared by compile() and Environment
 src/environment.js — Environment: declarations, library subset, limits

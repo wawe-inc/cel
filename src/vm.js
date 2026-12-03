@@ -7,6 +7,7 @@
 // Comprehension variables live in a locals array sized by the program: LOAD_LOCAL and
 // STORE_LOCAL read and write a slot, so nested loops keep their variables apart.
 
+import { regexMatch, RegexError } from './regex.js'
 import { locate, codeOf, EVALUATION_CODES } from './errors.js'
 import { OP, BUILTIN } from './bytecode.js'
 import * as D from './decimal.js'
@@ -1138,10 +1139,16 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(recv) || !isStr(sub)) return celError('endsWith() requires strings')
       return recv.endsWith(sub)
     }
+    // RE2, as cel-spec has it, in time linear in the string, each step charged the threads it runs
     case BUILTIN.STRING_MATCHES: {
       const pat = stack[sp]; const recv = stack[sp - 1]
       if (!isStr(recv) || !isStr(pat)) return celError('matches() requires strings')
-      return new RegExp(pat).test(recv)
+      try {
+        return regexMatch(pat, recv, charge)
+      } catch (e) {
+        if (e instanceof RegexError) return celError(e.message)
+        throw e
+      }
     }
     case BUILTIN.STRING_SUBSTRING: {
       if (argc === 2) {

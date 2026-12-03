@@ -430,12 +430,12 @@ An expression written by someone else may try to take the process down. Three th
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
 2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. Once an evaluation has made a decimal, a custom function's arguments are converted for the host, each list and map charged its length. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,200, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds. A [budget](#budgets) bounds several evaluations together.
-3. **`library`** narrows what it may call. `libraryNames`, exported, lists every name it takes, sorted: a test that holds an allow-list to it fails when a later version adds a name, rather than the name being allowed. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
+3. **`library`** narrows what it may call. `libraryNames`, exported, lists every name it takes, sorted: a test that holds an allow-list to it fails when a later version adds a name, rather than the name being allowed. Every built-in is bounded by `maxCost`: `matches` runs RE2's syntax on an engine of this library's own, which finds a match in time linear in the string, whatever the pattern, and is charged as it goes. `dyn` lets an expression past the checker.
 
 ```js
 new Environment({
   limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 },
-  library: { exclude: ['matches', 'dyn'] },
+  library: { exclude: ['dyn'] },
 })
 ```
 
@@ -600,7 +600,7 @@ Selecting from an optional is optional selection: `order.?lines[0].qty` is none 
 | `s.contains(sub)` | Returns `true` if `s` contains `sub` |
 | `s.startsWith(prefix)` | Returns `true` if `s` starts with `prefix` |
 | `s.endsWith(suffix)` | Returns `true` if `s` ends with `suffix` |
-| `s.matches(regex)` | Returns `true` if `s` matches the regex |
+| `s.matches(regex)` | Returns `true` if the RE2 pattern matches anywhere in `s`, as cel-spec has it: `(?i)`, `(?m)`, `(?s)`, named groups, `\A`, `\z`, `\b`, `\Q…\E`, POSIX (`[[:alpha:]]`) and Unicode (`\p{Greek}`) classes. In time linear in the string, whatever the pattern, and charged its steps; a backreference or lookaround, which RE2 does not take, is an error |
 | `s.size()` | Returns string length in Unicode code points |
 | `s.toLowerCase()` / `s.lowerAscii()` | Returns the string with ASCII `A`–`Z` lowered; other letters stay |
 | `s.toUpperCase()` / `s.upperAscii()` | Returns the string with ASCII `a`–`z` raised; other letters stay |
