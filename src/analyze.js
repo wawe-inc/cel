@@ -166,10 +166,12 @@ function children(node) {
  * @param {Map<object, number>} loopBodies - each loop's node to its body's instructions, as the compiler gave them
  * @param {Record<string, number>} sizes - path → the most elements, entries or characters the value there has
  * @param {number} stringSize
- * @returns {{ max: number, unbounded: string[], line: number, col: number }} - and where the cost lies: the loop that
- *   costs the most, or the innermost whose walk found it unbounded
+ * @param {number} [limit] - the cost past which where it lies is sought
+ * @returns {{ max: number, unbounded: string[], line: number, col: number, subject?: string }} - and where the cost
+ *   lies: past the limit, the smallest part whose cost alone passes it; unbounded, the innermost loop whose walk first
+ *   met what has no size, the subject
  */
-export function estimate(ast, constants, objects, loopBodies, sizes, stringSize) {
+export function estimate(ast, constants, objects, loopBodies, sizes, stringSize, limit = Infinity) {
   const unbounded = new Set()
   const hint = (path) => {
     if (path === null) return undefined
@@ -178,9 +180,10 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     return Object.hasOwn(sizes, anyIndex) ? sizes[anyIndex] : undefined
   }
   const unknown = (what) => { unbounded.add(what); return Infinity }
-  // where the cost lies: the loop that costs the most, and the innermost one whose walk first found it unbounded
-  let costliest = { cost: -1, node: null }
+  // where the cost lies: what each node costs, and the innermost loop whose walk first found it unbounded, with what
+  const costs = new Map()
   let unboundedAt = null
+  let unboundedFirst
   // a type value is its name: a built-in's, google.protobuf.Timestamp the longest, or a declared object's
   const typeName = Math.max(25, ...[...objects.keys()].map(name => name.length))
   // the type a walked value has: dyn() keeps its argument's
@@ -297,6 +300,7 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
     const out = walkNode(node, scope)
     out.node = node
     out.cost += adapting(node, out.path)
+    costs.set(node, Math.max(costs.get(node) ?? 0, out.cost))
     return out
   }
 
@@ -343,9 +347,9 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const n = range.items !== undefined ? range.items.length : hint(range.path) ?? range.size ?? unknown(range.path ?? `the list at ${node.line ?? 1}:${node.col ?? 1}`)
         const init = walk(node.accuInit, scope)
         // reduce's accumulator, which an expression names, may grow with each pass: read whole, it has no size
-        const named = `the accumulator ${node.accuVar} of reduce at ${node.line ?? 1}:${node.col ?? 1}`
-        if (!node.accuVar.startsWith('@')) growing.add(named)
-        inner.set(node.accuVar, node.accuVar.startsWith('@') ? null : named)
+        const named = node.accuVar.startsWith('@') ? null : `the accumulator ${node.accuVar} of reduce at ${node.line ?? 1}:${node.col ?? 1}`
+        if (named !== null) growing.add(named)
+        inner.set(node.accuVar, named)
         const element = range.each ?? (range.path === null ? null : `${range.path}[]`)
         if (node.iterVar2 !== undefined) { inner.set(node.iterVar, null); inner.set(node.iterVar2, element) } else inner.set(node.iterVar, element)
         const condition = walk(node.loopCondition, inner)
@@ -365,9 +369,12 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
         const each = appended === null ? undefined : pathOf(appended, inner) ?? undefined
         const elem = appended !== null && each === undefined ? walk(appended, inner) : undefined
         const cost = range.cost + init.cost + loop + result.cost
-        if (cost > costliest.cost) costliest = { cost, node }
-        if (unbounded.size > before && unboundedAt === null) unboundedAt = node
-        return { path: null, cost, size: accumulates ? n : undefined, each, elem }
+        if (unbounded.size > before && unboundedAt === null) {
+          unboundedAt = node
+          unboundedFirst = [...unbounded][before]
+        }
+        // reduce gives its accumulator, of no size to count where read whole
+        return { path: named, cost, size: accumulates ? n : undefined, each, elem }
       }
       case 'Call':
       case 'RCall': {
@@ -475,8 +482,39 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize)
 
   const { cost } = walk(ast, new Map())
   const max = cost + (builtOnce ? 4096 * zones.size : 0)
-  const at = unbounded.size > 0 ? unboundedAt : costliest.node
-  return { max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort(), line: at?.line ?? 1, col: at?.col ?? 1 }
+  // past the limit, the smallest part whose cost alone passes it, from the whole down: a loop, a call
+  let at = unbounded.size > 0 ? unboundedAt : null
+  if (unbounded.size === 0 && max > limit) {
+    for (let node = ast; node !== null;) {
+      if (node.line !== undefined) at = node
+      let next = null
+      for (const part of partsOf(node)) {
+        if ((costs.get(part) ?? 0) > limit && (next === null || costs.get(part) > costs.get(next))) next = part
+      }
+      node = next
+    }
+  }
+  return {
+    max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort(),
+    line: at?.line ?? 1, col: at?.col ?? 1, subject: unboundedFirst ?? [...unbounded][0],
+  }
+}
+
+// the nodes a node holds, however it holds them: as a field, in a list, or in a map literal's entries
+function partsOf(node) {
+  const out = []
+  const add = (v) => {
+    if (v === null || typeof v !== 'object') return
+    if (Array.isArray(v)) {
+      for (const x of v) add(x)
+    } else if (typeof v.type === 'string') {
+      out.push(v)
+    } else if (v.kind === undefined) {
+      for (const x of Object.values(v)) add(x)
+    }
+  }
+  for (const [key, v] of Object.entries(node)) if (key !== 'ctype') add(v)
+  return out
 }
 
 // the value a list-building loop's step appends, where it appends one

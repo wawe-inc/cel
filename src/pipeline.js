@@ -43,12 +43,12 @@ function parseLimited(src, config) {
 }
 
 /** What evaluating an expression may cost at most, given the sizes of what it reads (see src/analyze.js). */
-export function estimate(src, config, sizes, stringSize) {
+export function estimate(src, config, sizes, stringSize, limit) {
   try {
     const checked = check(parseLimited(src, config), config, undefined, true)
     const loopBodies = new Map()
     compile(checked.ast, { debugInfo: false, env: config, loopBodies })
-    return estimateChecked(checked.ast, config.constants ?? new Map(), config.objects ?? new Map(), loopBodies, sizes, stringSize)
+    return estimateChecked(checked.ast, config.constants ?? new Map(), config.objects ?? new Map(), loopBodies, sizes, stringSize, limit)
   } catch (e) {
     if (e instanceof RangeError && /call stack/i.test(e.message)) throw new ParseError('expression is nested too deeply')
     throw e

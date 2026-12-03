@@ -255,6 +255,16 @@ describe('estimateCost', () => {
     assert.deepEqual(shop.validate(src, { sizes: { orders: 100, 'orders[].lines': 20 }, maxCost: 1e9 }).issues, [])
     assert.deepEqual(shop.validate('orders.all(o, o.qtty > 0)', { sizes: { orders: 100 } }).issues.map(i => i.code), ['unknown_field'])
     assert.throws(() => shop.validate(src, { maxCost: 0 }), EnvironmentError)
+    assert.throws(() => shop.validate('orders.qtty', { sizes: { orders: -1 } }), EnvironmentError)
+  })
+
+  it('places too_costly at the smallest part that alone passes the limit, and names the list its loop has no size for', () => {
+    const env = new Environment({ limits: { maxCost: 1000 } }).registerVariable('xs', 'list<int>').registerVariable('ys', 'list<int>')
+    const at = (src, sizes) => env.validate(src, { sizes }).issues.map(i => [i.line, i.col, i.subject])
+    assert.deepEqual(at('[1, 2].all(x, x > 0) && lists.range(100000).size() > 0', {}), [[1, 31, undefined]])
+    assert.deepEqual(at('xs.all(x, x > 0) && xs.exists(y, y > 1)', { xs: 150 }), [[1, 18, undefined]])
+    assert.deepEqual(at('ys.all(y, y > 0) && xs.all(x, x > 0)', {}), [[1, 4, 'ys']])
+    assert.equal(env.validate('xs.all(x, x > 0)', { sizes: { xs: 1e6 } }).type, 'bool')
   })
 
   it('takes sizes of 0 or more, and throws what check() throws', () => {

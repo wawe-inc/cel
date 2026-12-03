@@ -72,7 +72,7 @@ An `Environment` holds what expressions are checked and run against.
 | `registerMethod(…)`, `registerOperator(…)`, `registerConstant(…)` | a method, an operator for your types, a constant |
 | `extend()` | a child environment with the parent's declarations |
 | `check(src)` | the type of the result |
-| `validate(src, { type })` | every problem, with positions, without throwing |
+| `validate(src, { type, sizes, maxCost })` | every problem, with positions, without throwing; with sizes or a limit, a cost past the limit too |
 | `analyze(src)` | what the expression reads |
 | `estimateCost(src, { sizes, stringSize })` | the most an evaluation can cost |
 | `program(src)`, `run(src, activation)`, `compile(src)`, `evaluate(bytecode, activation)` | run an expression; `run`, `evaluate` and a program's function take `{ budget }` |
@@ -146,6 +146,7 @@ See [the language reference](DOCS.md#language) for every function.
 | A narrower standard library | `library` | `StdLibSubset` | no | no |
 | `matches` | RE2, in linear time | RE2, in linear time | JavaScript's `RegExp`, which can backtrack | JavaScript's `RegExp` |
 | Decimals | `decimal` | no | no | no |
+| A fold over a list | `reduce` | no | no | no |
 | Custom macros | no | yes | yes | no |
 | Asynchronous custom functions | no | — | yes | no |
 | A compiled expression to store | bytecode | a checked AST, as protobuf | the source text | bytecode |

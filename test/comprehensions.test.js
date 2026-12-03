@@ -115,6 +115,15 @@ describe('reduce', () => {
     assert.throws(() => new Environment({ library: { exclude: ['reduce'] } }).check('[1].reduce(a, x, 0, a + x)'), /not available/)
   })
 
+  it('is dyn where its step is, and leaves a custom reduce of other arguments its own', () => {
+    assert.equal(env.check('[1].reduce(s, k, 0, dyn("x"))'), 'dyn')
+    assert.equal(run('[1].reduce(s, k, 0, dyn("x"))'), 'x')
+    const custom = new Environment().registerFunction('list<int>.reduce(int): int', (l, n) => n + 3n).registerFunction('fin.reduce(int): int', (n) => n + 4n)
+    assert.equal(custom.run('[1].reduce(2)'), 5n)
+    assert.equal(custom.run('fin.reduce(2)'), 6n)
+    assert.equal(custom.run('[1, 2].reduce(a, x, 0, a + x)'), 3n)
+  })
+
   it('is estimated as bounded where its accumulator keeps its size, and unbounded where it grows', () => {
     const sizes = { trades: 8, pnl: 8 }
     assert.deepEqual(env.estimateCost('trades.reduce(a, t, "", a + t.id)', { sizes }).unbounded, ['the accumulator a of reduce at 1:8'])
@@ -123,5 +132,10 @@ describe('reduce', () => {
     const budget = new Budget()
     env.run(streak, { trades }, { budget })
     assert.ok(Number.isFinite(max) && max >= budget.spent)
+    // a result read whole may have grown however the step built it
+    const nested = new Environment().registerVariable('xs', 'list<int>')
+    assert.deepEqual(nested.estimateCost('cel.bind(r, xs.reduce(s, x, dyn([1]), [s, s]), r == r)', { sizes: { xs: 30 } }).unbounded, ['the accumulator s of reduce at 1:16'])
+    assert.deepEqual(nested.estimateCost('xs.reduce(s, x, [0, 0], [s[0] + x, s[1] + 1]) == [1, 2]', { sizes: { xs: 30 } }).unbounded, ['the accumulator s of reduce at 1:4'])
+    assert.ok(Number.isFinite(nested.estimateCost('xs.reduce(s, x, [0, 0], [s[0] + x, s[1] + 1])[1] > 2', { sizes: { xs: 30 } }).max))
   })
 })

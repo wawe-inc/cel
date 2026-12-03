@@ -310,7 +310,7 @@ export class Environment {
    * entries or characters the lists, maps and strings it reads have, by their paths as `analyze()` writes them
    * (`{ orders: 100, 'orders[].lines': 20 }`), as cel-go's EstimateCost takes size hints. A loop over a list or map
    * of no given size makes it unbounded (`max` is Infinity), the list named in `unbounded`; a string of no given
-   * size counts as `stringSize` characters (32 where unset).
+   * size counts as `stringSize` characters (32 where unset), and a value of an enum as its longest value.
    */
   estimateCost(src: string, options?: { sizes?: Record<string, number>; stringSize?: number }): { max: number; unbounded: string[] };
 
@@ -318,7 +318,8 @@ export class Environment {
    * Every issue of an expression, without throwing, as cel-go's Compile reports them. With `options.type`, a type or
    * a list of them, the result must be of one of them (dyn fits any). With `options.sizes` or `options.maxCost`, an
    * expression that may cost more than the limit (`maxCost`, or the environment's) is an issue `too_costly`, as
-   * estimateCost() finds it, at the loop that costs the most, or at the loop over a list of no given size.
+   * estimateCost() finds it, at the smallest part whose cost alone passes the limit, or at the loop over a list of no
+   * given size, named as the subject.
    */
   validate(src: string, options?: { type?: string | string[]; sizes?: Record<string, number>; stringSize?: number; maxCost?: number }): {
     type: string | null;

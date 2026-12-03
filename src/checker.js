@@ -853,7 +853,11 @@ export function check(ast, config = null, issues, annotate = false) {
       return walkSortBy(node, scope)
     }
 
-    if (method === 'reduce') {
+    // a macro by its name and its arguments' number, as cel-go matches one: reduce of another is a custom function's
+    // or method's where one has the name
+    const qualifier = qualifiedName(receiver)
+    const registered = customMethods.has(method) || (qualifier !== null && customFunctions.has(`${qualifier}.${method}`))
+    if (method === 'reduce' && (args.length === 4 || !registered)) {
       requireAvailable(node, method)
       return walkReduce(node, scope)
     }
@@ -957,7 +961,8 @@ export function check(ast, config = null, issues, annotate = false) {
     }
     return {
       node: makeComprehension(iter.name, range.node, acc.name, init.node, BoolLit(true), step.node, Ident(acc.name), node),
-      type: init.type,
+      // a step of dyn may give what init's type is not
+      type: holdsDyn(step.type) && !equals(init.type, step.type) ? join(init.type, step.type) : init.type,
     }
   }
 

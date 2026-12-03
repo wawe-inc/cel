@@ -8,8 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - `int(duration)`, the duration in nanoseconds, from cel-go's standard library: `double(int(held)) / double(int(session))` is a share of a session. A duration past what an int holds (about 292 years) is an overflow.
 - `math.sum()` of a list of durations, a duration: an average holding time is `duration(string(int(math.sum(holds)) / size(holds)) + "ns")`.
-- `env.validate(src, { sizes, stringSize, maxCost })`: with sizes or a limit, an expression that may cost more than the limit (`maxCost`, or the environment's) is an issue `too_costly`, at the loop that costs the most, or at the loop over a list of no given size, named as its `subject`; one call where two were needed. Without them, `validate()` is as it was.
-- `list.reduce(acc, x, init, step)`, a fold, in the shape cel-go's lead proposed in cel-spec#143, which CEL has not taken up: a losing streak, a running peak or a drawdown, which no other macro can keep. Its step is held to its initial value's type, and `estimateCost` bounds it where its accumulator keeps its size. An extension of this library's, which `library` may leave out.
+- `env.validate(src, { sizes, stringSize, maxCost })`: with sizes or a limit, an expression that may cost more than the limit (`maxCost`, or the environment's) is an issue `too_costly`, at the smallest part whose cost alone passes the limit (a loop, a call), or at the loop over a list of no given size, named as its `subject`; one call where two were needed. Without them, `validate()` is as it was.
+- `list.reduce(acc, x, init, step)`, a fold, in the shape cel-go's lead proposed in cel-spec#143, which CEL has not taken up: a losing streak, a running peak or a drawdown, which no other macro can keep. Its step is held to its initial value's type, and `estimateCost` bounds it where its accumulator is read only by its elements or fields. As in cel-go, a macro is matched by its number of arguments: a custom `reduce` of another number is called as before. An extension of this library's, which `library` may leave out.
 
 ### Changed
 

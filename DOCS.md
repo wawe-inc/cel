@@ -378,7 +378,7 @@ Returns the type of the expression's result as a string: `'bool'`, `'double'`, `
 
 #### `env.validate(src, options?)`
 
-Returns `{ type, issues }` and never throws for a problem in the expression. `type` is the result type, or `null` when the expression has an issue other than `type_mismatch`. Each issue has `code`, `message`, `line`, `col`, and `subject` for an unknown name. The checker continues past each error, treating the bad node as `dyn`. A syntax error is reported alone: nothing is checked until the expression parses. `options.type` is a type, or a list of types, the result must have; a result of another type is an issue with the code `type_mismatch`. With `options.sizes` (and `stringSize`) or `options.maxCost`, an expression that checks is also estimated, as `estimateCost()` does, and one that may cost more than the limit (`options.maxCost`, or the environment's) is an issue with the code `too_costly`: at the loop that costs the most, or, where a list has no size, at the loop over it, its path the `subject`. Without either, the cost is not estimated. See [the guide](#checking-expressions-as-people-type-them).
+Returns `{ type, issues }` and never throws for a problem in the expression. `type` is the result type, or `null` when the expression has an issue other than `type_mismatch` or `too_costly`. Each issue has `code`, `message`, `line`, `col`, and `subject` for an unknown name. The checker continues past each error, treating the bad node as `dyn`. A syntax error is reported alone: nothing is checked until the expression parses. `options.type` is a type, or a list of types, the result must have; a result of another type is an issue with the code `type_mismatch`. With `options.sizes` (and `stringSize`) or `options.maxCost`, an expression that checks is also estimated, as `estimateCost()` does, and one that may cost more than the limit (`options.maxCost`, or the environment's) is an issue with the code `too_costly`: at the smallest part of the expression whose cost alone passes the limit (a loop, a call), or, where a list has no size, at the loop over it, its path the `subject`. Without either, the cost is not estimated. See [the guide](#checking-expressions-as-people-type-them).
 
 ```js
 import { Environment } from '@wawe-inc/cel'
@@ -424,7 +424,7 @@ env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders
 - A list or map with no size makes the estimate unbounded, and `unbounded` names it: by its path, or by where it is (`the result of items at 1:1`) where no path leads to it, which no size can bound.
 - A string with no size counts as `options.stringSize` characters, 32 by default, and a value of an enum as its longest value.
 - A value declared `dyn` counts as the size given for its path, and is unbounded without one.
-- The accumulator of `reduce` may grow with each pass: one read whole, or a string within it, makes the estimate unbounded, named in `unbounded`. One of a fixed shape (a number, a list or map built anew each pass) does not.
+- The accumulator of `reduce` may grow with each pass: one read whole (`s + [x]`, `size(s)`, the result compared whole), or a string within it, makes the estimate unbounded, named in `unbounded`. One read only by its elements or fields (`s[0]`, `s.peak`), or a number, does not.
 - A timestamp getter in a named time zone counts what building the zone's formatter costs.
 - The estimate assumes every loop runs to its end. For data within the given sizes, an evaluation never costs more than `max`.
 

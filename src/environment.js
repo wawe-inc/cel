@@ -120,6 +120,16 @@ function checkKeys(t, what, named = false) {
   }
 }
 
+// the sizes an estimate takes, each 0 or more
+function sizesOf(options) {
+  const sizes = options.sizes ?? {}
+  const stringSize = options.stringSize ?? 32
+  for (const [path, size] of [...Object.entries(sizes), ['stringSize', stringSize]]) {
+    if (!(typeof size === 'number' && size >= 0)) throw new EnvironmentError(`the size of '${path}' is a number of 0 or more`)
+  }
+  return { sizes, stringSize }
+}
+
 export class Environment {
   /**
    * @param {object} [options]
@@ -478,7 +488,7 @@ export class Environment {
    *
    * @param {string} src
    * @param {{ sizes?: Record<string, number>, stringSize?: number }} [options] - `stringSize`, what a string of no
-   *   given size counts as (32 characters where unset)
+   *   given size counts as (32 characters where unset); a value of an enum counts as its longest value
    * @returns {{ max: number, unbounded: string[] }}
    */
   estimateCost(src, options = {}) {
@@ -486,14 +496,10 @@ export class Environment {
     return { max, unbounded }
   }
 
-  /** @private The estimate, and where its cost lies. */
-  _estimate(src, options) {
-    const sizes = options.sizes ?? {}
-    const stringSize = options.stringSize ?? 32
-    for (const [path, size] of [...Object.entries(sizes), ['stringSize', stringSize]]) {
-      if (!(typeof size === 'number' && size >= 0)) throw new EnvironmentError(`the size of '${path}' is a number of 0 or more`)
-    }
-    return estimate(src, this.toConfig(), sizes, stringSize)
+  /** @private The estimate, and where its cost lies past `limit`. */
+  _estimate(src, options, limit) {
+    const { sizes, stringSize } = sizesOf(options)
+    return estimate(src, this.toConfig(), sizes, stringSize, limit)
   }
 
   /**
@@ -513,14 +519,15 @@ export class Environment {
     // with sizes or a limit, an expression that may cost more than the limit is an issue too, at the loop that costs
     // the most, or the one whose list has no size
     const limit = options.maxCost ?? this._maxCost
+    sizesOf(options)
     if (options.maxCost !== undefined && !(typeof options.maxCost === 'number' && options.maxCost > 0)) {
       throw new EnvironmentError('options.maxCost must be a number above 0')
     }
     if ((options.sizes !== undefined || options.maxCost !== undefined) && issues.length === 0 && Number.isFinite(limit)) {
-      const { max, unbounded, line, col } = this._estimate(src, options)
+      const { max, unbounded, line, col, subject } = this._estimate(src, options, limit)
       if (max > limit) {
         issues.push(unbounded.length > 0
-          ? { code: 'too_costly', message: `its cost has no bound: no size is given for ${unbounded.join(', ')}`, line, col, subject: unbounded[0] }
+          ? { code: 'too_costly', message: `its cost has no bound: no size is given for ${unbounded.join(', ')}`, line, col, subject }
           : { code: 'too_costly', message: `it may cost ${max}, past the limit of ${limit}`, line, col })
       }
     }
