@@ -17,15 +17,15 @@ import {
   format, equals, isAssignable, substitute, join, widen, isNumeric,
 } from './types.js'
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
+import { CompileError } from './compiler.js'
+import { locate, codeOf, didYouMean, CHECK_CODES } from './errors.js'
 
 export class CheckError extends Error {
   constructor(msg, line, col) {
     super(line !== undefined ? `${msg} at ${line}:${col}` : msg)
     this.name = 'CheckError'
-    if (line !== undefined) {
-      this.line = line
-      this.col = col
-    }
+    this.code = codeOf(msg, CHECK_CODES, 'invalid')
+    locate(this, line, col)
   }
 }
 
@@ -323,13 +323,14 @@ export function check(ast, config = null) {
   const homogeneous = typed && config.homogeneousAggregateLiterals === true
   const dotted = variables !== null && [...variables.keys()].some(n => n.includes('.'))
 
-  function fail(node, msg) {
-    throw new CheckError(msg, node.line, node.col)
+  // `details` are fields the error carries, as `subject`, the name it was about
+  function fail(node, msg, details) {
+    throw Object.assign(new CheckError(msg, node.line, node.col), details)
   }
 
   // a type error: thrown with an environment, dyn without one
-  function mistyped(node, msg) {
-    if (typed) fail(node, msg)
+  function mistyped(node, msg, details) {
+    if (typed) fail(node, msg, details)
     return DYN
   }
 
@@ -348,6 +349,12 @@ export function check(ast, config = null) {
 
   function builtinMethod(name) {
     return available(name) ? LIBRARY.methods.get(name) : undefined
+  }
+
+  function scopeNames(scope) {
+    const names = new Set()
+    for (let s = scope; s !== null; s = s.parent) for (const n of s.vars.keys()) names.add(n)
+    return names
   }
 
   function lookup(scope, name) {
@@ -435,7 +442,7 @@ export function check(ast, config = null) {
     if (type.enum === undefined || node.type !== 'StringLit' || type.enum.values.has(node.value)) return
     const values = [...type.enum.values]
     const listed = values.length > 12 ? `${values.slice(0, 12).join(', ')}…` : values.join(', ')
-    fail(node, `'${node.value}' is no value of ${type.enum.name} (${listed})`)
+    fail(node, `'${node.value}' is no value of ${type.enum.name} (${listed})${didYouMean(node.value, values)}`, { subject: node.value, type: type.enum.name })
   }
 
   // A registered overload of an operator that takes the operands, where no operand is or holds dyn: a value of an
@@ -542,7 +549,7 @@ export function check(ast, config = null) {
           const enumName = qualified.slice(0, qualified.lastIndexOf('.'))
           const named = enums.get(enumName)
           if (named !== undefined && !isValue(scope, rootName(node))) {
-            if (!named.enum.values.has(node.field)) fail(node, `'${node.field}' is no value of ${enumName}`)
+            if (!named.enum.values.has(node.field)) fail(node, `'${node.field}' is no value of ${enumName}${didYouMean(node.field, named.enum.values)}`, { subject: node.field, type: enumName })
             return { node: at({ type: 'StringLit', value: node.field }, node), type: named }
           }
           // a variable of a dotted name, the longest that the selection begins with, as cel-spec resolves one
@@ -658,7 +665,11 @@ export function check(ast, config = null) {
       if (variables === null) return { node: { ...node, orType: TYPE_NAMES.get(name) }, type: DYN }
       return { node: at({ type: 'TypeLit', name: TYPE_NAMES.get(name) }, node), type: TYPE }
     }
-    // an undeclared name in strict mode is the compiler's to refuse
+    // an undeclared name, where variables are declared: the compiler's error, with where it is and what it may misspell
+    if (typed && variables !== null) {
+      const known = [...variables.keys(), ...constants.keys(), ...[...scopeNames(scope)]]
+      throw Object.assign(new CompileError(`Undeclared variable: '${name}'${didYouMean(name, known)}`, node.line, node.col), { subject: name })
+    }
     return { node, type: DYN }
   }
 
@@ -671,7 +682,7 @@ export function check(ast, config = null) {
       case 'object': {
         const fields = objects.get(type.name)
         if (!fields) return mistyped(node, `unknown type '${type.name}'`)
-        if (!fields.has(field)) return mistyped(node, `no field '${field}' on ${type.name}`)
+        if (!fields.has(field)) return mistyped(node, `no field '${field}' on ${type.name}${didYouMean(field, fields.keys())}`, { subject: field })
         return fields.get(field)
       }
       case 'optional':
@@ -700,6 +711,10 @@ export function check(ast, config = null) {
     const builtin = builtinFunction(name)
     const variadic = VARIADIC_NUMERIC.has(name)
     if (!custom && (LIBRARY.functions.has(name) || variadic)) requireAvailable(node, name)
+    // an unknown name is the mistake, before what its arguments name
+    if (typed && !custom && !builtin && !variadic) {
+      fail(node, `unknown function '${name}'${didYouMean(name, [...customFunctions.keys(), ...LIBRARY.functions.keys(), ...VARIADIC_NUMERIC, 'has'].filter(available))}`, { subject: name })
+    }
     const args = rawArgs.map(a => walk(a, scope))
     const out = { ...node, type: 'Call', name, args: args.map(a => a.node) }
     delete out.receiver
@@ -708,16 +723,13 @@ export function check(ast, config = null) {
 
     if (variadic && !custom) return { node: out, type: variadicNumeric(node, name, types) }
 
-    if (!custom && !builtin) {
-      if (typed) fail(node, `unknown function '${name}'`)
-      return { node: out, type: DYN }
-    }
+    if (!custom && !builtin) return { node: out, type: DYN }
     const r = resolve(custom, builtin, types)
     if (r && r.ambiguous) {
       fail(node, `ambiguous call of '${name}(${describeArgs(types)})': convert the arguments of dyn to pick an overload`)
     }
     if (!r && !takesArity(custom, builtin, types.length)) fail(node, `no overload of '${name}' takes ${types.length} argument${types.length === 1 ? '' : 's'}`)
-    if (!r) return { node: out, type: mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`) }
+    if (!r) return { node: out, type: mistyped(node, `no matching overload for '${name}(${describeArgs(types)})'`, { subject: name, args: types.map(format) }) }
     if (r.id !== undefined) {
       out.overloadId = r.id
       adapt(out, r.type)
@@ -779,17 +791,19 @@ export function check(ast, config = null) {
       }
     }
 
-    const recv = walk(receiver, scope)
-    const walkedArgs = args.map(a => walk(a, scope))
-    const out = { ...node, receiver: recv.node, args: walkedArgs.map(a => a.node) }
     const custom = customMethods.get(method)
     const builtin = builtinMethod(method)
     if (!custom && LIBRARY.methods.has(method)) requireAvailable(node, method)
-    const types = [recv.type, ...walkedArgs.map(a => a.type)]
-    if (!custom && !builtin) {
-      if (typed) fail(node, `unknown method '${method}'`)
-      return { node: out, type: DYN }
+    // an unknown name is the mistake, before what its arguments name, as a loop variable of a misspelt macro
+    if (typed && !custom && !builtin) {
+      const known = [...customMethods.keys(), ...LIBRARY.methods.keys(), ...COMPREHENSIONS, ...OPTIONAL_MACROS, 'sortBy'].filter(available)
+      fail(node, `unknown method '${method}'${didYouMean(method, known)}`, { subject: method })
     }
+    const recv = walk(receiver, scope)
+    const walkedArgs = args.map(a => walk(a, scope))
+    const out = { ...node, receiver: recv.node, args: walkedArgs.map(a => a.node) }
+    const types = [recv.type, ...walkedArgs.map(a => a.type)]
+    if (!custom && !builtin) return { node: out, type: DYN }
     const r = resolve(custom, builtin, types)
     if (r && r.ambiguous) {
       fail(node, `ambiguous call of '${format(recv.type)}.${method}(${describeArgs(types.slice(1))})': convert the arguments of dyn to pick an overload`)

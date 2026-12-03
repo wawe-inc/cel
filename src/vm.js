@@ -7,6 +7,7 @@
 // Comprehension variables live in a locals array sized by the program: LOAD_LOCAL and
 // STORE_LOCAL read and write a slot, so nested loops keep their variables apart.
 
+import { locate, codeOf, EVALUATION_CODES } from './errors.js'
 import { OP, BUILTIN } from './bytecode.js'
 import * as D from './decimal.js'
 import { Decimal, DecimalError } from './decimal.js'
@@ -20,7 +21,10 @@ export class EvaluationError extends Error {
   constructor(msg, instrIndex = -1) {
     super(msg)
     this.name = 'EvaluationError'
+    this.code = codeOf(msg, EVALUATION_CODES, 'invalid_argument')
     this.instrIndex = instrIndex
+    // where in the expression, which enableDebug() gives
+    locate(this, undefined, undefined)
   }
 }
 
@@ -3524,8 +3528,7 @@ export function evaluateDebug(program, activation, customFunctionTable, maxCost 
     if (e instanceof EvaluationError && debugInfo && e.instrIndex >= 0) {
       const entry = debugInfo[e.instrIndex]
       if (entry && (entry.line > 0 || entry.col > 0)) {
-        e.line = entry.line
-        e.col = entry.col
+        locate(e, entry.line, entry.col)
         e.message = `${e.message} at ${entry.line}:${entry.col}`
       }
     }

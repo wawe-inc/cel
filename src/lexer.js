@@ -1,5 +1,7 @@
 // CEL Lexer — hand-written tokeniser
 
+import { locate, codeOf, SYNTAX_CODES } from './errors.js'
+
 export const TT = {
   // Literals
   INT:        'INT',
@@ -52,8 +54,8 @@ export class LexError extends Error {
   constructor(msg, line, col) {
     super(`LexError at ${line}:${col}: ${msg}`)
     this.name = 'LexError'
-    this.line = line
-    this.col = col
+    this.code = codeOf(msg, SYNTAX_CODES, 'syntax')
+    locate(this, line, col)
   }
 }
 

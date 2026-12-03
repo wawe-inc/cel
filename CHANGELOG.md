@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A stable `code` on every error of an expression (`cost_exceeded`, `division_by_zero`, `no_such_key`, `null_value`, `unknown_field`, `enum_value`…), as Node's errors carry one; an unknown field, variable, function, method or enum value names it (`subject`) and what it may misspell (`did you mean 'qty'?`), and an undeclared variable's `CompileError` gives where it is.
 - `env.extend()`: a child environment that holds the parent's declarations, options and functions and adds its own, as cel-go's `Extend`.
 - `libraryNames`: every name the `library` option takes, sorted, so a pinned allow-list can be held to it.
 - `list.first()` and `list.last()`, which give an optional, none of an empty list, as cel-go's lists have them.
@@ -17,6 +18,9 @@ All notable changes to this project will be documented in this file.
 - `Budget`: `env.run(src, activation, { budget })`, `env.evaluate` and a program's function run within what a budget has left as well as the environment's `maxCost`, and charge it what they spent, however they end, so several evaluations share one limit and one evaluation's cost can be read (`budget.spent`), as cel-go reports an evaluation's actual cost.
 
 ### Fixed
+
+- `line` and `col` are enumerable fields of an error: under Bun, JavaScriptCore's own `line` of every `Error` hid ours, and gave an `EvaluationError` without debug info the line of the VM it was thrown in.
+- A misspelt method or function, as `orders.exist(o, …)`, is reported as itself rather than as its loop variable undeclared.
 
 - A decimal with a double is a decimal, as decimal.js has it, where 2.1.0 made it a double: the double is read by its shortest string, so `price * 1.05` is exact where it was `10605.105000000001`, and `decimal("0.1") == 0.1` compares the decimal `0.1`. A double that is infinite or NaN in arithmetic with a decimal is an error.
 - In an environment, a decimal behind `dyn` in arithmetic the checker typed as another number (`dyn(d) + 1`, an `int`) is an error, as a value that fits no overload it chose is in cel-go; it gave a decimal the checker had not typed.

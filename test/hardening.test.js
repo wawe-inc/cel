@@ -812,3 +812,47 @@ describe('lists: first, last and math.sum', () => {
     assert.throws(() => tight.run('math.sum(ints)', { ints: Array(5000).fill(1n) }), /cost limit/)
   })
 })
+
+describe('error codes', () => {
+  const env = new Environment({ limits: { maxCost: 1000, maxAstNodes: 50 } })
+    .registerEnum('Status', ['NEW', 'SHIPPED'])
+    .registerType('Order', { qty: 'int', status: 'Status', ratio: 'decimal' })
+    .registerVariable('orders', 'list<Order>').registerVariable('m', 'map<string, int>')
+    .registerFunction('boom(): int', () => { throw new RangeError('host') })
+  const activation = { orders: [{ qty: 1n, status: 'NEW', ratio: null }], m: {} }
+  const error = (src) => { try { env.run(src, activation) } catch (e) { return e } assert.fail(`${src} threw nothing`) }
+
+  it('tells each kind of error by a code, and where an expression has it, its line and column as fields', () => {
+    const cases = {
+      'orders[0].qtty': ['CheckError', 'unknown_field'], 'orders[0].status == "SHIPED"': ['CheckError', 'enum_value'],
+      'sizee(orders)': ['CheckError', 'unknown_function'], 'orders.exist(o, true)': ['CheckError', 'unknown_function'],
+      'orders[0].qty + 1.5': ['CheckError', 'no_such_overload'], 'order[0].qty': ['CompileError', 'unknown_variable'],
+      '1 +': ['ParseError', 'syntax'], '"abc': ['LexError', 'syntax'], [`[${'1,'.repeat(60)}1]`]: ['ParseError', 'too_large'],
+      '1 / 0 == 1': ['EvaluationError', 'division_by_zero'], 'orders[5].qty == 1': ['EvaluationError', 'index_out_of_bounds'],
+      'm["x"] == 1': ['EvaluationError', 'no_such_key'], 'orders[0].ratio > 1': ['EvaluationError', 'null_value'],
+      'lists.range(5000).all(i, true)': ['EvaluationError', 'cost_exceeded'], '9223372036854775807 + 1 > 0': ['EvaluationError', 'overflow'],
+      'int("x") > 0': ['EvaluationError', 'invalid_argument'],
+    }
+    for (const [src, [name, code]] of Object.entries(cases)) {
+      const e = error(src)
+      assert.equal(e.name, name, src)
+      assert.equal(e.code, code, src)
+      if (name !== 'EvaluationError') assert.ok(Object.keys(e).includes('line') && Number.isInteger(e.line) && Number.isInteger(e.col), src)
+      else assert.equal(e.line, undefined, src)
+    }
+  })
+
+  it('names what an unknown name is about and what it may misspell', () => {
+    for (const [src, subject, near] of [['orders[0].qtty', 'qtty', 'qty'], ['order[0].qty', 'order', 'orders'], ['sizee(orders)', 'sizee', 'size'], ['orders.exist(o, true)', 'exist', 'exists'], ['Status.SHIPED', 'SHIPED', 'SHIPPED']]) {
+      const e = error(src)
+      assert.equal(e.subject, subject, src)
+      assert.match(e.message, new RegExp(`did you mean '${near}'\\?`), src)
+    }
+    assert.deepEqual(error('math.abs("x")').args, ['string'])
+  })
+
+  it('leaves an error a custom function throws as it is', () => {
+    const e = error('boom() == 1')
+    assert.ok(e instanceof RangeError && e.code === undefined)
+  })
+})

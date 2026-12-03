@@ -15,6 +15,7 @@
 
 import { OP, BUILTIN } from './bytecode.js'
 import { format } from './types.js'
+import { locate, codeOf, COMPILE_CODES } from './errors.js'
 
 // ---------------------------------------------------------------------------
 // Const pool tag constants (mirror bytecode.js)
@@ -138,9 +139,11 @@ const QUALIFIED_BUILTINS = {
 // ---------------------------------------------------------------------------
 
 export class CompileError extends Error {
-  constructor(msg) {
-    super(msg)
+  constructor(msg, line, col) {
+    super(line !== undefined ? `${msg} at ${line}:${col}` : msg)
     this.name = 'CompileError'
+    this.code = codeOf(msg, COMPILE_CODES, 'compile')
+    locate(this, line, col)
   }
 }
 

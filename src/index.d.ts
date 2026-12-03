@@ -395,6 +395,8 @@ export class Environment {
 
 /** Tokenisation error with source location. */
 export class LexError extends Error {
+  /** `'syntax'`, or `'too_large'` past a parse limit. */
+  code: 'syntax' | 'too_large';
   line: number;
   col: number;
   constructor(msg: string, line: number, col: number);
@@ -402,6 +404,8 @@ export class LexError extends Error {
 
 /** Parse error with source location, where there is one. */
 export class ParseError extends Error {
+  /** `'syntax'`, or `'too_large'` past a parse limit. */
+  code: 'syntax' | 'too_large';
   line?: number;
   col?: number;
   constructor(msg: string, line?: number, col?: number);
@@ -409,6 +413,14 @@ export class ParseError extends Error {
 
 /** Type-checking / macro expansion error, with the location of the node it is about. */
 export class CheckError extends Error {
+  code: 'enum_value' | 'unknown_field' | 'unknown_function' | 'unknown_type' | 'not_allowed' | 'whole_comparison'
+    | 'mixed_literal' | 'no_such_overload' | 'out_of_range' | 'reserved_word' | 'invalid';
+  /** The name the error is about, where there is one: a field, a function, an enum's value. */
+  subject?: string;
+  /** The enum an `enum_value` error is about. */
+  type?: string;
+  /** The types of the arguments of a call no overload takes. */
+  args?: string[];
   line?: number;
   col?: number;
   constructor(msg: string, line?: number, col?: number);
@@ -416,11 +428,18 @@ export class CheckError extends Error {
 
 /** Compilation error (e.g. undeclared variable in strict mode). */
 export class CompileError extends Error {
-  constructor(msg: string);
+  code: 'unknown_variable' | 'unknown_function' | 'compile';
+  /** The undeclared variable's name. */
+  subject?: string;
+  line?: number;
+  col?: number;
+  constructor(msg: string, line?: number, col?: number);
 }
 
 /** Runtime evaluation error, the cost limit's included. */
 export class EvaluationError extends Error {
+  code: 'cost_exceeded' | 'division_by_zero' | 'no_such_field' | 'no_such_key' | 'index_out_of_bounds' | 'overflow'
+    | 'null_value' | 'no_such_overload' | 'no_such_variable' | 'malformed_program' | 'too_deep' | 'invalid_argument';
   /** Internal instruction index where the error occurred. */
   instrIndex?: number;
   /** Source line (only present when debug mode is enabled). */

@@ -1,13 +1,14 @@
 // CEL Parser — recursive-descent, returns plain-object AST nodes
 
 import { TT } from './lexer.js'
+import { locate, codeOf, SYNTAX_CODES } from './errors.js'
 
 export class ParseError extends Error {
   constructor(msg, line, col) {
     super(line !== undefined ? `ParseError at ${line}:${col}: ${msg}` : `ParseError: ${msg}`)
     this.name = 'ParseError'
-    this.line = line
-    this.col = col
+    this.code = codeOf(msg, SYNTAX_CODES, 'syntax')
+    locate(this, line, col)
   }
 }
 

@@ -116,7 +116,7 @@ The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost
 
 The name is an identifier or a dotted name, `a.b`: an expression that selects `a.b.c` reads the variable `a.b.c` where one is declared, else the field `c` of a variable `a.b`, else the fields of `a`, the longest declared name winning as cel-spec has it. A loop or `cel.bind` variable `a` hides them all.
 
-Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`.
+Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`, with where it is and the declared name it may misspell.
 
 ```js
 env.registerVariable('credit', 'double')
@@ -449,7 +449,18 @@ import {
 } from '@wawe-inc/cel'
 ```
 
-All errors extend `Error` and set `err.name` to their class name. `LexError`, `ParseError` and `CheckError` include `.line` and `.col` for source location (a `ParseError` for an expression nested too deeply has none). `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`; it is also what the cost limit throws.
+All errors extend `Error` and set `err.name` to their class name. `LexError`, `ParseError`, `CheckError` and `CompileError` include `.line` and `.col` for source location (a `ParseError` for an expression nested too deeply has none). `EvaluationError` includes `.instrIndex` (internal) and, when debug mode is enabled, `.line` and `.col`; it is also what the cost limit throws. An error a custom function throws reaches the caller as it is, not as an `EvaluationError`.
+
+Each error of an expression carries a stable `code`, as Node's errors do (CEL's carry none), so a host tells "the cost limit was hit" from "there is no order yet" without reading messages:
+
+| Class | `code` |
+|-------|--------|
+| `LexError`, `ParseError` | `syntax`, `too_large` (past a parse limit) |
+| `CheckError` | `unknown_field`, `unknown_function`, `unknown_type`, `enum_value`, `no_such_overload`, `not_allowed` (left out of the library), `whole_comparison`, `mixed_literal`, `out_of_range`, `reserved_word`, `invalid` |
+| `CompileError` | `unknown_variable`, `unknown_function`, `compile` |
+| `EvaluationError` | `cost_exceeded`, `division_by_zero`, `no_such_field`, `no_such_key`, `index_out_of_bounds`, `overflow`, `null_value` (an operation on a null), `no_such_overload`, `no_such_variable`, `malformed_program`, `too_deep`, `invalid_argument` |
+
+An unknown field, variable, function, method or enum value names what it is about (`err.subject`) and what it may misspell: `no field 'qtty' on Order (did you mean 'qty'?)`. A call no overload takes gives its arguments' types (`err.args`).
 
 An evaluation error is a value inside the expression, as CEL's are: `x || true` is `true` whatever `x` is, an unbound variable included. Only an error that reaches the result is thrown. A condition of `?:` that is an error, or no bool, takes neither branch: it is the result, so `user.role == "admin" ? "allow" : "deny"` without a `role` throws rather than allowing. `&&` and `||` take bools: a right side of another kind is an error even where the left side would let it through. `optional.of()` of an error is the error.
 
