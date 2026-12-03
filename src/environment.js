@@ -34,7 +34,7 @@ import { decode } from './bytecode.js'
 import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
 import {
-  DYN, BOOL, parseType, parseSignature, equals, objectNames, isReservedTypeName, isAssignable, format,
+  DYN, BOOL, parseType, parseSignature, equals, objectNames, isReservedTypeName, isAssignable, format, enumType, resolveEnums,
 } from './types.js'
 
 // Decoded program cache: Uint8Array reference → decoded program object
@@ -126,6 +126,7 @@ export class Environment {
     this._methods = new Map()         // name → [{id, impl, arity, receiver, params, result}]  (overloads)
     this._operators = new Map()       // '_+_', '-_' … → [{id, impl, arity, params, result}]  (overloads)
     this._types = new Map()           // object type name → { field: type string }
+    this._enums = new Map()           // enum name → enum type, a string of a fixed set
     this._declaredVars = null         // null = permissive; Map name → type string = strict
     this._nextCustomId = CUSTOM_ID_BASE
     this._debug = false
@@ -184,13 +185,35 @@ export class Environment {
   registerType(name, fields) {
     if (!TYPE_NAME.test(name) || /^[A-Z]$/.test(name)) throw new EnvironmentError(`'${name}' cannot name a type`)
     if (isReservedTypeName(name)) throw new EnvironmentError(`'${name}' is a built-in type`)
-    if (this._types.has(name)) throw new EnvironmentError(`type '${name}' is already registered`)
+    if (this._types.has(name) || this._enums.has(name)) throw new EnvironmentError(`type '${name}' is already registered`)
     if (fields === null || typeof fields !== 'object') throw new EnvironmentError(`fields of type '${name}' must be an object`)
     for (const [field, type] of Object.entries(fields)) {
       if (!IDENT.test(field)) throw new EnvironmentError(`'${field}' cannot name a field of '${name}'`)
       typeOf(type, `field '${field}' of '${name}'`)
     }
     this._types.set(name, { ...fields })
+    this._invalidate()
+    return this
+  }
+
+  /**
+   * Register an enum: a type of string that holds one of `values`. A field, variable or parameter of it is a string
+   * at evaluation, the host's; the checker refuses to compare it with a string literal of none of its values
+   * (`o.status == "SHIPED"`), and `Name.VALUE` is that value, as a protobuf enum's constant is in CEL.
+   *
+   * @param {string} name - such as 'Status', or a qualified 'shop.Status'
+   * @param {string[]} values - such as ['NEW', 'SHIPPED', 'DELIVERED']
+   * @returns {this}
+   */
+  registerEnum(name, values) {
+    if (typeof name !== 'string' || !TYPE_NAME.test(name) || /^[A-Z]$/.test(name)) throw new EnvironmentError(`'${name}' cannot name an enum`)
+    if (isReservedTypeName(name)) throw new EnvironmentError(`'${name}' is a built-in type`)
+    if (this._types.has(name) || this._enums.has(name)) throw new EnvironmentError(`type '${name}' is already registered`)
+    if (!Array.isArray(values) || values.length === 0 || !values.every(v => typeof v === 'string' && v !== '')) {
+      throw new EnvironmentError(`the values of enum '${name}' are a list of strings, one at least`)
+    }
+    if (new Set(values).size !== values.length) throw new EnvironmentError(`enum '${name}' has a value twice`)
+    this._enums.set(name, enumType(name, values))
     this._invalidate()
     return this
   }
@@ -265,7 +288,7 @@ export class Environment {
       let type
       try { type = parseType(src.trim()) } catch (e) { fail(e.message) }
       checkKeys(type, `operator '${signature}'`)
-      return type
+      return resolveEnums(type, this._enums)
     }
     let op, params
     const unary = /^\s*([-!])\s*([^\s].*)$/.exec(head)
@@ -314,7 +337,7 @@ export class Environment {
     }
     let sig
     try {
-      sig = parseSignature(nameOrSignature, (name) => this._types.has(name))
+      sig = parseSignature(nameOrSignature, (name) => this._types.has(name) || this._enums.has(name))
     } catch (e) {
       throw new EnvironmentError(`signature '${nameOrSignature}': ${e.message}`)
     }
@@ -479,11 +502,16 @@ export class Environment {
       }
     }
 
-    for (const overloads of [...this._functions.values(), ...this._methods.values(), ...this._operators.values()]) {
-      for (const o of overloads) {
-        for (const t of [o.receiver ?? DYN, ...o.params, o.result]) this._known(t, `'${o.signature ?? o.name}'`)
+    // each overload with its types checked, and its enums made what they are
+    const known = (registered) => new Map([...registered].map(([name, overloads]) => [name, overloads.map(o => {
+      const what = `'${o.signature ?? o.name}'`
+      return {
+        ...o,
+        receiver: o.receiver === null ? null : this._known(o.receiver, what),
+        params: o.params.map(t => this._known(t, what)),
+        result: this._known(o.result, what),
       }
-    }
+    })]))
 
     // Build ordered function table (array indexed by id - CUSTOM_ID_BASE)
     const functionTable = new Array(this._nextCustomId - CUSTOM_ID_BASE)
@@ -500,9 +528,10 @@ export class Environment {
 
     this._cachedConfig = {
       constants: new Map(this._constants),
-      customFunctions: new Map(this._functions),
-      customMethods: new Map(this._methods),
-      customOperators: new Map(this._operators),
+      customFunctions: known(this._functions),
+      customMethods: known(this._methods),
+      customOperators: known(this._operators),
+      enums: new Map(this._enums),
       declaredVars: this._declaredVars ? new Map(this._declaredVars) : null,
       variables,
       objects,
@@ -515,12 +544,13 @@ export class Environment {
     return this._cachedConfig
   }
 
-  /** @private A type, once every object type it names is registered. */
+  /** @private A type, once every object type it names is registered, its enums made what they are. */
   _known(type, what) {
-    for (const name of objectNames(type)) {
+    const resolved = this._enums.size > 0 ? resolveEnums(type, this._enums) : type
+    for (const name of objectNames(resolved)) {
       if (!this._types.has(name)) throw new EnvironmentError(`${what}: unknown type '${name}'`)
     }
-    return type
+    return resolved
   }
 }
 

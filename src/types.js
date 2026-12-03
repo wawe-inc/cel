@@ -133,7 +133,23 @@ export function format(t) {
     case 'optional': return `optional<${format(t.of)}>`
     case 'object':
     case 'param':    return t.name
-    default:         return t.kind
+    default:         return t.enum !== undefined ? t.enum.name : t.kind
+  }
+}
+
+/** A string of an enum: the values it may hold, which the checker holds a literal compared with it to. */
+export function enumType(name, values) {
+  return { kind: 'string', enum: { name, values: new Set(values) } }
+}
+
+/** `t` with each object type named in `enums` (name → enum type) made that enum. */
+export function resolveEnums(t, enums) {
+  switch (t.kind) {
+    case 'list':     return list(resolveEnums(t.elem, enums))
+    case 'map':      return map(resolveEnums(t.key, enums), resolveEnums(t.value, enums))
+    case 'optional': return optional(resolveEnums(t.of, enums))
+    case 'object':   return enums.get(t.name) ?? t
+    default:         return t
   }
 }
 
@@ -146,6 +162,7 @@ export function equals(a, b) {
     case 'optional': return equals(a.of, b.of)
     case 'object':
     case 'param':    return a.name === b.name
+    case 'string':   return a.enum?.name === b.enum?.name
     default:         return true
   }
 }
@@ -234,6 +251,9 @@ export function widen(a, b) {
     case 'object':
     case 'param':
       return a.name === b.name ? a : null
+    // values of two enums, or of one and any string, are strings
+    case 'string':
+      return a.enum === b.enum ? a : STRING
     default:
       return a
   }
@@ -263,6 +283,7 @@ export function substitute(t, bindings) {
 /** The type of the elements of a list or map literal holding both `a` and `b`: `dyn` where they differ. */
 export function join(a, b) {
   if (equals(a, b)) return a
+  if (a.kind === 'string' && b.kind === 'string') return STRING
   if (a.kind === 'null_type' && isNullable(b)) return b
   if (b.kind === 'null_type' && isNullable(a)) return a
   return DYN

@@ -70,6 +70,7 @@ const typed = new Environment({
   .registerVariable('counters', 'map<string, double>')
   .registerFunction('clamp(double, double, double): double', (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi))
   .registerOperator('string * int', (s: string, n: bigint) => s.repeat(Number(n)))
+  .registerEnum('Status', ['NEW', 'SHIPPED'])
   .registerFunction('Order.total(double): double', (o: { qty: number }, price: number) => o.qty * price)
   .registerMethod('string.shout(): string', (s: string) => s.toUpperCase())
 

@@ -317,6 +317,7 @@ export function check(ast, config = null) {
   const customFunctions = typed ? config.customFunctions ?? new Map() : new Map()
   const customMethods = typed ? config.customMethods ?? new Map() : new Map()
   const customOperators = typed ? config.customOperators ?? new Map() : new Map()
+  const enums = typed ? config.enums ?? new Map() : new Map()
   const allowed = typed ? config.library ?? null : null
   const homogeneous = typed && config.homogeneousAggregateLiterals === true
   const dotted = variables !== null && [...variables.keys()].some(n => n.includes('.'))
@@ -391,7 +392,7 @@ export function check(ast, config = null) {
         if (params.length !== args.length) continue
         const bindings = new Map()
         if (params.every((p, i) => isAssignable(p, args[i], bindings))) {
-          out.push({ overload: o, result: substitute(o.result, bindings) })
+          out.push({ overload: o, result: substitute(o.result, bindings), params })
         }
       }
       return out
@@ -401,7 +402,7 @@ export function check(ast, config = null) {
       if (found.length > 1 && new Set(found.map(f => f.overload.id)).size > 1) {
         return { ambiguous: found.map(f => f.overload) }
       }
-      if (found.length > 0) return { id: found[0].overload.id, type: found[0].result }
+      if (found.length > 0) return { id: found[0].overload.id, type: found[0].result, params: found[0].params }
     }
     if (builtin) {
       const found = matching(builtin)
@@ -418,6 +419,14 @@ export function check(ast, config = null) {
   function takesArity(custom, builtin, n) {
     const fits = o => (o.receiver ? o.params.length + 1 : o.params.length) === n
     return (custom ?? []).some(fits) || (builtin ?? []).some(fits)
+  }
+
+  // a string literal compared with a value of an enum must be one of its values: the mistake an author makes most
+  function enumLiteral(type, node) {
+    if (type.enum === undefined || node.type !== 'StringLit' || type.enum.values.has(node.value)) return
+    const values = [...type.enum.values]
+    const listed = values.length > 12 ? `${values.slice(0, 12).join(', ')}…` : values.join(', ')
+    fail(node, `'${node.value}' is no value of ${type.enum.name} (${listed})`)
   }
 
   // A registered overload of an operator that takes the operands, where no operand is or holds dyn: a value of an
@@ -478,6 +487,13 @@ export function check(ast, config = null) {
         const table = mentionsDecimal(left.type) || mentionsDecimal(right.type) ? LIBRARY.operators : LIBRARY.plainOperators
         const r = resolve(null, table.get(name), [left.type, right.type])
         const type = r ? r.type : mistyped(node, `no such overload: ${format(left.type)} ${node.op} ${format(right.type)}`)
+        if (node.op === '==' || node.op === '!=') {
+          enumLiteral(left.type, right.node)
+          enumLiteral(right.type, left.node)
+        } else if (node.op === 'in' && right.type.kind === 'list') {
+          enumLiteral(right.type.elem, left.node)
+          if (right.node.type === 'List') for (const e of right.node.elements) enumLiteral(left.type, e)
+        }
         if ((node.op === '==' || node.op === '!=' || node.op === 'in') && !holdsNothing(left.node) && !holdsNothing(right.node)) {
           const sides = [[left.node, left.type], [right.node, node.op !== 'in' ? right.type : right.type.kind === 'list' ? right.type.elem : DYN]]
           const whole = sides.find(([n, t]) => holdsHostForms(t, objects) && fromHost(n))
@@ -511,8 +527,15 @@ export function check(ast, config = null) {
 
       case 'Select': {
         if (DANGEROUS_FIELDS.has(node.field)) fail(node, `field name '${node.field}' is not allowed`)
-        const qualified = dotted || QUALIFIED_TYPE_ENDS.has(node.field) ? qualifiedName(node) : null
+        const qualified = dotted || enums.size > 0 || QUALIFIED_TYPE_ENDS.has(node.field) ? qualifiedName(node) : null
         if (qualified !== null && lookup(scope, rootName(node)) === undefined) {
+          // an enum's value, as Status.SHIPPED, where the enum's first part names no value
+          const enumName = qualified.slice(0, qualified.lastIndexOf('.'))
+          const named = enums.get(enumName)
+          if (named !== undefined && !isValue(scope, rootName(node))) {
+            if (!named.enum.values.has(node.field)) fail(node, `'${node.field}' is no value of ${enumName}`)
+            return { node: at({ type: 'StringLit', value: node.field }, node), type: named }
+          }
           // a variable of a dotted name, the longest that the selection begins with, as cel-spec resolves one
           if (dotted) {
             for (let n = node; n.type === 'Select'; n = n.object) {
@@ -686,6 +709,7 @@ export function check(ast, config = null) {
     if (r.id !== undefined) {
       out.overloadId = r.id
       adapt(out, r.type)
+      r.params.forEach((p, i) => enumLiteral(p, out.args[i]))
     }
     // a uint result of a bit function, or a uint whose type() is asked, is marked one as evaluation goes
     if (r.id === undefined && (UINT_RESULTS.has(name) ? r.type.kind === 'uint' : name === 'type' && types[0].kind === 'uint')) {
@@ -766,6 +790,7 @@ export function check(ast, config = null) {
     if (r.id !== undefined) {
       out.overloadId = r.id
       adapt(out, r.type)
+      r.params.forEach((p, i) => enumLiteral(p, i === 0 ? out.receiver : out.args[i - 1]))
     }
     return { node: out, type: r.type }
   }

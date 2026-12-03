@@ -184,6 +184,20 @@ env.registerMethod('reverse', 0, (receiver) => [...receiver].reverse().join(''))
 env.registerMethod('string.shout(): string', (s) => s.toUpperCase() + '!')
 ```
 
+### `env.registerEnum(name, values)`
+
+Register an enum: a type of string that holds one of a fixed set of values. CEL has enums only as protobuf's, whose values are ints; this one's values are the host's strings, read as they are.
+
+```js
+env.registerEnum('Status', ['NEW', 'SHIPPED', 'DELIVERED'])
+  .registerType('Order', { id: 'string', status: 'Status' })
+
+env.check('o.status == "SHIPED"')       // throws CheckError: 'SHIPED' is no value of Status (NEW, SHIPPED, DELIVERED)
+env.check('o.status == Status.SHIPPED')  // → 'bool'
+```
+
+A value of an enum is a string wherever one is taken (`o.status.startsWith("S")`, `type(o.status) == string`), and beside another string it is one (`[o.status, "x"]` is a `list<string>`). The checker refuses a string literal of none of its values compared with it (`==`, `!=`), looked up among values of it (`in`) or passed for a parameter of it; `Status.SHIPPED` is the value `"SHIPPED"`, as a protobuf enum's constant is, unless `Status` names a variable. A value the host gives is not checked against the set at evaluation.
+
 ### `env.registerOperator(signature, impl)`
 
 Overload an operator for types the standard library leaves it out for, as cel-js's `registerOperator` does. The signature is `Left op Right` or `op Operand`, with `: Result` if the result is not the left operand's type; a comparison gives a `bool`.

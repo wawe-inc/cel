@@ -265,6 +265,16 @@ export class Environment {
   ): this;
 
   /**
+   * Register an enum: a type of string that holds one of `values`. A value of it is a string at evaluation; the
+   * checker refuses to compare it with, look it up among or pass for it a string literal of none of its values, and
+   * `Name.VALUE` is that value, as a protobuf enum's constant is in CEL.
+   *
+   * @param name - such as `'Status'`
+   * @param values - such as `['NEW', 'SHIPPED', 'DELIVERED']`
+   */
+  registerEnum(name: string, values: string[]): this;
+
+  /**
    * Overload an operator for types the standard library leaves it out for: `'Vec + Vec'` (its result the left
    * type), `'Money * int: Money'`, `'Vec < Vec'` (a bool) or `'-Vec'`. It takes `+ - * / %`, `< <= > >=`, and `-`
    * and `!` of one operand, and applies where the checker knows the operands' types: an operand of dyn takes the

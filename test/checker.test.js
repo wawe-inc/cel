@@ -263,6 +263,50 @@ describe('registerType', () => {
   })
 })
 
+describe('registerEnum', () => {
+  const env = new Environment()
+    .registerEnum('Status', ['NEW', 'SHIPPED', 'DELIVERED'])
+    .registerType('Order', { id: 'string', status: 'Status', history: 'list<Status>' })
+    .registerVariable('o', 'Order').registerVariable('s', 'string')
+    .registerFunction('label(Status): string', (status) => status.toLowerCase())
+  const activation = { o: { id: 'a', status: 'SHIPPED', history: ['NEW', 'SHIPPED'] }, s: 'NEW' }
+
+  it('is a string of its values, written by its name', () => {
+    assert.equal(env.check('o.status'), 'Status')
+    assert.equal(env.check('o.history'), 'list<Status>')
+    assert.equal(env.run('o.status == "SHIPPED"', activation), true)
+    assert.equal(env.run('o.status.startsWith("SH") && type(o.status) == string', activation), true)
+    assert.equal(env.run('o.status == s', activation), false)
+    assert.equal(env.run('label(o.status)', activation), 'shipped')
+  })
+
+  it('refuses a string literal of none of its values, compared with it, found in it or passed for it', () => {
+    for (const src of ['o.status == "SHIPED"', '"SHIPED" != o.status', 'o.status in ["NEW", "SHIPED"]', '"LOST" in o.history', 'label("LOST")', '[o].exists(x, x.status == "NEWW")']) {
+      assert.throws(() => env.check(src), (e) => e instanceof CheckError && /is no value of Status \(NEW, SHIPPED, DELIVERED\)/.test(e.message), src)
+    }
+  })
+
+  it('names its values as constants, as a protobuf enum does', () => {
+    assert.equal(env.run('o.status == Status.SHIPPED', activation), true)
+    assert.equal(env.check('Status.NEW'), 'Status')
+    assert.throws(() => env.check('Status.LOST'), /'LOST' is no value of Status/)
+    assert.equal(new Environment().registerEnum('Status', ['NEW']).registerVariable('Status', 'map<string, int>').run('Status.NEW', { Status: { NEW: 7n } }), 7n)
+  })
+
+  it('is a plain string beside another string, in a literal or a branch', () => {
+    assert.equal(env.check('[o.status, "x"]'), 'list<string>')
+    assert.equal(env.check('true ? o.status : s'), 'string')
+    assert.equal(env.check('[o.status, Status.NEW]'), 'list<Status>')
+  })
+
+  it('refuses a name taken, no values, a value twice or one not a string', () => {
+    assert.throws(() => new Environment().registerType('Status', {}).registerEnum('Status', ['A']), /already registered/)
+    assert.throws(() => new Environment().registerEnum('Status', ['A']).registerType('Status', {}), /already registered/)
+    assert.throws(() => new Environment().registerEnum('int', ['A']), /built-in type/)
+    for (const values of [[], ['A', 'A'], ['A', 1], [''], 'A']) assert.throws(() => new Environment().registerEnum('E', values), EnvironmentError)
+  })
+})
+
 describe('registerOperator', () => {
   const env = new Environment()
     .registerType('Vec', { x: 'double', y: 'double' })
