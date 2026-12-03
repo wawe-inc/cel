@@ -69,6 +69,7 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | `registerOperator(signature, impl)` | an operator for types the standard library leaves it out for: `'Vec + Vec'`, `'Money * int: Money'` |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |
 | `check(src)` | the type of the expression's result |
+| `run(src, activation, { budget })` | an evaluation within a `Budget` that several share, charged what it spent |
 | `compile(src)` / `program(src)` / `run(src, activation)` | compile, compile to a callable, or evaluate once |
 
 See [DOCS.md](DOCS.md#environment-api) for the full reference, [types](DOCS.md#types) and [limits](DOCS.md#limits-and-untrusted-expressions).

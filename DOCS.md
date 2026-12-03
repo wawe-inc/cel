@@ -231,9 +231,9 @@ const bytecode = env.compile('isAdult(user.age)')
 - `options.debugInfo` — include line/column debug info (default: `false`)
 - `options.cache` — use compilation cache (default: `true`). The cache keeps the last 1024 expressions and is cleared when any registration method is called.
 
-### `env.evaluate(bytecode, activation?)`
+### `env.evaluate(bytecode, activation?, options?)`
 
-Evaluate bytecode compiled within this environment, within its cost limit.
+Evaluate bytecode compiled within this environment, within its cost limit. `options.budget` runs it within a [budget](#budgets) as well, and charges the budget what it spent; `env.run` and a program's function take the same options.
 
 ```js
 const result = env.evaluate(bytecode, { user: { age: 25n } })
@@ -248,7 +248,7 @@ const check = env.program('user.age >= minAge')
 check({ user: { age: 25n } })  // → true
 ```
 
-### `env.run(src, activation?)`
+### `env.run(src, activation?, options?)`
 
 Convenience: compile + evaluate in one call.
 
@@ -350,7 +350,7 @@ A `CheckError` names the node it is about: `err.line` and `err.col`, and the mes
 An expression written by someone else may try to take the process down. Three things bound what it can do:
 
 1. **Parse limits** (`maxAstNodes`, `maxDepth`, `maxListElements`, `maxMapEntries`, `maxCallArguments`) bound its size. An expression nested deeper than the call stack throws `ParseError` with or without them.
-2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. Once an evaluation has made a decimal, a custom function's arguments are converted for the host, each list and map charged its length. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,600, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds.
+2. **`maxCost`** bounds one evaluation. A pass of a loop costs the instructions of its body, and a string, list, bytes, map or object an operation builds or reads whole costs its length: a concatenation its operands, a call its arguments and its result, `in` the container, and `==`, `!=` and `in` every element and entry they compare, however deep. Code that does not loop runs once and is not counted. Once an evaluation has made a decimal, a custom function's arguments are converted for the host, each list and map charged its length. A result that can outgrow its arguments (`join`, `replace`, `format`) is charged before it is built, and `filter` and `map` append to their result in place, one unit an element. Exceeding the limit throws `EvaluationError` (`cost limit exceeded`) at once, so nested loops, values doubled in a loop, and comparisons of structures that share their parts stop within the limit, whatever they would have reached. A named time zone costs 256 a call, and building its formatter 4,096 more (a fixed offset such as `"+05:30"` needs neither). A unit is a few nanoseconds of work: `orders.exists(o, o.qty > 98.0)` over 100 orders costs about 1,200, two loops nested over them about 100,000, and 1,000,000 bounds an evaluation to a few milliseconds. A [budget](#budgets) bounds several evaluations together.
 3. **`library`** narrows what it may call. `matches` runs a JavaScript regular expression, whose backtracking no cost limit can interrupt: leave it out for untrusted expressions. `dyn` lets an expression past the checker.
 
 ```js
@@ -363,6 +363,27 @@ new Environment({
 The library names: the functions (`size`, `int`, `uint`, `double`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`, `decimal`, `isDecimal`, `math.*`, `strings.quote`, `base64.encode`, `base64.decode`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`, `optional.of`, `optional.ofNonZeroValue`, `optional.ofNonZero`, `optional.none`), the methods (`contains`, `startsWith`, `endsWith`, `matches`, `substring`, `indexOf`, `lastIndexOf`, `split`, `lowerAscii`, `upperAscii`, `toLowerCase`, `toUpperCase`, `trim`, `replace`, `charAt`, `reverse`, `format`, `join`, `slice`, `sort`, `distinct`, `flatten`, the timestamp and duration getters, `hasValue`, `value`, `orValue`, `or`) and the macros (`has`, `all`, `exists`, `exists_one`, `existsOne`, `filter`, `map`, `transformList`, `transformMap`, `sortBy`, `optMap`, `optFlatMap`, `cel.bind`). Operators are always there, and so are custom functions.
 
 Only own properties of the activation and of its objects are read: nothing of a prototype (`toString`, `constructor`, `__proto__`, a list's `length`) is reachable from an expression, even as a variable's name. A timestamp or a duration forged in data (`{"__celTimestamp": true, "ms": …}`) is taken only within the range the VM makes them in.
+
+### Budgets
+
+`maxCost` bounds one evaluation. A `Budget` bounds what several spend together, and tells what one cost, as cel-go's evaluation details report an evaluation's actual cost:
+
+```js
+import { Budget } from '@wawe-inc/cel'
+
+const budget = new Budget(5_000_000)
+for (const step of steps) {
+  for (const rule of rules) rule(step, { budget })  // each runs within what is left, and is charged what it spent
+}
+budget.spent       // what they spent together
+budget.remaining   // what is left
+
+const one = new Budget()
+env.run('orders.exists(o, o.qty > 98.0)', { orders }, { budget: one })
+one.spent          // what that evaluation cost
+```
+
+An evaluation given a budget runs within the less of its environment's `maxCost` and what the budget has left, and is charged what it spent however it ends: its cost where it returns or ends in an error, its limit where it runs past it (`cost limit exceeded`), and what it had spent where a custom function throws. A budget's units are `maxCost`'s, so code that does not loop costs nothing: a budget bounds the loops and the large values of the evaluations it is given, not how many there are.
 
 **Bytecode** is checked as it decodes: every operand against what it refers to, every path for a stack that never runs below where it starts and that meets other paths at one depth, and every jump back for landing on a loop's head from inside the body that head exits over (only `JUMP` may go back), so every pass is charged for what it runs. ITER_NEXT takes only an iterator the program made, APPEND only a list the program is building, and a built-in only as many arguments as one of its overloads. A program that still breaks the VM fails with `EvaluationError` (`malformed program`). Every pass of a loop is charged, so bytecode from a source you do not trust should be evaluated with a cost limit: without one, a hand-written loop can run for ever.
 

@@ -84,8 +84,13 @@ function sizeOf(v) {
 }
 
 function costExceeded(maxCost, pc) {
-  return new EvaluationError(`cost limit exceeded (max ${maxCost})`, pc)
+  const e = new EvaluationError(`cost limit exceeded (max ${maxCost})`, pc)
+  e.cost = maxCost
+  return e
 }
+
+// What an evaluation had spent where the custom function it called threw, which evaluate() gives a meter
+let hostErrorCost = 0
 
 // The cost a builtin or a deep comparison may still spend, set by the dispatch loop before it calls one: work
 // that grows with what it reads (equality of nested lists, a joined or replaced string) is charged as it goes,
@@ -1034,7 +1039,7 @@ function celOptIndex(obj, key) {
 // Custom function dispatch (IDs >= 128, separate from callBuiltin for JIT)
 // ---------------------------------------------------------------------------
 
-function callCustom(id, argc, stack, sp, functionTable, decimalsBefore) {
+function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
   // Propagate error values from any argument
   for (let i = 0; i < argc; i++) {
     if (isError(stack[sp - i])) return stack[sp - i]
@@ -1065,6 +1070,7 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore) {
     }
   } catch (e) {
     if (e !== null && typeof e === 'object') hostErrors.add(e)
+    hostErrorCost = cost + converting
     throw e
   } finally {
     spent = converting
@@ -2416,6 +2422,23 @@ function logicalOr(lhs, right) {
   return isError(lhs) ? lhs : rhs
 }
 
+/**
+ * evaluate(), and `meter.cost` set to what the evaluation spent, however it ends: its cost as it returned, which the
+ * dispatch loop leaves on the program, its limit where it ran past it, and what it had spent where a custom function
+ * threw. A wrapper of its own, so an evaluation nobody meters pays nothing for it.
+ */
+export function evaluateMetered(program, activation, customFunctionTable, maxCost, meter) {
+  program.cost = 0
+  try {
+    const result = evaluate(program, activation, customFunctionTable, maxCost)
+    meter.cost = program.cost
+    return result
+  } catch (e) {
+    meter.cost = hostErrors.has(e) ? hostErrorCost : e instanceof EvaluationError && e.cost !== undefined ? e.cost : program.cost
+    throw e
+  }
+}
+
 export function evaluate(program, activation, customFunctionTable, maxCost = Infinity) {
   // Check out pooled buffers unless we're re-entrant. Each instruction pushes
   // at most one slot, so opcodes.length upper-bounds max sp. Grow the pool
@@ -2591,6 +2614,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       }
 
       case OP.RETURN: {
+        program.cost = cost
         const result = stack[sp]
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
         return result
@@ -2871,7 +2895,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         let result
         budget = maxCost - cost; spent = 0; budgetMax = maxCost
         if (builtinId >= 128) {
-          result = callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore)
+          result = callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore, cost)
         } else if (builtinId === BUILTIN.TYPE_OF && uintFlags[sp] === 1 && isInt(stack[sp])) {
           result = 'uint'
         } else {
@@ -3014,6 +3038,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
   }
 
   // Should not reach here if bytecode ends with RETURN
+  program.cost = cost
   const result = stack[sp]
   if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
   return result
@@ -3078,6 +3103,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       case OP.RETURN: {
+        program.cost = cost
         const result = stack[sp]
         if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
         return result
@@ -3306,7 +3332,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         let result
         budget = maxCost - cost; spent = 0; budgetMax = maxCost
         result = builtinId >= 128
-          ? callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore)
+          ? callCustom(builtinId, argc, stack, sp, customFunctionTable, decimalsBefore, cost)
           : callBuiltin(builtinId, argc, stack, sp)
         cost += spent; budget = Infinity
         if ((cost += sizeOf(result)) > maxCost) throw costExceeded(maxCost, pc - 1)
@@ -3442,6 +3468,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
     }
   }
 
+  program.cost = cost
   const result = stack[sp]
   if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
   return result
@@ -3457,10 +3484,12 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
  * @param {Array}  [customFunctionTable]
  * @returns {*} the result value
  */
-export function evaluateDebug(program, activation, customFunctionTable, maxCost = Infinity) {
+export function evaluateDebug(program, activation, customFunctionTable, maxCost = Infinity, meter) {
   const { debugInfo } = program
   try {
-    return evaluate(program, activation, customFunctionTable, maxCost)
+    return meter === undefined
+      ? evaluate(program, activation, customFunctionTable, maxCost)
+      : evaluateMetered(program, activation, customFunctionTable, maxCost, meter)
   } catch (e) {
     if (e instanceof EvaluationError && debugInfo && e.instrIndex >= 0) {
       const entry = debugInfo[e.instrIndex]

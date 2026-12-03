@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { Environment, EnvironmentError, EvaluationError } from '../src/index.js'
+import { Budget, Environment, EnvironmentError, EvaluationError } from '../src/index.js'
 
 const orders = Array.from({ length: 100 }, (_, i) => ({ id: `o${i}`, qty: i * 1.0 }))
 
@@ -75,5 +75,78 @@ describe('maxCost', () => {
   it('must be a number above 0', () => {
     assert.throws(() => new Environment({ limits: { maxCost: 0 } }), EnvironmentError)
     assert.throws(() => new Environment({ limits: { maxCost: '10' } }), EnvironmentError)
+  })
+})
+
+describe('Budget', () => {
+  const env = limited(10_000).registerFunction('boom(): int', () => { throw new Error('boom') })
+  const activation = { orders, s: '' }
+  const costOf = (src) => { const b = new Budget(); env.run(src, activation, { budget: b }); return b.spent }
+  const scan = costOf('orders.exists(o, o.qty > 98.0)')
+
+  it('tells what an evaluation cost: a loop its passes, code that does not loop nothing', () => {
+    assert.ok(scan >= 1000 && scan < 2000)
+    assert.equal(costOf('orders.exists(o, o.qty > 98.0)'), scan)
+    assert.equal(costOf('1 + 2 == 3'), 0)
+  })
+
+  it('bounds what several evaluations spend together, and charges the one that runs out its rest', () => {
+    const budget = new Budget(5_000)
+    let runs = 0
+    assert.throws(() => {
+      for (;;) { env.run('orders.exists(o, o.qty > 98.0)', activation, { budget }); runs++ }
+    }, new RegExp(`cost limit exceeded \\(max ${5_000 - 4 * scan}\\)`))
+    assert.equal(runs, 4)
+    assert.equal(budget.spent, 5_000)
+    assert.equal(budget.remaining, 0)
+  })
+
+  it('is charged by a program, evaluate and run alike, and within the environment\'s own limit', () => {
+    const all = costOf('orders.all(o, o.qty >= 0.0)')
+    const budget = new Budget(1_000_000)
+    env.program('orders.all(o, o.qty >= 0.0)')(activation, { budget })
+    env.evaluate(env.compile('orders.all(o, o.qty >= 0.0)'), activation, { budget })
+    assert.equal(budget.spent, 2 * all)
+    assert.throws(() => env.run('orders.all(a, orders.all(b, true))', activation, { budget }), /max 10000/)
+    assert.equal(budget.spent, 2 * all + 10_000)
+  })
+
+  it('is charged what an evaluation spent before a custom function threw, or one ended in an error', () => {
+    const half = costOf('orders.exists(o, o.qty > 50.0)')
+    const budget = new Budget()
+    assert.throws(() => env.run('orders.exists(o, o.qty > 50.0) && boom() == 1', activation, { budget }), /boom/)
+    assert.equal(budget.spent, half)
+    const failed = new Budget()
+    assert.throws(() => env.run('orders.exists(o, o.qty > 50.0) && 1 / 0 == 1', activation, { budget: failed }), /division by zero/)
+    assert.equal(failed.spent, half)
+  })
+
+  it('leaves out of one evaluation\'s cost what another it runs spends', () => {
+    const inner = new Budget()
+    const outer = new Budget()
+    const nesting = limited(1_000_000).registerFunction('nested(): int', () => { env.run('orders.all(o, true)', activation, { budget: inner }); return 1n })
+    nesting.run('nested() + nested() == 2', {}, { budget: outer })
+    assert.equal(inner.spent, 2 * costOf('orders.all(o, true)'))
+    assert.equal(outer.spent, 0)
+    const runaway = limited(1_000_000).registerFunction('runaway(): int', () => env.run('orders.all(a, orders.all(b, true))', activation))
+    const charged = new Budget()
+    assert.throws(() => runaway.run('orders.exists(o, o.qty > 50.0) && runaway() == 1', activation, { budget: charged }), /max 10000/)
+    assert.equal(charged.spent, costOf('orders.exists(o, o.qty > 50.0)'))
+  })
+
+  it('meters an environment in debug mode as well', () => {
+    const debug = limited(10_000).enableDebug()
+    const budget = new Budget()
+    debug.run('orders.exists(o, o.qty > 98.0)', activation, { budget })
+    assert.equal(budget.spent, scan)
+    assert.throws(() => debug.run('orders.all(a, orders.all(b, true))', activation, { budget }), (e) => e.line === 1)
+    assert.equal(budget.spent, scan + 10_000)
+  })
+
+  it('is a number of 0 or more, and must be a Budget', () => {
+    assert.throws(() => new Budget(-1), EnvironmentError)
+    assert.throws(() => new Budget(NaN), EnvironmentError)
+    assert.throws(() => env.run('1', {}, { budget: { limit: 5 } }), /must be a Budget/)
+    assert.equal(env.run('1 + 1', {}, { budget: new Budget(0) }), 2n)
   })
 })

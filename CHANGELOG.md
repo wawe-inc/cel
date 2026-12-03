@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Budget`: `env.run(src, activation, { budget })`, `env.evaluate` and a program's function run within what a budget has left as well as the environment's `maxCost`, and charge it what they spent, however they end, so several evaluations share one limit and one evaluation's cost can be read (`budget.spent`), as cel-go reports an evaluation's actual cost.
+
 ### Fixed
 
 - A decimal with a double is a decimal, as decimal.js has it, where 2.1.0 made it a double: the double is read by its shortest string, so `price * 1.05` is exact where it was `10605.105000000001`, and `decimal("0.1") == 0.1` compares the decimal `0.1`. A double that is infinite or NaN in arithmetic with a decimal is an error.

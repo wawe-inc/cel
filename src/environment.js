@@ -11,9 +11,27 @@ export class EnvironmentError extends Error {
   }
 }
 
+/**
+ * What several evaluations may spend together, in the units of `limits.maxCost`: an evaluation given it runs within
+ * what is left of it as well as its environment's limit, and is charged what it spent, however it ends (its limit
+ * where it ran past it). One given a single evaluation tells what that evaluation cost.
+ */
+export class Budget {
+  /** @param {number} [limit] */
+  constructor(limit = Infinity) {
+    if (!(typeof limit === 'number' && limit >= 0)) throw new EnvironmentError('a budget is a number of 0 or more')
+    this.limit = limit
+    this.spent = 0
+  }
+
+  get remaining() {
+    return Math.max(0, this.limit - this.spent)
+  }
+}
+
 import { build } from './pipeline.js'
 import { decode } from './bytecode.js'
-import { evaluate as evalProgram, evaluateDebug as evalProgramDebug } from './vm.js'
+import { evaluate as evalProgram, evaluateMetered, evaluateDebug as evalProgramDebug } from './vm.js'
 import { LIBRARY, LIBRARY_NAMES } from './library.js'
 import {
   DYN, BOOL, parseType, parseSignature, equals, objectNames, isReservedTypeName, isAssignable, format,
@@ -391,20 +409,31 @@ export class Environment {
    * Evaluate bytecode compiled within this environment.
    * @param {Uint8Array} bytecode
    * @param {object} [activation]
+   * @param {{ budget?: Budget }} [options] - a budget the evaluation runs within and is charged
    * @returns {*}
    */
-  evaluate(bytecode, activation) {
-    const program = cachedDecode(bytecode)
-    const config = this.toConfig()
-    const evalFn = this._debug ? evalProgramDebug : evalProgram
-    return evalFn(program, activation || {}, config.functionTable, this._maxCost)
+  evaluate(bytecode, activation, options) {
+    return this._evaluate(cachedDecode(bytecode), activation, this.toConfig(), options)
+  }
+
+  /** @private */
+  _evaluate(program, activation, config, options) {
+    const budget = options?.budget
+    if (budget === undefined) return (this._debug ? evalProgramDebug : evalProgram)(program, activation || {}, config.functionTable, this._maxCost)
+    if (!(budget instanceof Budget)) throw new EnvironmentError('options.budget must be a Budget')
+    const meter = { cost: 0 }
+    try {
+      return (this._debug ? evalProgramDebug : evaluateMetered)(program, activation || {}, config.functionTable, Math.min(this._maxCost, budget.remaining), meter)
+    } finally {
+      budget.spent += meter.cost
+    }
   }
 
   /**
    * Compile a CEL expression and return a callable function.
    * @param {string} src
    * @param {object} [options]
-   * @returns {(activation?: object) => *}
+   * @returns {(activation?: object, options?: { budget?: Budget }) => *}
    */
   program(src, options) {
     const bytecode = this.compile(src, options)
@@ -412,18 +441,21 @@ export class Environment {
     const config = this.toConfig()
     const evalFn = this._debug ? evalProgramDebug : evalProgram
     const maxCost = this._maxCost
-    return (activation) => evalFn(decoded, activation || {}, config.functionTable, maxCost)
+    return (activation, evaluation) => evaluation === undefined
+      ? evalFn(decoded, activation || {}, config.functionTable, maxCost)
+      : this._evaluate(decoded, activation, config, evaluation)
   }
 
   /**
    * Convenience: compile + evaluate in one call.
    * @param {string} src
    * @param {object} [activation]
+   * @param {{ budget?: Budget }} [options] - a budget the evaluation runs within and is charged
    * @returns {*}
    */
-  run(src, activation) {
+  run(src, activation, options) {
     const bytecode = this.compile(src)
-    return this.evaluate(bytecode, activation)
+    return this.evaluate(bytecode, activation, options)
   }
 
   toConfig() {

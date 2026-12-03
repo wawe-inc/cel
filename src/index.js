@@ -19,7 +19,7 @@ export { CompileError }      from './compiler.js'
 export { EvaluationError }   from './vm.js'
 export { EnvironmentError }  from './environment.js'
 export { BytecodeError }     from './bytecode.js'
-export { Environment } from './environment.js'
+export { Environment, Budget } from './environment.js'
 
 // Compiled bytecode cache: source string → Uint8Array, the oldest dropped past CACHE_LIMIT
 const CACHE_LIMIT = 1024

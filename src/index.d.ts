@@ -179,6 +179,23 @@ export function run(
  * Every expression compiled in an environment is type-checked against its variables, object types,
  * constants and functions; a call or operator none of whose overloads takes its arguments throws CheckError.
  */
+/**
+ * What several evaluations may spend together, in the units of `limits.maxCost`: an evaluation given it runs within
+ * what is left of it as well as its environment's limit, and is charged what it spent, however it ends (its limit
+ * where it ran past it). One given a single evaluation tells what that evaluation cost.
+ */
+export class Budget {
+  constructor(limit?: number);
+  readonly limit: number;
+  spent: number;
+  readonly remaining: number;
+}
+
+export interface EvaluationOptions {
+  /** A budget the evaluation runs within and is charged. */
+  budget?: Budget;
+}
+
 export class Environment {
   constructor(options?: EnvironmentOptions);
 
@@ -295,7 +312,7 @@ export class Environment {
    * @param activation - variable bindings
    * @throws {EvaluationError}
    */
-  evaluate(bytecode: Uint8Array, activation?: Record<string, unknown>): unknown;
+  evaluate(bytecode: Uint8Array, activation?: Record<string, unknown>, options?: EvaluationOptions): unknown;
 
   /**
    * Compile a CEL expression and return a function that evaluates it, within the cost limit.
@@ -305,7 +322,7 @@ export class Environment {
   program(
     src: string,
     options?: { debugInfo?: boolean; cache?: boolean },
-  ): (activation?: Record<string, unknown>) => unknown;
+  ): (activation?: Record<string, unknown>, options?: EvaluationOptions) => unknown;
 
   /**
    * Convenience: compile + evaluate in one call.
@@ -314,7 +331,7 @@ export class Environment {
    * @param activation - variable bindings
    * @throws {LexError | ParseError | CheckError | CompileError | EvaluationError}
    */
-  run(src: string, activation?: Record<string, unknown>): unknown;
+  run(src: string, activation?: Record<string, unknown>, options?: EvaluationOptions): unknown;
 
   /**
    * Produce a plain config object for low-level use with `compile()` and `evaluate()`.
