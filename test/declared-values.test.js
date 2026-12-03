@@ -104,6 +104,28 @@ describe('declared values: timestamps and durations', () => {
   })
 })
 
+describe('declared values: null', () => {
+  const stats = new Environment()
+    .registerType('Stats', { ratio: 'decimal', visits: 'int', note: 'string', at: 'timestamp', sub: 'Stats' })
+    .registerVariable('s', 'Stats').registerVariable('m', 'map<string, int>')
+  const given = { s: { ratio: null, visits: null, note: null, at: null, sub: null }, m: { a: null } }
+  it('leaves a field of a type null is no value of unset where the host gives it as null, as one it leaves out', () => {
+    for (const activation of [given, { s: {}, m: {} }]) {
+      assert.equal(stats.run('has(s.ratio) || has(s.visits) || has(s.note) || has(s.at)', activation), false)
+      assert.equal(stats.run('s.?ratio.orValue(decimal("0")) == 0 && s.?note.orValue("none") == "none"', activation), true)
+    }
+    assert.equal(stats.run('has(s.ratio) && s.ratio > 0.4', { s: { ratio: '0.5' } }), true)
+  })
+  it('keeps null a value of an object\'s field and a map\'s, as CEL has it', () => {
+    assert.equal(stats.run('has(s.sub) && s.sub == null', given), true)
+    assert.equal(stats.run('has(m.a)', given), true)
+  })
+  it('points a comparison with null to has(), and a read of null to has() as well', () => {
+    assert.throws(() => stats.check('s.ratio == null'), /decimal == null_type: has\(s\.ratio\) tells whether the host gave it/)
+    assert.throws(() => stats.run('s.ratio > 1', given), /the host gave null where a decimal was declared, which has\(\) tells/)
+  })
+})
+
 describe('declared values: objects of a decimal library', () => {
   const money = new Environment().registerVariable('spent', 'decimal').registerVariable('fees', 'list<decimal>')
   it('reads a decimal.js Decimal, or any object whose toString writes a decimal', () => {

@@ -498,6 +498,7 @@ export function compile(ast, options = {}) {
         compileNode(node.object)
         const nameIdx = addConst(TAG_STRING, node.field)
         emit(OP.OPT_SELECT, nameIdx)
+        if (node.unsetNull) emit(OP.CALL, BUILTIN.OPT_UNSET_NULL, 1)
         break
       }
 
@@ -554,7 +555,14 @@ export function compile(ast, options = {}) {
         const select = node.expr  // Select node
         compileNode(select.object)
         const nameIdx = addConst(TAG_STRING, select.field)
-        emit(OP.HAS_FIELD, nameIdx)
+        // a field the host gave as null is unset where null is no value of its type: has() reads it as .? would
+        if (node.unsetNull) {
+          emit(OP.OPT_SELECT, nameIdx)
+          emit(OP.CALL, BUILTIN.OPT_UNSET_NULL, 1)
+          emit(OP.OPT_HAS_VALUE)
+        } else {
+          emit(OP.HAS_FIELD, nameIdx)
+        }
         break
       }
 

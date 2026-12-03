@@ -1823,6 +1823,12 @@ function callBuiltin(id, argc, stack, sp) {
     // type() of what the checker knows to be a type: a type is a string at runtime, whose type() is string
     case BUILTIN.TYPE_OF_TYPE: return 'type'
 
+    // a field of an object, declared of a type null is no value of, that the host gave as null: it is unset
+    case BUILTIN.OPT_UNSET_NULL: {
+      const v = stack[sp]
+      return isOpt(v) && (v.value === null) ? NONE : v
+    }
+
     // a value of dyn where the checker chose an overload of no decimal, as `dyn(x) + 1` of int: a decimal there would
     // take the extension's arithmetic and give what the checker did not type
     case BUILTIN.NOT_DECIMAL: {
@@ -1927,6 +1933,7 @@ function adaptDuration(v) {
 
 // OP.ADAPT's work: a value of the host read as a decimal (0), a timestamp (1) or a duration (2)
 function adaptKind(kind, v) {
+  if (v === null) return celError(`no value: the host gave null where a ${kind === 1 ? 'timestamp' : kind === 0 ? 'decimal' : 'duration'} was declared, which has() tells`)
   return kind === 1 ? adaptTimestamp(v) : kind === 0 ? adaptDecimal(v) : adaptDuration(v)
 }
 

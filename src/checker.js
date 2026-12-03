@@ -14,7 +14,7 @@
 import {
   DYN, NULL, BOOL, INT, UINT, DOUBLE, STRING, BYTES, TYPE,
   list, map, optional,
-  format, equals, isAssignable, substitute, join, widen, isNumeric,
+  format, equals, isAssignable, substitute, join, widen, isNumeric, isNullable,
 } from './types.js'
 import { LIBRARY, VARIADIC_NUMERIC } from './library.js'
 
@@ -421,6 +421,14 @@ export function check(ast, config = null) {
     return (custom ?? []).some(fits) || (builtin ?? []).some(fits)
   }
 
+  // where a field is compared with null, which its type has no value of: has() tells whether the host gave it
+  function nullHint(op, left, right) {
+    if (op !== '==' && op !== '!=') return ''
+    const field = left.type === 'NullLit' ? right : right.type === 'NullLit' ? left : null
+    if (field === null || field.type !== 'Select') return ''
+    return `: has(${qualifiedName(field) ?? `….${field.field}`}) tells whether the host gave it`
+  }
+
   // a string literal compared with a value of an enum must be one of its values: the mistake an author makes most
   function enumLiteral(type, node) {
     if (type.enum === undefined || node.type !== 'StringLit' || type.enum.values.has(node.value)) return
@@ -486,7 +494,7 @@ export function check(ast, config = null) {
         // the overloads it took without them: dyn + int is an int, as it was
         const table = mentionsDecimal(left.type) || mentionsDecimal(right.type) ? LIBRARY.operators : LIBRARY.plainOperators
         const r = resolve(null, table.get(name), [left.type, right.type])
-        const type = r ? r.type : mistyped(node, `no such overload: ${format(left.type)} ${node.op} ${format(right.type)}`)
+        const type = r ? r.type : mistyped(node, `no such overload: ${format(left.type)} ${node.op} ${format(right.type)}${nullHint(node.op, left.node, right.node)}`)
         if (node.op === '==' || node.op === '!=') {
           enumLiteral(left.type, right.node)
           enumLiteral(right.type, left.node)
@@ -558,8 +566,11 @@ export function check(ast, config = null) {
         const object = walk(node.object, scope)
         // an optional receiver chains: its value is selected from, and a field that is itself optional nests
         const target = object.type.kind === 'optional' ? object.type.of : object.type
-        const type = optional(fieldType(node, target, node.field))
-        return { node: adapt({ ...node, object: object.node }, type), type }
+        const field = fieldType(node, target, node.field)
+        const type = optional(field)
+        // a field of an object that the host gave as null is unset where null is no value of its type
+        const unsetNull = target.kind === 'object' && !isNullable(field)
+        return { node: adapt({ ...node, object: object.node, unsetNull }, type), type }
       }
 
       case 'Index':
@@ -806,12 +817,13 @@ export function check(ast, config = null) {
     if (DANGEROUS_FIELDS.has(arg.field)) fail(arg, `field name '${arg.field}' is not allowed`)
     const object = walk(arg.object, scope)
     const t = object.type.kind === 'optional' ? object.type.of : object.type
+    let unsetNull = false
     if (t.kind === 'object') {
-      fieldType(arg, t, arg.field)
+      unsetNull = !isNullable(fieldType(arg, t, arg.field))
     } else if (t.kind !== 'map' && t.kind !== 'dyn') {
       mistyped(arg, `has() takes a field of a map or an object, got ${format(t)}`)
     }
-    return { node: at({ type: 'HasMacro', expr: { ...arg, object: object.node } }, node), type: BOOL }
+    return { node: at({ type: 'HasMacro', expr: { ...arg, object: object.node }, unsetNull }, node), type: BOOL }
   }
 
   function walkBind(node, scope) {

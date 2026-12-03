@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- In an environment, a field the host gives as `null`, of a declared type `null` is no value of, is unset as one it leaves out is: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as an unset protobuf field is in cel-go. Comparing such a field with `null` is refused with a pointer to `has()`, and reading one that is `null` says so.
 - `env.registerEnum(name, values)`: a type of string that holds one of a fixed set. The checker refuses a string literal of none of its values compared with one (`o.status == "SHIPED"`), looked up among them or passed for a parameter of one, and `Status.SHIPPED` names a value, as a protobuf enum's constant does in CEL.
 - `Budget`: `env.run(src, activation, { budget })`, `env.evaluate` and a program's function run within what a budget has left as well as the environment's `maxCost`, and charge it what they spent, however they end, so several evaluations share one limit and one evaluation's cost can be read (`budget.spent`), as cel-go reports an evaluation's actual cost.
 
