@@ -599,12 +599,6 @@ export function compile(ast, options = {}) {
         emit(OP.ACCUM_LIST)
         break
       }
-      case 'Append': {
-        compileNode(node.list)
-        compileNode(node.elem)
-        emit(OP.APPEND)
-        break
-      }
       case 'AccumDone': {
         compileNode(node.expr)
         emit(OP.ACCUM_DONE)
@@ -964,14 +958,12 @@ export function compile(ast, options = {}) {
   //   compile(accuInit)           [enclosing scope]
   //   STORE_LOCAL accu
   //   loop:
-  //   ITER_NEXT   done            [pushes the next element]
-  //   STORE_LOCAL iter
+  //   ITER_NEXT   done, iter      [stores the next element in iter, or its index or key in iter and value next]
   //   compile(loopCondition)      [none for `true`; `!x` is x and JUMP_IF_TRUE_K]
   //   JUMP_IF_FALSE_K exit
   //   POP
-  //   compile(loopStep)           [a step `c ? x : accu` jumps to loop for false]
-  //   STORE_LOCAL accu
-  //   JUMP loop
+  //   compile(loopStep)           [a step `c ? x : accu` is c, LOOP_IF loop, then x]
+  //   LOOP_STORE  loop, accu      [LOOP_APPEND of the element for a step that appends one]
   //   exit:
   //   POP                         [the kept false]
   //   done:
@@ -980,9 +972,9 @@ export function compile(ast, options = {}) {
   //   end:
   //
   // all and exists, a condition `accu` or `!accu` with a step `accu && x` or `accu || x` from a start it passes,
-  // test the step's value in its place, which no longer short-circuits: `accu && x`, JUMP_IF_FALSE_K to an exit
-  // that stores it. A loop over an empty list literal, which cel.bind is, runs no pass: it binds its accumulator
-  // and no more.
+  // test the step's value in its place, which no longer short-circuits: x, then LOOP_AND or LOOP_OR, which
+  // stores `accu && x` and leaves the loop once it is false. A loop over an empty list literal, which cel.bind is,
+  // runs no pass: it binds its accumulator and no more.
 
   function compileComprehension(node) {
     const { iterVar, iterVar2, iterRange, accuVar, accuInit, loopCondition, loopStep, result } = node
@@ -995,12 +987,11 @@ export function compile(ast, options = {}) {
     }
     compileNode(accuInit)
 
-    // three slots a nesting level: the variable, the accumulator, and the second variable of a two-variable loop
+    // three slots a nesting level: the variable, the second variable of a two-variable loop, and the accumulator
     const iterSlot = compScopeStack.length * 3
-    const accuSlot = iterSlot + 1
-    const iter2Slot = iterSlot + 2
-    const used = (iterVar2 ? iter2Slot : accuSlot) + 1
-    if (used > localCount) localCount = used
+    const iter2Slot = iterSlot + 1
+    const accuSlot = iterVar2 ? iterSlot + 2 : iterSlot + 1
+    if (accuSlot + 1 > localCount) localCount = accuSlot + 1
     // the accumulator binds last, so a loop whose variable shares its name reads the accumulator
     const scope = new Map(iterVar2 ? [[iterVar, iterSlot], [iterVar2, iter2Slot]] : [[iterVar, iterSlot]])
     scope.set(accuVar, accuSlot)
@@ -1009,25 +1000,33 @@ export function compile(ast, options = {}) {
     emit(OP.STORE_LOCAL, accuSlot)
     if (passes) {
       const loopStart = instrs.length
-      const iterNext = emitJump(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT)
-      if (node.adaptValue !== undefined) emitAdapt(node.adaptValue)
-      if (iterVar2) emit(OP.STORE_LOCAL, iter2Slot)
-      emit(OP.STORE_LOCAL, iterSlot)
+      const iterNext = emit(iterVar2 ? OP.ITER_NEXT2 : OP.ITER_NEXT, 0, iterSlot)
+      if (node.adaptValue !== undefined) {
+        const valueSlot = iterVar2 ? iter2Slot : iterSlot
+        emit(OP.LOAD_LOCAL, valueSlot)
+        emitAdapt(node.adaptValue)
+        emit(OP.STORE_LOCAL, valueSlot)
+      }
       const isAccu = (n) => n.type === 'Ident' && n.name === accuVar
+      const loop = (op) => patchJump(emit(op, 0, accuSlot), loopStart)
+      // a step that appends to the list being built appends in its place
+      const step = (n) => {
+        if (n.type === 'Append' && isAccu(n.list)) {
+          compileNode(n.elem)
+          loop(OP.LOOP_APPEND)
+        } else {
+          compileNode(n)
+          loop(OP.LOOP_STORE)
+        }
+      }
       const negated = loopCondition.type === 'Unary' && loopCondition.op === '!'
       const and = loopStep.op === '&&'
       const decides = loopStep.type === 'Binary' && (and || loopStep.op === '||') && isAccu(loopStep.left) &&
         (and ? isAccu(loopCondition) : negated && isAccu(loopCondition.operand)) &&
         accuInit.type === 'BoolLit' && accuInit.value === and
       if (decides) {
-        compileNode(loopStep.left)
         compileNode(loopStep.right)
-        emit(and ? OP.LOGICAL_AND : OP.LOGICAL_OR)
-        const jumpExit = emitJump(and ? OP.JUMP_IF_FALSE_K : OP.JUMP_IF_TRUE_K)
-        emit(OP.STORE_LOCAL, accuSlot)
-        patchJump(emitJump(OP.JUMP), loopStart)
-        patchJump(jumpExit, instrs.length)
-        emit(OP.STORE_LOCAL, accuSlot)
+        loop(and ? OP.LOOP_AND : OP.LOOP_OR)
       } else {
         let jumpExit = -1
         if (loopCondition.type !== 'BoolLit' || loopCondition.value !== true) {
@@ -1037,22 +1036,11 @@ export function compile(ast, options = {}) {
         }
         if (loopStep.type === 'Ternary' && isAccu(loopStep.else)) {
           compileNode(loopStep.cond)
-          const jumpTrue = emitJump(OP.JUMP_IF_TRUE_K)
-          const jumpFalse = emitJump(OP.JUMP_IF_FALSE_K)
-          const jumpError = emitJump(OP.JUMP)
-          patchJump(jumpTrue, instrs.length)
-          emit(OP.POP)
-          compileNode(loopStep.then)
-          patchJump(jumpError, instrs.length)
-          emit(OP.STORE_LOCAL, accuSlot)
-          patchJump(emitJump(OP.JUMP), loopStart)
-          patchJump(jumpFalse, instrs.length)
-          emit(OP.POP)
+          loop(OP.LOOP_IF)
+          step(loopStep.then)
         } else {
-          compileNode(loopStep)
-          emit(OP.STORE_LOCAL, accuSlot)
+          step(loopStep)
         }
-        patchJump(emitJump(OP.JUMP), loopStart)
         if (jumpExit >= 0) {
           patchJump(jumpExit, instrs.length)
           emit(OP.POP)
@@ -1078,11 +1066,14 @@ export function compile(ast, options = {}) {
   for (const { op, operands } of instrs) {
     if (op === OP.CALL) {
       if (operands[1] > 0xFF) throw new CompileError(`a call takes 255 arguments at most, got ${operands[1]}`)
+    } else if (operands.length === 2) {
+      if (operands[0] < -0x8000 || operands[0] > 0x7FFF || operands[1] > 0xFFFF) {
+        throw new CompileError('expression too large for bytecode: an operand does not fit its width')
+      }
     } else if (operands.length > 0) {
       const v = operands[0]
-      const signed = op === OP.JUMP || op === OP.JUMP_IF_FALSE || op === OP.JUMP_IF_TRUE ||
-        op === OP.JUMP_IF_FALSE_K || op === OP.JUMP_IF_TRUE_K || op === OP.ITER_INIT ||
-        op === OP.ITER_NEXT || op === OP.ITER_INIT2 || op === OP.ITER_NEXT2 || op === OP.OPT_CHAIN
+      const signed = op === OP.JUMP || op === OP.JUMP_IF_FALSE_K || op === OP.JUMP_IF_TRUE_K ||
+        op === OP.ITER_INIT || op === OP.ITER_INIT2 || op === OP.OPT_CHAIN
       if (signed ? v < -0x8000 || v > 0x7FFF : v < 0 || v > 0xFFFF) {
         throw new CompileError('expression too large for bytecode: an operand does not fit its width')
       }

@@ -86,12 +86,12 @@ const env = new Environment({ limits: { maxCost: 1_000_000 } })
   .registerType('Order', { id: 'string', qty: 'int' })
   .registerVariable('orders', 'list<Order>')
 
-env.estimateCost('orders.all(o, o.qty > 0)', { sizes: { orders: 100 } }).max  // → 1212
+env.estimateCost('orders.all(o, o.qty > 0)', { sizes: { orders: 100 } }).max  // → 606
 
 const budget = new Budget(10_000)
 const orders = Array.from({ length: 100 }, (_, i) => ({ id: `o${i}`, qty: 1n }))
 env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // → true
-budget.spent  // → 1212
+budget.spent  // → 606
 ```
 
 `matches` is safe to allow: it uses RE2 syntax and finds a match in time linear in the string, whatever the pattern.
@@ -404,7 +404,7 @@ const env = new Environment()
   .registerType('Line', { price: 'decimal' })
   .registerVariable('orders', 'list<Order>')
 
-env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders: 100, 'orders[].lines': 20 } })  // → { max: 94128, unbounded: [] }
+env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders: 100, 'orders[].lines': 20 } })  // → { max: 80316, unbounded: [] }
 env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders: 100 } })  // → { max: Infinity, unbounded: ['orders[].lines'] }
 ```
 
@@ -443,12 +443,12 @@ const env = new Environment()
   .registerVariable('orders', 'list<Order>')
 const orders = Array.from({ length: 100 }, () => ({ qty: 1n }))
 
-const budget = new Budget(3_000)
+const budget = new Budget(1_500)
 env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // → true
 env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // → true
-budget.remaining                                             // → 576
-env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // throws EvaluationError: cost limit exceeded (max 576)
-budget.spent                                                 // → 3000
+budget.remaining                                             // → 288
+env.run('orders.all(o, o.qty > 0)', { orders }, { budget })  // throws EvaluationError: cost limit exceeded (max 288)
+budget.spent                                                 // → 1500
 ```
 
 - `new Budget()` has no limit: use it to read what one evaluation cost.
@@ -614,7 +614,7 @@ Pass variables as a plain object, the activation.
 - A named time zone costs 256 per call. The first use of a zone in a process also pays 4,096 to build its formatter.
 - Code that handles only small values costs nothing: `1 + 2 > 0` costs 0.
 
-Evaluation stops as soon as the cost passes the limit, so nested loops, values that double in size at each step (`s + s`) and deep comparisons stop within it. One unit is a few nanoseconds: `orders.all(o, o.qty > 0)` over 100 orders costs 1,212, and 1,000,000 bounds an evaluation to a few milliseconds.
+Evaluation stops as soon as the cost passes the limit, so nested loops, values that double in size at each step (`s + s`) and deep comparisons stop within it. One unit is a few nanoseconds: `orders.all(o, o.qty > 0)` over 100 orders costs 606, and 1,000,000 bounds an evaluation to a few milliseconds.
 
 **`library`** narrows what expressions may call. It takes these names:
 

@@ -57,8 +57,8 @@ describe('maxCost', () => {
   })
 
   it('counts each evaluation on its own', () => {
-    // one costs about 1,600: two would pass the limit together
-    const tight = limited(3_000)
+    // one costs 600: two would pass the limit together
+    const tight = limited(1_000)
     for (let i = 0; i < 5; i++) assert.equal(tight.run('orders.exists(o, o.qty > 98.0)', { orders, s: '' }), true)
   })
 
@@ -85,19 +85,19 @@ describe('Budget', () => {
   const scan = costOf('orders.exists(o, o.qty > 98.0)')
 
   it('tells what an evaluation cost: a loop its passes, code that does not loop nothing', () => {
-    assert.ok(scan >= 1000 && scan < 2000)
+    assert.ok(scan >= 500 && scan < 1000)
     assert.equal(costOf('orders.exists(o, o.qty > 98.0)'), scan)
     assert.equal(costOf('1 + 2 == 3'), 0)
   })
 
   it('bounds what several evaluations spend together, and charges the one that runs out its rest', () => {
-    const budget = new Budget(5_000)
+    const budget = new Budget(4 * scan + 100)
     let runs = 0
     assert.throws(() => {
       for (;;) { env.run('orders.exists(o, o.qty > 98.0)', activation, { budget }); runs++ }
-    }, new RegExp(`cost limit exceeded \\(max ${5_000 - 4 * scan}\\)`))
+    }, /cost limit exceeded \(max 100\)/)
     assert.equal(runs, 4)
-    assert.equal(budget.spent, 5_000)
+    assert.equal(budget.spent, 4 * scan + 100)
     assert.equal(budget.remaining, 0)
   })
 

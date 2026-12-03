@@ -23,7 +23,7 @@ export class BytecodeError extends Error {
 
 export const OP = {
   PUSH_CONST: 0, LOAD_VAR: 1, POP: 2, RETURN: 3,
-  JUMP: 4, JUMP_IF_FALSE: 5, JUMP_IF_TRUE: 6, JUMP_IF_FALSE_K: 7, JUMP_IF_TRUE_K: 8,
+  JUMP: 4, JUMP_IF_FALSE_K: 7, JUMP_IF_TRUE_K: 8,
   ADD: 9, SUB: 10, MUL: 11, DIV: 12, MOD: 13, NEG: 15,
   EQ: 16, NEQ: 17, LT: 18, LE: 19, GT: 20, GE: 21,
   NOT: 22,
@@ -35,15 +35,19 @@ export const OP = {
   ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
   LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
   ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
-  ACCUM_LIST: 58, APPEND: 59, ACCUM_DONE: 60,
+  ACCUM_LIST: 58, ACCUM_DONE: 60,
   ITER_INIT2: 61, ITER_NEXT2: 62, ACCUM_MAP: 63, INSERT: 64,
   // a value the host gave, read as the type it was declared: 0 a decimal, 1 a timestamp, 2 a duration, 3 + n a type
   // that holds them, whose name is the string constant n (list<decimal>, optional<timestamp>)
   ADAPT: 65,
+  // the ends of a loop's pass, each with the accumulator's slot: LOOP_AND and LOOP_OR take all's and exists's
+  // step and leave the loop once it is decided, LOOP_IF passes to the next element unless the test is true,
+  // LOOP_STORE and LOOP_APPEND store the step or append it, and each jumps back to ITER_NEXT
+  LOOP_AND: 66, LOOP_OR: 67, LOOP_IF: 68, LOOP_STORE: 69, LOOP_APPEND: 70,
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
-// an opcode no longer made (POW, 14) is no opcode at all
+// an opcode no longer made (JUMP_IF_FALSE 5, JUMP_IF_TRUE 6, POW 14, XOR 23, APPEND 59) is no opcode at all
 const KNOWN_OPS = new Set(Object.values(OP));
 
 // What each opcode pops and pushes; BUILD_LIST, BUILD_MAP and CALL pop as their operand says, and the
@@ -52,7 +56,7 @@ const POPS = new Int8Array(MAX_OP + 1);
 const PUSHES = new Int8Array(MAX_OP + 1);
 for (const [ops, pops, pushes] of [
   [[OP.PUSH_CONST, OP.LOAD_VAR, OP.LOAD_VAR_OR_TYPE, OP.LOAD_LOCAL, OP.OPT_NONE, OP.ACCUM_LIST, OP.ACCUM_MAP], 0, 1],
-  [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE, OP.RETURN], 1, 0],
+  [[OP.POP, OP.STORE_LOCAL, OP.ITER_POP, OP.RETURN, OP.LOOP_AND, OP.LOOP_OR, OP.LOOP_IF, OP.LOOP_STORE, OP.LOOP_APPEND], 1, 0],
   [[OP.JUMP], 0, 0],
   [[OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.NEG, OP.NOT, OP.SELECT, OP.HAS_FIELD, OP.SIZE, OP.ITER_INIT, OP.ITER_INIT2,
     OP.OPT_SELECT, OP.OPT_OF, OP.OPT_CHAIN, OP.OPT_HAS_VALUE, OP.OPT_OF_NON_ZERO, OP.OPT_ELEMENT, OP.AS_UINT,
@@ -60,7 +64,7 @@ for (const [ops, pops, pushes] of [
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
     OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
-    OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT, OP.APPEND], 2, 1],
+    OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT], 2, 1],
   [[OP.INSERT], 3, 1],
   [[OP.ITER_NEXT, OP.ITER_NEXT2], 1, 1],
 ]) {
@@ -103,18 +107,12 @@ function verifyStack(opcodes, operands) {
       case OP.JUMP:
         reach(i + 1 + operand, after);
         break;
-      case OP.ITER_NEXT:
-      case OP.ITER_NEXT2: {
-        // exhausted, it leaves the iterator and jumps; otherwise it pushes the next element over it, or the next
-        // index or key and its value
-        const next = depth + (op === OP.ITER_NEXT ? 1 : 2);
-        reach(i + 1 + operand, depth);
-        reach(i + 1, next);
-        if (next > deepest) deepest = next;
+      case OP.LOOP_STORE:
+      case OP.LOOP_APPEND:
+        reach(i + 1 + (operand >> 16), after);
         break;
-      }
       default:
-        if (SIGNED_OPERAND[op]) reach(i + 1 + operand, after);
+        if (SIGNED_OPERAND[op]) reach(i + 1 + (OPERAND_WIDTH[op] === 4 ? operand >> 16 : operand), after);
         reach(i + 1, after);
     }
   }
@@ -206,6 +204,7 @@ const TAG_BYTES  = 6;
 //   0 = no operands
 //   2 = one u16 or i16 operand
 //   3 = u16 + u8 (CALL only)
+//   4 = i16 jump + u16 local slot (ITER_NEXT, ITER_NEXT2 and the LOOP_ ends of a pass)
 // ---------------------------------------------------------------------------
 
 const OPERAND_WIDTH = new Uint8Array(128);
@@ -218,14 +217,16 @@ for (const op of [
 }
 // 2-byte signed operands
 for (const op of [
-  OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
-  OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_INIT, OP.ITER_NEXT, OP.ITER_INIT2, OP.ITER_NEXT2, OP.OPT_CHAIN,
+  OP.JUMP, OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.ITER_INIT, OP.ITER_INIT2, OP.OPT_CHAIN,
 ]) {
   OPERAND_WIDTH[op] = 2;
 }
 // 3-byte: CALL (u16 builtin_id + u8 argc)
 OPERAND_WIDTH[OP.CALL] = 3;
+// 4-byte: one i32 of the jump << 16 | the slot
+for (const op of [OP.ITER_NEXT, OP.ITER_NEXT2, OP.LOOP_AND, OP.LOOP_OR, OP.LOOP_IF, OP.LOOP_STORE, OP.LOOP_APPEND]) {
+  OPERAND_WIDTH[op] = 4;
+}
 
 // ---------------------------------------------------------------------------
 // Signed vs unsigned: which 2-byte operands are signed i16
@@ -233,9 +234,8 @@ OPERAND_WIDTH[OP.CALL] = 3;
 
 const SIGNED_OPERAND = new Uint8Array(128);
 for (const op of [
-  OP.JUMP, OP.JUMP_IF_FALSE, OP.JUMP_IF_TRUE,
-  OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K,
-  OP.ITER_INIT, OP.ITER_NEXT, OP.ITER_INIT2, OP.ITER_NEXT2, OP.OPT_CHAIN,
+  OP.JUMP, OP.JUMP_IF_FALSE_K, OP.JUMP_IF_TRUE_K, OP.ITER_INIT, OP.ITER_NEXT, OP.ITER_INIT2, OP.ITER_NEXT2, OP.OPT_CHAIN,
+  OP.LOOP_AND, OP.LOOP_OR, OP.LOOP_IF, OP.LOOP_STORE, OP.LOOP_APPEND,
 ]) {
   SIGNED_OPERAND[op] = 1;
 }
@@ -245,7 +245,7 @@ for (const op of [
 // ---------------------------------------------------------------------------
 
 const MAGIC   = 0x4345; // "CE"
-const VERSION = 2;
+const VERSION = 3;
 const FLAG_DEBUG = 0x01;
 
 // ---------------------------------------------------------------------------
@@ -424,6 +424,9 @@ export function encode(program) {
       // CALL: u16 builtin_id + u8 argc
       w.writeU16(operands[0]);
       w.writeU8(operands[1]);
+    } else if (width === 4) {
+      w.writeI16(operands[0]);
+      w.writeU16(operands[1]);
     }
   }
 
@@ -575,6 +578,8 @@ function decodeChecked(bytes) {
     } else if (width === 3) {
       // CALL: bit-pack builtinId (u16) and argc (u8) into one i32
       instrOperands[i] = (readU16() << 16) | readU8();
+    } else if (width === 4) {
+      instrOperands[i] = (readI16() << 16) | readU16();
     }
   }
 
@@ -621,7 +626,7 @@ export function link(compiled) {
     opcodes[i] = op;
     const width = OPERAND_WIDTH[op];
     if (width === 2) operands[i] = o[0];
-    else if (width === 3) operands[i] = (o[0] << 16) | o[1];
+    else if (width >= 3) operands[i] = (o[0] << 16) | o[1];
   }
   const debugInfo = Array.isArray(compiled.debugInfo) && compiled.debugInfo.length > 0 ? compiled.debugInfo : null;
   return assemble(consts, constUintFlags, hasUintConsts, [...compiled.varTable], opcodes, operands, debugInfo);
@@ -653,6 +658,19 @@ function assemble(consts, constUintFlags, hasUintConsts, varTable, opcodes, inst
       case OP.LOAD_LOCAL: case OP.STORE_LOCAL:
         if (operand + 1 > localCount) localCount = operand + 1;
         break;
+      case OP.ITER_NEXT: case OP.ITER_NEXT2: case OP.LOOP_AND: case OP.LOOP_OR: case OP.LOOP_IF:
+      case OP.LOOP_STORE: case OP.LOOP_APPEND: {
+        // ITER_NEXT2 stores the index or key in its slot and the value in the next
+        const used = (operand & 0xFFFF) + (op === OP.ITER_NEXT2 ? 2 : 1);
+        if (used > localCount) localCount = used;
+        const target = i + 1 + (operand >> 16);
+        if (target < 0 || target > instrCount) throw new BytecodeError(`Jump out of the program at instruction ${i}`);
+        if (target <= i) {
+          if (op === OP.ITER_NEXT || op === OP.ITER_NEXT2) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
+          backJumps.push([i, target]);
+        }
+        break;
+      }
       case OP.ADAPT:
         if (operand > 2 && (operand - 3 >= constCount || typeof consts[operand - 3] !== 'string')) {
           throw new BytecodeError(`ADAPT of no kind ${operand} at instruction ${i}`);
@@ -686,7 +704,7 @@ function assemble(consts, constUintFlags, hasUintConsts, varTable, opcodes, inst
   // and each pass is charged the length of that body: a jump from outside it would run more than it is charged
   for (const [i, target] of backJumps) {
     if (opcodes[target] !== OP.ITER_NEXT && opcodes[target] !== OP.ITER_NEXT2) throw new BytecodeError(`Jump back to no loop at instruction ${i}`);
-    if (i >= target + 1 + instrOperands[target]) throw new BytecodeError(`Jump back from outside its loop at instruction ${i}`);
+    if (i >= target + 1 + (instrOperands[target] >> 16)) throw new BytecodeError(`Jump back from outside its loop at instruction ${i}`);
   }
   const maxStack = verifyStack(opcodes, instrOperands);
 

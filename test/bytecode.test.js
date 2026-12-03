@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { encode, decode, BytecodeError, OP } from '../src/bytecode.js'
 import { evaluate } from '../src/index.js'
 
@@ -192,4 +193,23 @@ describe('link', () => {
       }
     }
   })
+})
+
+describe('the dispatch loops', () => {
+  // they switch on integer literals, which JavaScriptCore makes a jump table of, each named in a comment
+  const src = readFileSync(new URL('../src/vm.js', import.meta.url), 'utf8')
+  const body = (name) => {
+    const at = src.indexOf(`function ${name}(`)
+    return src.slice(at, src.indexOf('\n}\n', at))
+  }
+  for (const fn of ['evaluateDispatch', 'evaluateDispatchNoUint']) {
+    it(`${fn} has a case of each opcode, its number named in a comment`, () => {
+      const labels = [...body(fn).matchAll(/case ([^:]+):/g)].map(m => m[1])
+      assert.deepEqual(labels.filter(l => {
+        const m = /^(\d+) \/\* ([A-Z0-9_]+) \*\/$/.exec(l)
+        return m === null || OP[m[2]] !== Number(m[1])
+      }), [])
+      assert.deepEqual(new Set(labels.map(l => Number.parseInt(l))), new Set(Object.values(OP)))
+    })
+  }
 })

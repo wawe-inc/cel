@@ -62,9 +62,9 @@ Tests live in `test/`: `cel-spec.test.js` (ported from cel-expr/cel-conformance,
 
 **Names are resolved by the checker.** Qualified functions, type names and custom overloads reach the compiler resolved, so the compiler keeps no scope beyond its comprehension slots.
 
-**Comprehension variables live in local slots**, three a nesting level (variable, accumulator, second variable), never in shared registers.
+**Comprehension variables live in local slots**, three a nesting level (variable, second variable, accumulator), never in shared registers.
 
-**Keep the dispatch loops small.** JavaScriptCore (Bun) optimises `evaluateDispatch` and `evaluateDispatchNoUint` much worse once they grow: put rare or error-heavy work in a helper the case calls, and measure with `bun run bench`.
+**Keep the dispatch loops small.** JavaScriptCore (Bun) optimises `evaluateDispatch` and `evaluateDispatchNoUint` much worse once they grow: put rare or error-heavy work in a helper the case calls, and measure with `bun run bench`. Their `case` labels are integer literals named in a comment (`case 9 /* ADD */:`): JavaScriptCore makes a jump table only of literals.
 
 **VM is a plain function, not a class** — `while (pc < len) switch (opcode)` — helps the JIT.
 
@@ -72,4 +72,4 @@ Tests live in `test/`: `cel-spec.test.js` (ported from cel-expr/cel-conformance,
 
 **Cost is counted where work can grow:** a loop iteration, and the size of a value an instruction builds or reads whole. Straight-line code runs once and is not counted, which keeps the counter off the hot path.
 
-**Bytecode binary format:** `[magic 2B][version 1B][flags 1B][const pool][var table][instructions][debug info][checksum]`. Version 2.
+**Bytecode binary format:** `[magic 2B][version 1B][flags 1B][const pool][var table][instructions][debug info][checksum]`. Version 3.

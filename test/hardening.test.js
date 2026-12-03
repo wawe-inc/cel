@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { Environment, evaluate, run, EvaluationError, BytecodeError, CheckError, ParseError, LexError } from '../src/index.js'
-import { encode, OP } from '../src/bytecode.js'
+import { encode, decode, OP } from '../src/bytecode.js'
 
 const env = new Environment({ limits: { maxCost: 100_000 }, library: { exclude: ['matches'] } })
 
@@ -137,7 +137,7 @@ describe('bytecode written by hand', () => {
   const ret = { op: OP.RETURN, operands: [] }
 
   it('a program that runs its stack below where it starts does not decode', () => {
-    assert.throws(() => env.evaluate(prog([{ op: OP.ITER_NEXT, operands: [0] }, ret])), (e) => e instanceof BytecodeError && /underflow/.test(e.message))
+    assert.throws(() => env.evaluate(prog([{ op: OP.ITER_NEXT, operands: [0, 0] }, ret])), (e) => e instanceof BytecodeError && /underflow/.test(e.message))
     // it would read what the evaluation before it left below its stack
     const leak = prog([{ op: OP.STORE_LOCAL, operands: [0] }, { op: OP.LOAD_VAR, operands: [0] }, { op: OP.LOAD_LOCAL, operands: [0] }, ret], [], ['x'])
     assert.throws(() => env.evaluate(leak, { x: 1n }), /underflow/)
@@ -146,21 +146,20 @@ describe('bytecode written by hand', () => {
   it('paths that meet at different depths, or run off the end, do not decode', () => {
     const one = { op: OP.PUSH_CONST, operands: [0] }
     const consts = [{ tag: 1, value: true }]
-    assert.throws(() => evaluate(prog([one, { op: OP.JUMP_IF_FALSE, operands: [1] }, one, ret], consts), {}), /meet/)
+    assert.throws(() => evaluate(prog([one, { op: OP.JUMP_IF_FALSE_K, operands: [1] }, one, ret], consts), {}), /meet/)
     assert.throws(() => evaluate(prog([one], consts), {}), /without RETURN/)
   })
 
   it('a malformed program that decodes fails as an EvaluationError', () => {
     // ITER_NEXT over a string: the depths agree, the kind of value does not
-    const bc = prog([{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ITER_NEXT, operands: [1] }, ret, ret], [{ tag: 5, value: 'x' }])
+    const bc = prog([{ op: OP.PUSH_CONST, operands: [0] }, { op: OP.ITER_NEXT, operands: [1, 0] }, ret, ret], [{ tag: 5, value: 'x' }])
     assert.throws(() => env.evaluate(bc), /malformed program/)
   })
 
   it('a jump back from outside the loop it returns to does not decode', () => {
     const outside = prog([
       { op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] },
-      { op: OP.ITER_NEXT, operands: [2] }, { op: OP.POP, operands: [] }, { op: OP.JUMP, operands: [-3] },
-      { op: OP.JUMP, operands: [-4] },
+      { op: OP.ITER_NEXT, operands: [1, 0] }, { op: OP.JUMP, operands: [-2] }, { op: OP.JUMP, operands: [-3] },
     ])
     assert.throws(() => env.evaluate(outside, {}), /from outside its loop/)
   })
@@ -169,13 +168,36 @@ describe('bytecode written by hand', () => {
     const one = { op: OP.PUSH_CONST, operands: [0] }
     const spin = prog([
       one, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [0] },
-      { op: OP.ITER_NEXT, operands: [6] }, { op: OP.POP, operands: [] }, { op: OP.POP, operands: [] },
-      one, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.JUMP, operands: [-7] },
+      { op: OP.ITER_NEXT, operands: [5, 0] }, { op: OP.POP, operands: [] },
+      one, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.JUMP, operands: [-6] },
       ret,
     ], [{ tag: 1, value: true }])
     assert.throws(() => env.evaluate(spin, {}), /cost limit exceeded/)
-    const self = prog([{ op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.ITER_NEXT, operands: [-1] }, ret])
+    const self = prog([{ op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] }, { op: OP.ITER_NEXT, operands: [-1, 0] }, ret])
     assert.throws(() => evaluate(self, {}), /Jump back to no loop/)
+  })
+
+  it('the end of a pass jumps back only into its loop, and an accumulator never written is no value', () => {
+    const t = { op: OP.PUSH_CONST, operands: [0] }
+    const consts = [{ tag: 1, value: true }]
+    assert.throws(() => evaluate(prog([t, { op: OP.LOOP_STORE, operands: [-1, 0] }, ret], consts), {}), /Jump back to no loop/)
+    const outside = prog([
+      { op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT, operands: [0] },
+      { op: OP.ITER_NEXT, operands: [1, 0] }, { op: OP.JUMP, operands: [-2] }, t, { op: OP.LOOP_AND, operands: [-4, 1] }, ret,
+    ], consts)
+    assert.throws(() => evaluate(outside, {}), /from outside its loop/)
+    const unwritten = prog([
+      t, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [5] },
+      { op: OP.ITER_NEXT, operands: [2, 0] }, t, { op: OP.LOOP_AND, operands: [-3, 1] },
+      { op: OP.ITER_POP, operands: [] }, { op: OP.LOAD_LOCAL, operands: [1] }, ret,
+    ], consts)
+    assert.throws(() => evaluate(unwritten, {}), /read before it is written/)
+    // ITER_NEXT2 writes the slot after its own
+    const pair = prog([
+      { op: OP.BUILD_LIST, operands: [0] }, { op: OP.ITER_INIT2, operands: [3] },
+      { op: OP.ITER_NEXT2, operands: [0, 4] }, { op: OP.ITER_POP, operands: [] }, t, ret,
+    ], consts)
+    assert.equal(decode(pair).localCount, 6)
   })
 
   it('a custom call without a function table is an error', () => {
@@ -189,7 +211,7 @@ describe('bytecode written by hand', () => {
 
   it('a body shorter than its counts does not decode', () => {
     const adler32 = (bytes) => { let a = 1, b = 0; for (const x of bytes) { a = (a + x) % 65521; b = (b + a) % 65521 } return ((b << 16) | a) >>> 0 }
-    const body = new Uint8Array([0x43, 0x45, 2, 0, 0, 1, 5, 0xff, 0xff, 0xff, 0xff])
+    const body = new Uint8Array([0x43, 0x45, 3, 0, 0, 1, 5, 0xff, 0xff, 0xff, 0xff])
     const full = new Uint8Array(body.length + 4)
     full.set(body)
     new DataView(full.buffer).setUint32(body.length, adler32(body))
@@ -408,7 +430,7 @@ describe('third review', () => {
     const prog = (instrs, varTable = []) => encode({ consts: [], varTable, instrs, debugInfo: null })
     const ret = { op: OP.RETURN, operands: [] }
     const host = { items: [5n], idx: 0 }
-    const advance = prog([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.ITER_NEXT, operands: [1] }, ret, ret], ['x'])
+    const advance = prog([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.ITER_NEXT, operands: [1, 0] }, ret, ret], ['x'])
     assert.throws(() => env.evaluate(advance, { x: host }), /no iterator/)
     assert.equal(host.idx, 0)
     assert.throws(() => env.evaluate(prog([{ op: OP.LOAD_LOCAL, operands: [0] }, ret])), /read before it is written/)
@@ -642,8 +664,14 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
   it('no program appends to a list it did not make', () => {
     const prog = (instrs, consts, varTable) => encode({ consts, varTable, instrs, debugInfo: null })
     const given = [1n]
-    const bc = prog([{ op: OP.LOAD_VAR, operands: [0] }, { op: OP.PUSH_CONST, operands: [0] }, { op: OP.APPEND, operands: [] }, { op: OP.RETURN, operands: [] }], [{ tag: 2, value: 2n }], ['l'])
-    assert.throws(() => evaluate(bc, { l: given }), /APPEND to no list being built/)
+    // a loop over [2] whose accumulator is the host's list
+    const bc = prog([
+      { op: OP.PUSH_CONST, operands: [0] }, { op: OP.BUILD_LIST, operands: [1] }, { op: OP.ITER_INIT, operands: [7] },
+      { op: OP.LOAD_VAR, operands: [0] }, { op: OP.STORE_LOCAL, operands: [1] },
+      { op: OP.ITER_NEXT, operands: [2, 0] }, { op: OP.LOAD_LOCAL, operands: [0] }, { op: OP.LOOP_APPEND, operands: [-3, 1] },
+      { op: OP.ITER_POP, operands: [] }, { op: OP.LOAD_LOCAL, operands: [1] }, { op: OP.RETURN, operands: [] },
+    ], [{ tag: 2, value: 2n }], ['l'])
+    assert.throws(() => evaluate(bc, { l: given }), /LOOP_APPEND to no list being built/)
     assert.deepEqual(given, [1n])
   })
 
