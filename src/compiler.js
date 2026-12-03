@@ -1055,7 +1055,7 @@ export function compile(ast, options = {}) {
     } else if (operands.length > 0) {
       const v = operands[0]
       const signed = op === OP.JUMP || op === OP.JUMP_IF_FALSE_K || op === OP.JUMP_IF_TRUE_K ||
-        op === OP.ITER_INIT || op === OP.ITER_INIT2 || op === OP.OPT_CHAIN
+        op === OP.ITER_INIT || op === OP.ITER_INIT2
       if (signed ? v < -0x8000 || v > 0x7FFF : v < 0 || v > 0xFFFF) {
         throw new CompileError('expression too large for bytecode: an operand does not fit its width')
       }

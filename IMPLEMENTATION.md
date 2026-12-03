@@ -216,7 +216,7 @@ A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` stor
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is 63 opcodes; the numbers of `POW` (14) and `XOR` (23), which cel-vm's `**` and `^` compiled to, of `JUMP_IF_FALSE` (5) and `JUMP_IF_TRUE` (6), which nothing compiled to, of `ADD_DOUBLE` (47), `MUL_DOUBLE` (48) and `ADD_INT` (49), which folding left nothing to, and of `APPEND` (59), which `LOOP_APPEND` replaced, are left unused, and decoding refuses them:
+**Opcode set** is 62 opcodes; the numbers of `POW` (14) and `XOR` (23), which cel-vm's `**` and `^` compiled to, of `JUMP_IF_FALSE` (5) and `JUMP_IF_TRUE` (6), which nothing compiled to, of `OPT_CHAIN` (41), which nothing compiled to since 2.0, of `ADD_DOUBLE` (47), `MUL_DOUBLE` (48) and `ADD_INT` (49), which folding left nothing to, and of `APPEND` (59), which `LOOP_APPEND` replaced, are left unused, and decoding refuses them:
 
 | Category | Opcodes |
 |----------|---------|

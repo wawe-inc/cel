@@ -586,17 +586,6 @@ function codePointLen(s) {
   return count
 }
 
-function codePointCharAt(s, idx) {
-  let count = 0
-  for (let i = 0; i < s.length; ) {
-    if (count === idx) return String.fromCodePoint(s.codePointAt(i))
-    const cp = s.codePointAt(i)
-    i += cp > 0xFFFF ? 2 : 1
-    count++
-  }
-  return undefined
-}
-
 function codePointSubstring(s, start, end) {
   const pts = [...s]
   return pts.slice(start, end).join('')
@@ -2544,18 +2533,9 @@ export function evaluateMetered(program, activation, customFunctionTable, maxCos
 }
 
 export function evaluate(program, activation, customFunctionTable, maxCost = Infinity) {
-  // Check out pooled buffers unless we're re-entrant. Each instruction pushes
-  // at most one slot, so opcodes.length upper-bounds max sp. Grow the pool
-  // once at entry if needed — the hot loop stays free of bounds checks. The
-  // dispatch itself lives in evaluateDispatch() / evaluateDispatchNoUint()
-  // to keep this function's try/finally from pessimising the hot loop.
-  //
-  // Programs whose const pool contains no uint64 literals cannot reach any
-  // site that writes a `1` into uintFlags (PUSH_CONST and arithmetic
-  // propagation are the only sources). evaluateDispatchNoUint is a stripped
-  // variant that omits the uintFlags reads/writes entirely — saving three
-  // to five typed-array accesses per arithmetic op plus the PUSH_CONST flag
-  // copy.
+  // The pooled buffers unless re-entrant, grown once here so the loops need no bounds checks (an instruction pushes
+  // one slot at most); the loops live outside this function's try/finally. A program that makes no uint, which
+  // assemble() finds (no uint constant, uint() or *_UINT or AS_UINT instruction), runs the loop without uint flags.
   const fromPool = !pooledInUse
   // one evaluating within another (from a custom function or a getter) may run within a builtin of it, whose budget
   // it leaves as it was
@@ -3049,15 +3029,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         stack[sp] = optElement(stack[sp])
         { uintFlags[sp] = 0; break }
       }
-      case 41 /* OPT_CHAIN */: {
-        const offset = operand
-        const top = stack[sp]
-        if (isOpt(top) && top.value === undefined) {
-          pc += offset
-        }
-        break
-      }
-
       case 44 /* OPT_INDEX */: {
         const key = stack[sp--]
         if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
@@ -3464,15 +3435,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         stack[sp] = optElement(stack[sp])
         break
       }
-      case 41 /* OPT_CHAIN */: {
-        const offset = operand
-        const top = stack[sp]
-        if (isOpt(top) && top.value === undefined) {
-          pc += offset
-        }
-        break
-      }
-
       case 44 /* OPT_INDEX */: {
         const key = stack[sp--]
         if ((cost += indexCost(stack[sp], key)) > maxCost) throw costExceeded(maxCost, pc - 1)
