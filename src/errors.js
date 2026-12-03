@@ -39,7 +39,7 @@ export const CHECK_CODES = [
 
 export const COMPILE_CODES = [
   [/^undeclared variable|^Undeclared variable/, 'unknown_variable'],
-  [/^Unknown function/, 'unknown_function'],
+  [/^Unknown (function|method)/, 'unknown_function'],
 ]
 
 export const EVALUATION_CODES = [

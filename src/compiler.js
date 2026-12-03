@@ -885,7 +885,7 @@ export function compile(ast, options = {}) {
       return
     }
 
-    throw new CompileError(`Unknown function: '${name}'`)
+    throw new CompileError(`Unknown function: '${name}'`, node.line, node.col)
   }
 
   // ── Method call compilation ────────────────────────────────────────────────
@@ -930,7 +930,7 @@ export function compile(ast, options = {}) {
       return
     }
 
-    throw new CompileError(`Unknown method: '${method}'`)
+    throw new CompileError(`Unknown method: '${method}'`, node.line, node.col)
   }
 
   // ── Comprehension compilation ──────────────────────────────────────────────

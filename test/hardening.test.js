@@ -2,7 +2,7 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { Environment, evaluate, run, EvaluationError, BytecodeError, CheckError, ParseError, LexError } from '../src/index.js'
+import { Environment, compile, evaluate, run, EvaluationError, BytecodeError, CheckError, ParseError, LexError } from '../src/index.js'
 import { encode, decode, OP } from '../src/bytecode.js'
 
 const env = new Environment({ limits: { maxCost: 100_000 }, library: { exclude: ['matches'] } })
@@ -904,6 +904,12 @@ describe('error codes', () => {
       assert.equal(e.code, code, src)
       if (name !== 'EvaluationError') assert.ok(Object.keys(e).includes('line') && Number.isInteger(e.line) && Number.isInteger(e.col), src)
       else assert.equal(e.line, undefined, src)
+    }
+  })
+
+  it('places an unknown function or method found without an environment, with its code', () => {
+    for (const [src, col] of [['foo(1)', 1], ['"a".nope()', 5]]) {
+      assert.throws(() => compile(src, { cache: false }), (e) => e.name === 'CompileError' && e.code === 'unknown_function' && e.line === 1 && e.col === col, src)
     }
   })
 
