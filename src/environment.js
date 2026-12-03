@@ -158,8 +158,8 @@ export class Environment {
    * Register an object type: a value with these fields, each of the type its string names. A variable,
    * a field or a function may then name the type. Fields may name types registered later.
    *
-   * @param {string} name - such as 'Order', or a qualified 'trading.Order'
-   * @param {Record<string, string>} fields - field name → type string, such as { qty: 'double', legs: 'list<Order>' }
+   * @param {string} name - such as 'Order', or a qualified 'shop.Order'
+   * @param {Record<string, string>} fields - field name → type string, such as { qty: 'double', lines: 'list<Line>' }
    * @returns {this}
    */
   registerType(name, fields) {

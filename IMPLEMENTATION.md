@@ -433,7 +433,7 @@ This preserves V8's JIT profile for built-in function dispatch. The `id >= 128` 
 
 ### Overloads
 
-A function or method is registered either by signature (`clamp(double, double, double): double`, `Order.notional(double): double`) or by name and arity, which types every parameter, the receiver and the result `dyn`. Internally, `_functions` and `_methods` store `Map<name, [{id, impl, arity, receiver, params, result, untyped}]>`. Two overloads clash when their arities match and either is untyped or their receivers and parameters are equal. The checker resolves a call against them by type and records the chosen `overloadId` on the node; the compiler emits `CALL` with it. A custom function of a built-in's name is tried before the built-in.
+A function or method is registered either by signature (`clamp(double, double, double): double`, `Order.total(double): double`) or by name and arity, which types every parameter, the receiver and the result `dyn`. Internally, `_functions` and `_methods` store `Map<name, [{id, impl, arity, receiver, params, result, untyped}]>`. Two overloads clash when their arities match and either is untyped or their receivers and parameters are equal. The checker resolves a call against them by type and records the chosen `overloadId` on the node; the compiler emits `CALL` with it. A custom function of a built-in's name is tried before the built-in.
 
 ### Object Types and Lazy Resolution
 

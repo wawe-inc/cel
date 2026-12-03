@@ -110,7 +110,7 @@ const env = new Environment({
 
 The parse limits are enforced at **parse time** and throw `ParseError`. `maxCost` is enforced at evaluation and throws `EvaluationError` (see [Limits](#limits-and-untrusted-expressions)).
 
-`homogeneousAggregateLiterals`, as cel-go's option of that name, refuses a list or map literal whose elements, keys or values are of more than one type: `[position.asset, position.qty]` is a `CheckError` rather than a `list<dyn>`. `dyn` and an empty literal fit any type.
+`homogeneousAggregateLiterals`, as cel-go's option of that name, refuses a list or map literal whose elements, keys or values are of more than one type: `[stock.sku, stock.qty]` is a `CheckError` rather than a `list<dyn>`. `dyn` and an empty literal fit any type.
 
 ### `env.registerVariable(name, type)`
 
@@ -119,13 +119,13 @@ The name is an identifier: `a.b` would be read as the field `b` of `a`.
 Declare a variable of a type. Calling this at least once enables **strict mode**: a reference to an undeclared variable throws `CompileError`.
 
 ```js
-env.registerVariable('equity', 'double')
+env.registerVariable('credit', 'double')
 env.registerVariable('orders', 'list<Order>')
-env.registerVariable('captured', 'map<string, double>')
+env.registerVariable('counters', 'map<string, double>')
 env.registerVariable('anything', 'dyn')
 ```
 
-A type is written as a string (see [Types](#types)). An expression may only do with a variable what its type allows: `equity * 2.0` checks, `equity * 2` and `equity.contains("1")` throw `CheckError`. Values are not checked against their declared types at evaluation: a value of another type makes the operations on it fail there.
+A type is written as a string (see [Types](#types)). An expression may only do with a variable what its type allows: `credit * 2.0` checks, `credit * 2` and `credit.contains("1")` throw `CheckError`. Values are not checked against their declared types at evaluation: a value of another type makes the operations on it fail there.
 
 `int` and `uint` are both `BigInt` at runtime. In an environment, arithmetic the checker finds to be of uints, `type()` of a uint and the uint results of the `math.bit*` functions run as uint wherever the values come from; without one, only uint literals and `uint()` results are tracked. A `dyn` holding a `BigInt` takes whichever of the two the call it meets needs: `math.max(d, 1)` with `d` of 2^64−1 is typed `int` though it is no int64. Declare such values with their type rather than `dyn` where it matters.
 
@@ -137,11 +137,11 @@ Register an object type: a value of the activation (a plain object or a `Map`) w
 
 ```js
 env
-  .registerType('Order', { id: 'string', qty: 'double', status: 'string', legs: 'list<Leg>' })
-  .registerType('Leg', { price: 'double' })
+  .registerType('Order', { id: 'string', qty: 'double', status: 'string', lines: 'list<Line>' })
+  .registerType('Line', { price: 'double' })
   .registerVariable('orders', 'list<Order>')
 
-env.check('orders.exists(o, o.legs[0].price > 1.0)')  // → 'bool'
+env.check('orders.exists(o, o.lines[0].price > 1.0)')  // → 'bool'
 env.check('orders[0].qtty')                            // throws CheckError: no field 'qtty' on Order
 ```
 
@@ -153,7 +153,7 @@ Register a custom function typed by its signature: `name(params): result`, or `r
 
 ```js
 env.registerFunction('clamp(double, double, double): double', (v, lo, hi) => Math.min(Math.max(v, lo), hi))
-env.registerFunction('Order.notional(double): double', (order, price) => order.qty * price)
+env.registerFunction('Order.total(double): double', (order, price) => order.qty * price)
 env.registerFunction('fin.round2(double): double', (v) => Math.round(v * 100) / 100)
 env.registerFunction('firstOr(list<A>, A): A', (list, fallback) => (list.length ? list[0] : fallback))
 ```
@@ -277,16 +277,16 @@ const result = evaluate(bytecode, { x: 1n }, config.functionTable)
 import { Environment } from '@wawe-inc/cel'
 
 const env = new Environment({ limits: { maxAstNodes: 500, maxCost: 1_000_000 }, library: { exclude: ['matches'] } })
-  .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double' })
+  .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', placedAt: 'double' })
   .registerVariable('orders', 'list<Order>')
   .registerVariable('start', 'double')
 
-env.check('orders.exists(o, o.submittedAt >= start && o.type == "STOP")')  // → 'bool'
+env.check('orders.exists(o, o.placedAt >= start && o.type == "GIFT")')  // → 'bool'
 
-const placedSince = env.program('orders.filter(o, o.submittedAt >= start).size()')
+const placedSince = env.program('orders.filter(o, o.placedAt >= start).size()')
 placedSince({
   start: 100,
-  orders: [{ id: 'a', type: 'STOP', status: 'NEW', qty: 1, submittedAt: 120 }],
+  orders: [{ id: 'a', type: 'GIFT', status: 'NEW', qty: 1, placedAt: 120 }],
 })  // → 1n
 ```
 
@@ -318,7 +318,7 @@ A type is written as a string:
 
 The checker follows CEL's standard overloads:
 
-- Arithmetic takes two operands of one numeric type: `double * int` is refused, `double * 2.0` is not. Comparisons take any two numbers: `equity > 3` checks. A decimal takes an int or a uint as well, exactly, and a double as a double: `qty * 2` of a decimal `qty` is a decimal, `qty * 1.5` a double.
+- Arithmetic takes two operands of one numeric type: `double * int` is refused, `double * 2.0` is not. Comparisons take any two numbers: `credit > 3` checks. A decimal takes an int or a uint as well, exactly, and a double as a double: `qty * 2` of a decimal `qty` is a decimal, `qty * 1.5` a double.
 - The two branches of `?:` are of one type; `null` stands for an object, an optional or `dyn`.
 - A list or map literal of mixed elements is a `list<dyn>` or `map<…, dyn>`, or a `CheckError` with `homogeneousAggregateLiterals`.
 - A map's key, in a declared type as in a literal, is an `int`, `uint`, `bool` or `string`: `registerVariable('m', 'map<decimal, int>')` throws `EnvironmentError`.
@@ -446,7 +446,7 @@ What the VM gives back is in its own forms: a decimal as its string (in a list, 
 
 `hasValue`, `value`, `orValue` and `or` take an optional; `null` is none. `[optional.of(1)]` is a list holding an optional; only an element marked `?` is unwrapped.
 
-Selecting from an optional is optional selection: `account.?positions[0].qty` is none if there are no positions, and so is `m.?a.b` if `a` has no `b`. Selecting a field of an optional that holds no map or object is an error, as is `value()` of none. `has(o.f)` of an optional is `false` for none.
+Selecting from an optional is optional selection: `order.?lines[0].qty` is none if the order has no lines, and so is `m.?a.b` if `a` has no `b`. Selecting a field of an optional that holds no map or object is an error, as is `value()` of none. `has(o.f)` of an optional is `false` for none.
 
 ---
 
@@ -511,7 +511,7 @@ A field whose name is no identifier is quoted in backticks: ``headers.`content-t
 | `opt.optMap(x, expr)` / `opt.optFlatMap(x, expr)` | See [Optional Types](#optional-types) |
 | `cel.bind(x, val, body)` | Binds `x` to `val` and evaluates `body` |
 
-A macro of one variable over a map iterates its keys; one of two takes each key with its value, as `captured.all(k, v, v >= 0.0)`. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
+A macro of one variable over a map iterates its keys; one of two takes each key with its value, as `counters.all(k, v, v >= 0.0)`. Loops nest freely: an inner loop's variable never hides an outer one's except by name.
 
 ---
 
@@ -640,11 +640,11 @@ The decimal extension adds a type, `decimal`, for amounts that must be exact: `0
 
 ```js
 const env = new Environment()
-  .registerType('Position', { qty: 'decimal', price: 'decimal' })
-  .registerVariable('position', 'Position')
+  .registerType('Stock', { qty: 'decimal', price: 'decimal' })
+  .registerVariable('stock', 'Stock')
 
-env.run('position.qty * position.price', { position: { qty: '3', price: '0.1' } })        // '0.3'
-env.run('position.qty * position.price == 0.3', { position: { qty: '3', price: '0.1' } }) // true
+env.run('stock.qty * stock.price', { stock: { qty: '3', price: '0.1' } })        // '0.3'
+env.run('stock.qty * stock.price == 0.3', { stock: { qty: '3', price: '0.1' } }) // true
 ```
 
 | Operation | Result |
@@ -665,7 +665,7 @@ A decimal keeps 100 significant digits at most; a longer one is an error. An exp
 
 `decimal()` reads digits, a point and an exponent: decimal.js also reads hexadecimal, binary and octal (`"0x10"`), `_` between digits, `Infinity` and `NaN`, in none of which an amount is written, so `isDecimal()` is false of them. Two things decimal.js does are refused, as they would let an expression run long: a remainder whose whole quotient needs more than 34 digits, which General Decimal Arithmetic calls division impossible, and a value of more than 100 digits. Every other operation takes about as long whatever its operands: an operand too small to change a sum stands in as the least value that rounds alike, so `decimal("1e6000") + decimal("1e-6000")` is no slower than `1 + 1`.
 
-No literal is a decimal: `decimal("0.1")` makes one, as a declared field or variable reads one. A decimal is no map key, and has no fields. In an environment, a map or an object the host gave that holds declared decimals, timestamps or durations is not compared whole (`position == positions[0]` is a `CheckError`): they would be compared as the host wrote them, `'1.0'` unequal to `'1'`, so compare them one by one. One compares with `null` and `optional.none()`, and what the expression built itself compares whole (`{"a": duration("1s")} == {"a": duration("1000ms")}`). `distinct()` and the `sets` functions over objects, and `format`'s `%s` of a map or an object, take them as the host wrote them.
+No literal is a decimal: `decimal("0.1")` makes one, as a declared field or variable reads one. A decimal is no map key, and has no fields. In an environment, a map or an object the host gave that holds declared decimals, timestamps or durations is not compared whole (`position == stocks[0]` is a `CheckError`): they would be compared as the host wrote them, `'1.0'` unequal to `'1'`, so compare them one by one. One compares with `null` and `optional.none()`, and what the expression built itself compares whole (`{"a": duration("1s")} == {"a": duration("1000ms")}`). `distinct()` and the `sets` functions over objects, and `format`'s `%s` of a map or an object, take them as the host wrote them.
 
 CEL has no decimal type; the extension is this library's own, and leaves the rest of the language as it is: its overloads apply where an operand is or holds a decimal, so `dyn + 1` is an `int` as before. `library: { exclude: ['decimal', 'isDecimal'] }` leaves its functions out.
 

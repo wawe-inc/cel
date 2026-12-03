@@ -46,13 +46,13 @@ First release as `@wawe-inc/cel`, a fork of cel-vm 1.0.6.
 - **Type checking.** Every expression compiled in an `Environment` is type-checked against its declarations; a call or operator no overload of which takes its arguments throws `CheckError` with the line and column of the node.
 - `env.check(src)` returns the type of an expression's result, such as `'bool'` or `'list<Order>'`.
 - `env.registerType(name, fields)` declares object types; `registerVariable` takes any CEL type string: `list<Order>`, `map<string, double>`, `optional<int>`.
-- `registerFunction` and `registerMethod` take a signature, `'clamp(double, double, double): double'` or `'Order.notional(double): double'`, with type parameters and overloads of one arity; a name may be qualified, as `fin.round2`.
+- `registerFunction` and `registerMethod` take a signature, `'clamp(double, double, double): double'` or `'Order.total(double): double'`, with type parameters and overloads of one arity; a name may be qualified, as `fin.round2`.
 - `limits.maxCost` bounds one evaluation: a loop's pass costs the instructions of its body, a string, list, bytes, map or object an operation builds or reads whole costs its size, and deep comparisons every element they compare; 1,000,000 is a few milliseconds of work.
 - The `library` option narrows the built-in functions, methods and macros expressions may call, by `include` or `exclude`.
 - Type identifiers are values: `type(x) == int`.
 - `map(x, pred, f)`, the three-argument map macro.
 - `optional.value()` and `optional.or()`.
-- The rest of cel-spec's optionals: `optMap` and `optFlatMap`, `{?key: value}` map entries, and selection or indexing of an optional, which chains as `.?` and `[?]` do: `account.?positions[0].qty`.
+- The rest of cel-spec's optionals: `optMap` and `optFlatMap`, `{?key: value}` map entries, and selection or indexing of an optional, which chains as `.?` and `[?]` do: `order.?lines[0].qty`.
 - `format` takes every clause of cel-spec's strings extension: `%f` and `%e` with a precision, `%b`, `%o`, `%x`, `%X`, and `%s` of lists, maps, bytes, timestamps and durations.
 - `s.reverse()`, `s.lastIndexOf(sub, offset)` and the negation of a duration.
 - cel-spec's two-variable comprehensions: `all`, `exists` and `existsOne` of an index and element or a key and value, `transformList` and `transformMap`.

@@ -14,9 +14,9 @@ What the fork adds:
 - **A cost limit.** `limits.maxCost` bounds one evaluation: a loop's pass costs its body's instructions and a value built or read whole its size, so nested loops, doubled values and deep comparisons stop within milliseconds.
 - **A library subset.** `library: { include }` or `{ exclude }` narrows the functions, methods and macros expressions may call, such as leaving out `matches`, whose regular expressions no limit can interrupt.
 - **Sealed objects.** An expression reads only own properties of the objects it is given: nothing of a prototype is reachable.
-- **Exact decimals.** An extension type, `decimal`, behaves as decimal.js does at 34 significant digits, rounded half up: `position.qty * position.price == 0.3` holds where doubles would miss it, and a declared decimal reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal` as it is.
+- **Exact decimals.** An extension type, `decimal`, behaves as decimal.js does at 34 significant digits, rounded half up: `stock.qty * stock.price == 0.3` holds where doubles would miss it, and a declared decimal reads the host's string (`'5000.25'`) or its decimal.js or Prisma `Decimal` as it is.
 - **Values in the host's forms.** A value declared `decimal`, `timestamp` or `duration` may be a string as JSON or a database gives it (`'1.5s'`, an RFC 3339 string, nanoseconds since the epoch), a `Date` or a `BigInt`: it is read as one where an expression reads it.
-- **The rest of CEL.** Nanosecond timestamps and durations, optional chaining (`account.?positions[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`captured.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order, and cel-go's `homogeneousAggregateLiterals` option.
+- **The rest of CEL.** Nanosecond timestamps and durations, optional chaining (`order.?lines[0].qty`), `optMap` and `optFlatMap`, `{?key: value}` entries, two-variable comprehensions (`counters.all(k, v, v >= 0.0)`, `transformMap`), cel-go's lists and sets extensions (`orders.sortBy(o, o.at).slice(0, 3)`), `math.sqrt`, every `format` clause, base64, quoted field names, and cel-spec's precedence and string order, and cel-go's `homogeneousAggregateLiterals` option.
 - **Fixes.** Nested comprehensions read the right variables, `filter` and `map` run in linear time, type names are values (`type(x) == int`), and unbound variables are errors: 1,600 of the 1,744 ported cel-spec tests pass, where cel-vm passed 911 of its 1,060.
 
 ## Install
@@ -34,21 +34,21 @@ const env = new Environment({
   limits: { maxAstNodes: 1_000, maxDepth: 32, maxCost: 1_000_000 },
   library: { exclude: ['matches', 'dyn'] },
 })
-  .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double' })
-  .registerType('Account', { equity: 'double', cash: 'double' })
-  .registerVariable('account', 'Account')
+  .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', placedAt: 'double' })
+  .registerType('Customer', { credit: 'double', spent: 'double' })
+  .registerVariable('customer', 'Customer')
   .registerVariable('orders', 'list<Order>')
   .registerVariable('start', 'double')
 
-env.check('orders.exists(o, o.submittedAt >= start && o.type == "STOP")')  // → 'bool'
-env.check('account.equity * 1.05')                                        // → 'double'
-env.check('account.equty > 1.0')     // throws CheckError: no field 'equty' on Account at 1:8
-env.check('account.equity * 2 > 1.0') // throws CheckError: no such overload: double * int at 1:16
+env.check('orders.exists(o, o.placedAt >= start && o.type == "GIFT")')  // → 'bool'
+env.check('customer.credit * 1.05')                                    // → 'double'
+env.check('customer.credt > 1.0')      // throws CheckError: no field 'credt' on Customer at 1:9
+env.check('customer.credit * 2 > 1.0') // throws CheckError: no such overload: double * int at 1:17
 
-const stopsSince = env.program('orders.filter(o, o.submittedAt >= start && o.type == "STOP").size()')
-stopsSince({
-  account: { equity: 10_000, cash: 5_000 },
-  orders: [{ id: 'a', type: 'STOP', status: 'NEW', qty: 1, submittedAt: 120 }],
+const giftsSince = env.program('orders.filter(o, o.placedAt >= start && o.type == "GIFT").size()')
+giftsSince({
+  customer: { credit: 10_000, spent: 5_000 },
+  orders: [{ id: 'a', type: 'GIFT', status: 'NEW', qty: 1, placedAt: 120 }],
   start: 100,
 })  // → 1n
 ```
@@ -62,8 +62,8 @@ An `Environment` holds the declarations expressions are checked and evaluated ag
 | Method | |
 |--------|---|
 | `registerVariable(name, type)` | a variable of a type: `'double'`, `'list<Order>'`, `'map<string, double>'`, `'dyn'` |
-| `registerType(name, fields)` | an object type: `{ qty: 'double', legs: 'list<Leg>' }` |
-| `registerFunction(signature, impl)` | a typed function: `'clamp(double, double, double): double'`, or a method: `'Order.notional(double): double'` |
+| `registerType(name, fields)` | an object type: `{ qty: 'double', lines: 'list<Line>' }` |
+| `registerFunction(signature, impl)` | a typed function: `'clamp(double, double, double): double'`, or a method: `'Order.total(double): double'` |
 | `registerFunction(name, arity, impl)` | a function of `dyn` arguments |
 | `registerMethod(…)` | a method, by signature or by name and arity |
 | `registerConstant(name, type, value)` | a constant substituted at compile time |
@@ -132,7 +132,7 @@ cel eval '<base64>' --vars '{"x": 42}'                           # → true
 - **Functions:** `size`, `int`, `uint`, `double`, `decimal`, `isDecimal`, `string`, `bool`, `bytes`, `type`, `dyn`, `timestamp`, `duration`
 - **String methods:** `contains`, `startsWith`, `endsWith`, `matches`, `size`, `lowerAscii`/`toLowerCase`, `upperAscii`/`toUpperCase`, `trim`, `split`, `substring`, `indexOf`, `lastIndexOf`, `charAt`, `reverse`, `replace`, `join`, `format` (`%s %d %f %e %b %o %x %X`), `strings.quote`, `base64.encode`, `base64.decode`
 - **Lists and sets:** `sort`, `sortBy`, `slice`, `reverse`, `distinct`, `flatten`, `lists.range`, `sets.contains`, `sets.equivalent`, `sets.intersects`
-- **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`captured.all(k, v, v >= 0.0)`)
+- **Macros:** `all`, `exists`, `exists_one`/`existsOne`, `filter`, `map` (two or three arguments), `has`, `optMap`, `optFlatMap`, `cel.bind`, and the two-variable `all`, `exists`, `existsOne`, `transformList`, `transformMap` (`counters.all(k, v, v >= 0.0)`)
 - **Optionals:** `optional.of`, `optional.ofNonZeroValue`, `optional.none`, `hasValue`, `value`, `orValue`, `or`, `[?x]` and `{?k: x}` entries, chaining through `.?` and `[?]`
 - **Field names:** an identifier, or any name in backticks: ``headers.`content-type` ``
 - **Timestamps and durations:** arithmetic, comparisons, `getFullYear`, `getMonth`, `getDayOfMonth`, `getDate`, `getDayOfWeek`, `getDayOfYear`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, with time zones

@@ -440,7 +440,7 @@ describe('fourth review', () => {
     assert.throws(() => run('optional.ofNonZeroValue(1/0).hasValue()'), /division by zero/)
     assert.throws(() => run('size([?optional.of(1/0)])'), /division by zero/)
     assert.throws(() => run('optional.of(1).orValue(1/0)'), /division by zero/)
-    assert.throws(() => run('optional.of(captured["missing"]).hasValue() ? "allow" : "deny"', { captured: {} }), /no such key/)
+    assert.throws(() => run('optional.of(counters["missing"]).hasValue() ? "allow" : "deny"', { counters: {} }), /no such key/)
   })
 
   it('optionals compare by their values', () => {
@@ -577,7 +577,7 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.throws(() => run('optional.of(1)["a"]'), /cannot index/)
     assert.equal(run('has(dyn(5).a)'), false)
     assert.equal(run('dyn(5).?a.hasValue()'), false)
-    const env = new Environment().registerType('Pos', { qty: 'double' }).registerVariable('p', 'optional<Pos>')
+    const env = new Environment().registerType('Box', { qty: 'double' }).registerVariable('p', 'optional<Box>')
     assert.equal(env.check('p.qty'), 'optional<double>')
     assert.equal(env.check('has(p.qty)'), 'bool')
   })
@@ -638,16 +638,16 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
 
   it('two-variable comprehensions take a list\'s indices or a map\'s keys with their values, typed', () => {
     const env = new Environment()
-      .registerVariable('captured', 'map<string, double>')
-      .registerVariable('legs', 'list<string>')
-    assert.equal(env.check('captured.all(k, v, v >= 0.0)'), 'bool')
-    assert.equal(env.check('captured.transformMap(k, v, v * 2.0)'), 'map<string, double>')
-    assert.equal(env.check('legs.transformList(i, s, i > 0, s.size())'), 'list<int>')
-    assert.equal(env.check('legs.transformMap(i, s, s)'), 'map<int, string>')
-    assert.throws(() => env.check('captured.exists(k, v, k == 1)'), /no such overload/)
-    assert.throws(() => env.check('legs.all(i, i, true)'), /must differ/)
-    assert.deepEqual(env.run('captured.transformMap(k, v, k != "b", v * 2.0)', { captured: { a: 1, b: 2 } }), new Map([['a', 2]]))
-    assert.equal(env.run('legs.existsOne(i, s, i == 1 && s == "y")', { legs: ['x', 'y'] }), true)
+      .registerVariable('counters', 'map<string, double>')
+      .registerVariable('lines', 'list<string>')
+    assert.equal(env.check('counters.all(k, v, v >= 0.0)'), 'bool')
+    assert.equal(env.check('counters.transformMap(k, v, v * 2.0)'), 'map<string, double>')
+    assert.equal(env.check('lines.transformList(i, s, i > 0, s.size())'), 'list<int>')
+    assert.equal(env.check('lines.transformMap(i, s, s)'), 'map<int, string>')
+    assert.throws(() => env.check('counters.exists(k, v, k == 1)'), /no such overload/)
+    assert.throws(() => env.check('lines.all(i, i, true)'), /must differ/)
+    assert.deepEqual(env.run('counters.transformMap(k, v, k != "b", v * 2.0)', { counters: { a: 1, b: 2 } }), new Map([['a', 2]]))
+    assert.equal(env.run('lines.existsOne(i, s, i == 1 && s == "y")', { lines: ['x', 'y'] }), true)
   })
 
   it('no program inserts into a map it did not make, and a map\'s keys and values are charged as they are listed', () => {

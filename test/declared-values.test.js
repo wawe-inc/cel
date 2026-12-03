@@ -6,41 +6,41 @@ import assert from 'node:assert/strict'
 import DecimalJs from 'decimal.js'
 import { Environment, CheckError } from '../src/index.js'
 
-// a name nothing is captured under reads 0, as a host may want
-class Captured extends Map {
+// a counter never set reads 0, as a host may want
+class Counters extends Map {
   has() { return true }
   get(name) { return super.get(name) ?? '0' }
 }
 
 const env = new Environment({ limits: { maxCost: 100_000 } })
-  .registerType('Position', { qty: 'decimal', price: 'decimal', openedAt: 'timestamp', held: 'duration', marks: 'list<decimal>' })
-  .registerVariable('position', 'Position')
-  .registerVariable('positions', 'list<Position>')
-  .registerVariable('captured', 'map<string, decimal>')
+  .registerType('Stock', { qty: 'decimal', price: 'decimal', receivedAt: 'timestamp', shelfLife: 'duration', discounts: 'list<decimal>' })
+  .registerVariable('stock', 'Stock')
+  .registerVariable('stocks', 'list<Stock>')
+  .registerVariable('counters', 'map<string, decimal>')
   .registerVariable('clock', 'timestamp')
   .registerVariable('start', 'timestamp')
   .registerVariable('limit', 'decimal')
-  .registerVariable('ladder', 'list<list<decimal>>')
+  .registerVariable('grid', 'list<list<decimal>>')
   .registerFunction('fee(decimal): decimal', d => (Number(d) * 0.001).toFixed(3))
 
 const activation = {
-  position: { qty: '3', price: '0.1', openedAt: '1751378410000000001', held: '1.5s', marks: ['1.10', '2', '0.333'] },
-  positions: [{ qty: '50', price: '100', openedAt: '2025-07-01T13:00:00Z', held: '90000000000', marks: [] }],
-  captured: new Captured([['qty', '50']]),
+  stock: { qty: '3', price: '0.1', receivedAt: '1751378410000000001', shelfLife: '1.5s', discounts: ['1.10', '2', '0.333'] },
+  stocks: [{ qty: '50', price: '100', receivedAt: '2025-07-01T13:00:00Z', shelfLife: '90000000000', discounts: [] }],
+  counters: new Counters([['qty', '50']]),
   clock: '1751378460000000000',
   start: new Date(1751378400000),
   limit: 100n,
-  ladder: [['1', '2'], ['3']],
+  grid: [['1', '2'], ['3']],
 }
 const run = (src, extra = {}) => env.run(src, { ...activation, ...extra })
 
 describe('declared values: decimals', () => {
   it('reads a field, a variable and a map\'s value from their strings', () => {
-    assert.equal(run('position.qty * position.price'), '0.3')
-    assert.equal(run('position.qty * position.price == 0.3'), true)
-    assert.equal(run('captured.qty / 2'), '25')
-    assert.equal(run('captured["qty"] + 1'), '51')
-    assert.equal(run('positions[0].qty <= captured.qty / 2'), false)
+    assert.equal(run('stock.qty * stock.price'), '0.3')
+    assert.equal(run('stock.qty * stock.price == 0.3'), true)
+    assert.equal(run('counters.qty / 2'), '25')
+    assert.equal(run('counters["qty"] + 1'), '51')
+    assert.equal(run('stocks[0].qty <= counters.qty / 2'), false)
   })
   it('takes a bigint or a number as well', () => {
     assert.equal(run('limit + 0.5'), 100.5)
@@ -48,30 +48,30 @@ describe('declared values: decimals', () => {
     assert.equal(run('limit', { limit: 0.25 }), '0.25')
   })
   it('keeps what a Map subclass gives for a name it does not hold', () => {
-    assert.equal(run('captured.missing'), '0')
-    assert.equal(run('captured.missing + 1'), '1')
+    assert.equal(run('counters.missing'), '0')
+    assert.equal(run('counters.missing + 1'), '1')
   })
   it('reads a map\'s values as a loop takes them', () => {
-    assert.equal(run('captured.all(k, v, v > 0)'), true)
-    assert.deepEqual(run('captured.transformMap(k, v, v * 2)'), new Map([['qty', '100']]))
+    assert.equal(run('counters.all(k, v, v > 0)'), true)
+    assert.deepEqual(run('counters.transformMap(k, v, v * 2)'), new Map([['qty', '100']]))
   })
   it('reads a list of them whole, however deep', () => {
-    assert.deepEqual(run('position.marks.sort()'), ['0.333', '1.1', '2'])
-    assert.equal(run('math.greatest(position.marks)'), '2')
-    assert.equal(run('decimal("1.1") in position.marks'), true)
-    assert.deepEqual(run('ladder.map(l, l.map(d, d * 2))'), [['2', '4'], ['6']])
+    assert.deepEqual(run('stock.discounts.sort()'), ['0.333', '1.1', '2'])
+    assert.equal(run('math.greatest(stock.discounts)'), '2')
+    assert.equal(run('decimal("1.1") in stock.discounts'), true)
+    assert.deepEqual(run('grid.map(l, l.map(d, d * 2))'), [['2', '4'], ['6']])
   })
   it('reads one through an optional', () => {
-    assert.equal(run('position.?qty.orValue(decimal("0")) + 1'), '4')
-    assert.equal(run('captured.?qty.value() + 1'), '51')
+    assert.equal(run('stock.?qty.orValue(decimal("0")) + 1'), '4')
+    assert.equal(run('counters.?qty.value() + 1'), '51')
   })
   it('gives a custom function its string and reads the one it returns', () => {
-    assert.equal(run('fee(captured.qty * 1000) + 1'), '51')
+    assert.equal(run('fee(counters.qty * 1000) + 1'), '51')
   })
   it('refuses what is no decimal where it is read', () => {
-    assert.throws(() => run('position.qty + 1', { position: { ...activation.position, qty: 'many' } }), /not a decimal/)
-    assert.throws(() => run('position.qty + 1', { position: { ...activation.position, qty: true } }), /a decimal is a string/)
-    assert.throws(() => run('position.marks.size() > 0 && position.marks[0] > 0', { position: { ...activation.position, marks: ['1', 'x'] } }), /not a decimal/)
+    assert.throws(() => run('stock.qty + 1', { stock: { ...activation.stock, qty: 'many' } }), /not a decimal/)
+    assert.throws(() => run('stock.qty + 1', { stock: { ...activation.stock, qty: true } }), /a decimal is a string/)
+    assert.throws(() => run('stock.discounts.size() > 0 && stock.discounts[0] > 0', { stock: { ...activation.stock, discounts: ['1', 'x'] } }), /not a decimal/)
   })
   it('charges the string it reads', () => {
     const tight = new Environment({ limits: { maxCost: 1000 } }).registerVariable('d', 'decimal')
@@ -81,15 +81,15 @@ describe('declared values: decimals', () => {
 
 describe('declared values: timestamps and durations', () => {
   it('reads nanoseconds since the epoch, a Date and an RFC 3339 string', () => {
-    assert.equal(run('string(position.openedAt)'), '2025-07-01T14:00:10.000000001Z')
+    assert.equal(run('string(stock.receivedAt)'), '2025-07-01T14:00:10.000000001Z')
     assert.equal(run('string(clock - start)'), '60s')
-    assert.equal(run('positions[0].openedAt < position.openedAt'), true)
+    assert.equal(run('stocks[0].receivedAt < stock.receivedAt'), true)
     assert.equal(run('clock', { clock: 1751378460000000000n }).ms, 1751378460000)
   })
   it('reads a duration string and nanoseconds', () => {
-    assert.equal(run('position.held.getMilliseconds()'), 500n)
-    assert.equal(run('string(positions[0].held)'), '90s')
-    assert.equal(run('position.held == duration("1500ms")', { position: { ...activation.position, held: 1500000000n } }), true)
+    assert.equal(run('stock.shelfLife.getMilliseconds()'), 500n)
+    assert.equal(run('string(stocks[0].shelfLife)'), '90s')
+    assert.equal(run('stock.shelfLife == duration("1500ms")', { stock: { ...activation.stock, shelfLife: 1500000000n } }), true)
   })
   it('takes the VM\'s own forms as they are', () => {
     assert.equal(run('string(clock)', { clock: { __celTimestamp: true, ms: 0, ns: 5 } }), '1970-01-01T00:00:00.000000005Z')
@@ -100,23 +100,23 @@ describe('declared values: timestamps and durations', () => {
     assert.throws(() => run('clock > start', { clock: new Date(NaN) }), /timestamp overflow/)
     assert.throws(() => run('clock > start', { clock: '999999999999999999999999' }), /timestamp overflow/)
     assert.throws(() => run('clock > start', { clock: { __celTimestamp: true, ms: 0, ns: 1000000 } }), /a timestamp is/)
-    assert.throws(() => run('position.held > duration("1s")', { position: { ...activation.position, held: 'long' } }), /cannot parse/)
+    assert.throws(() => run('stock.shelfLife > duration("1s")', { stock: { ...activation.stock, shelfLife: 'long' } }), /cannot parse/)
   })
 })
 
 describe('declared values: objects of a decimal library', () => {
-  const money = new Environment().registerVariable('cash', 'decimal').registerVariable('fees', 'list<decimal>')
+  const money = new Environment().registerVariable('spent', 'decimal').registerVariable('fees', 'list<decimal>')
   it('reads a decimal.js Decimal, or any object whose toString writes a decimal', () => {
-    assert.equal(money.run('cash * 2', { cash: new DecimalJs('5000.125') }), '10000.25')
+    assert.equal(money.run('spent * 2', { spent: new DecimalJs('5000.125') }), '10000.25')
     class Money { constructor(v) { this.v = v } toString() { return this.v } }
-    assert.equal(money.run('cash + 1', { cash: new Money('0.5') }), '1.5')
+    assert.equal(money.run('spent + 1', { spent: new Money('0.5') }), '1.5')
     assert.deepEqual(money.run('fees.map(f, f * 2)', { fees: [new DecimalJs('0.1'), '0.2', 3n] }), ['0.2', '0.4', '6'])
   })
   it('refuses a plain object, a Date or a list as one', () => {
-    assert.throws(() => money.run('cash > 0', { cash: { value: '1' } }), /a decimal is a string of its digits/)
-    assert.throws(() => money.run('cash > 0', { cash: new Date(0) }), /a decimal is a string of its digits/)
-    assert.throws(() => money.run('cash > 0', { cash: ['1'] }), /a decimal is a string of its digits/)
-    assert.throws(() => money.run('cash > 0', { cash: new DecimalJs(NaN) }), /not a decimal/)
+    assert.throws(() => money.run('spent > 0', { spent: { value: '1' } }), /a decimal is a string of its digits/)
+    assert.throws(() => money.run('spent > 0', { spent: new Date(0) }), /a decimal is a string of its digits/)
+    assert.throws(() => money.run('spent > 0', { spent: ['1'] }), /a decimal is a string of its digits/)
+    assert.throws(() => money.run('spent > 0', { spent: new DecimalJs(NaN) }), /not a decimal/)
   })
 })
 
@@ -151,27 +151,27 @@ describe('declared values: what they cost', () => {
 
 describe('declared values: compared whole', () => {
   it('refuses to compare a map or an object that holds them whole, whose spellings the host chose', () => {
-    assert.throws(() => env.check('position == positions[0]'), CheckError)
-    assert.throws(() => env.check('position in positions'), /cannot compare Position whole/)
-    assert.throws(() => env.check('captured == {"qty": decimal("50")}'), /cannot compare map<string, decimal> whole/)
+    assert.throws(() => env.check('stock == stocks[0]'), CheckError)
+    assert.throws(() => env.check('stock in stocks'), /cannot compare Stock whole/)
+    assert.throws(() => env.check('counters == {"qty": decimal("50")}'), /cannot compare map<string, decimal> whole/)
   })
   it('refuses one the host gave however the expression passed it on', () => {
-    assert.throws(() => env.check('[position] == positions'), /cannot compare list<Position> whole/)
-    assert.throws(() => env.check('cel.bind(p, position, p == positions[0])'), /cannot compare Position whole/)
-    assert.throws(() => env.check('positions.exists(p, p == position)'), /cannot compare Position whole/)
-    assert.throws(() => env.check('{"a": position} == {"a": position}'), /cannot compare map<string, Position> whole/)
+    assert.throws(() => env.check('[stock] == stocks'), /cannot compare list<Stock> whole/)
+    assert.throws(() => env.check('cel.bind(p, stock, p == stocks[0])'), /cannot compare Stock whole/)
+    assert.throws(() => env.check('stocks.exists(p, p == stock)'), /cannot compare Stock whole/)
+    assert.throws(() => env.check('{"a": stock} == {"a": stock}'), /cannot compare map<string, Stock> whole/)
   })
   it('compares what they hold one by one, and a list of decimals whole', () => {
-    assert.equal(run('position.qty == positions[0].qty'), false)
-    assert.equal(run('position.marks == [decimal("1.1"), decimal("2"), decimal("0.333")]'), true)
-    assert.equal(run('"qty" in captured'), true)
+    assert.equal(run('stock.qty == stocks[0].qty'), false)
+    assert.equal(run('stock.discounts == [decimal("1.1"), decimal("2"), decimal("0.333")]'), true)
+    assert.equal(run('"qty" in counters'), true)
   })
   it('compares one with null or optional.none(), which hold nothing to compare', () => {
-    assert.equal(run('position != null'), true)
-    assert.equal(run('positions.exists(p, p == null)'), false)
-    assert.equal(run('null in positions'), false)
-    assert.equal(run('positions[?5] == optional.none()'), true)
-    assert.equal(run('optional.none() != positions[?0]'), true)
+    assert.equal(run('stock != null'), true)
+    assert.equal(run('stocks.exists(p, p == null)'), false)
+    assert.equal(run('null in stocks'), false)
+    assert.equal(run('stocks[?5] == optional.none()'), true)
+    assert.equal(run('optional.none() != stocks[?0]'), true)
   })
   it('compares whole what the expression made itself', () => {
     assert.equal(run('{"a": duration("1s")} == {"a": duration("1000ms")}'), true)

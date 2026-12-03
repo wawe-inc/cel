@@ -2,16 +2,16 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { run } from '../src/index.js'
 
-const account = { equity: 10.5, id: 'a' }
+const customer = { credit: 10.5, id: 'a' }
 
 describe('an object of the activation is read by its own properties only', () => {
   it('refuses inherited ones', () => {
-    assert.throws(() => run('account.toString', { account }), /no such field: 'toString'/)
-    assert.throws(() => run('account.hasOwnProperty', { account }), /no such field/)
-    assert.throws(() => run('account["toString"]', { account }), /no such key/)
-    assert.equal(run('"toString" in account', { account }), false)
-    assert.equal(run('has(account.toString)', { account }), false)
-    assert.equal(run('account?.toString.hasValue()', { account }), false)
+    assert.throws(() => run('customer.toString', { customer }), /no such field: 'toString'/)
+    assert.throws(() => run('customer.hasOwnProperty', { customer }), /no such field/)
+    assert.throws(() => run('customer["toString"]', { customer }), /no such key/)
+    assert.equal(run('"toString" in customer', { customer }), false)
+    assert.equal(run('has(customer.toString)', { customer }), false)
+    assert.equal(run('customer?.toString.hasValue()', { customer }), false)
   })
 
   it('refuses the length of a list as a field', () => {
@@ -29,17 +29,17 @@ describe('an object of the activation is read by its own properties only', () =>
 
 describe('an object of the activation is a map', () => {
   it('by index, in, size and iteration', () => {
-    assert.equal(run('account["equity"]', { account }), 10.5)
-    assert.equal(run('"equity" in account', { account }), true)
-    assert.equal(run('size(account)', { account }), 2n)
-    assert.deepEqual(run('account.map(k, k)', { account }), ['equity', 'id'])
-    assert.equal(run('type(account)', { account }), 'map')
+    assert.equal(run('customer["credit"]', { customer }), 10.5)
+    assert.equal(run('"credit" in customer', { customer }), true)
+    assert.equal(run('size(customer)', { customer }), 2n)
+    assert.deepEqual(run('customer.map(k, k)', { customer }), ['credit', 'id'])
+    assert.equal(run('type(customer)', { customer }), 'map')
   })
 
   it('equal to a map of the same entries', () => {
-    assert.equal(run('account == {"equity": 10.5, "id": "a"}', { account }), true)
-    assert.equal(run('{"id": "a", "equity": 10.5} == account', { account }), true)
-    assert.equal(run('account == {"equity": 10.5}', { account }), false)
+    assert.equal(run('customer == {"credit": 10.5, "id": "a"}', { customer }), true)
+    assert.equal(run('{"id": "a", "credit": 10.5} == customer', { customer }), true)
+    assert.equal(run('customer == {"credit": 10.5}', { customer }), false)
   })
 })
 
@@ -50,10 +50,10 @@ describe('a Map is looked up by its own has and get', () => {
   }
 
   it('so a subclass may give every key a value', () => {
-    const captured = new Defaulting([['qty', 50]])
-    assert.equal(run('captured.qty', { captured }), 50)
-    assert.equal(run('captured.nope', { captured }), 0)
-    assert.equal(run('captured["nope"]', { captured }), 0)
+    const counters = new Defaulting([['qty', 50]])
+    assert.equal(run('counters.qty', { counters }), 50)
+    assert.equal(run('counters.nope', { counters }), 0)
+    assert.equal(run('counters["nope"]', { counters }), 0)
   })
 
   it('a key of another numeric type equal to one of its keys finds it', () => {

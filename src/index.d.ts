@@ -201,7 +201,7 @@ export class Environment {
    * name types registered later; a function taking it as a receiver must be registered after it.
    *
    * @param name - type name, such as `Order`
-   * @param fields - field name → type string, such as `{ qty: 'double', legs: 'list<Order>' }`
+   * @param fields - field name → type string, such as `{ qty: 'double', lines: 'list<Line>' }`
    */
   registerType(name: string, fields: Record<string, CelType>): this;
 

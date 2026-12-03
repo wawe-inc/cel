@@ -2,20 +2,20 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { Environment, CheckError, CompileError, EnvironmentError, compile, run } from '../src/index.js'
 
-function trading() {
+function shop() {
   return new Environment()
-    .registerType('Account', { id: 'string', equity: 'double', cash: 'double', leverage: 'int' })
-    .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', submittedAt: 'double', legs: 'list<Order>' })
-    .registerType('Position', { assetId: 'string', side: 'string', qty: 'double' })
-    .registerType('Facts', { winRate: 'double', fills: 'int', trades: 'list<Trade>' })
-    .registerType('Trade', { orderId: 'string', realized: 'double' })
+    .registerType('Customer', { id: 'string', credit: 'double', spent: 'double', tier: 'int' })
+    .registerType('Order', { id: 'string', type: 'string', status: 'string', qty: 'double', placedAt: 'double', lines: 'list<Order>' })
+    .registerType('Stock', { sku: 'string', bin: 'string', qty: 'double' })
+    .registerType('Stats', { ratio: 'double', visits: 'int', returns: 'list<Return>' })
+    .registerType('Return', { orderId: 'string', refund: 'double' })
     .registerVariable('clock', 'double')
     .registerVariable('start', 'double')
-    .registerVariable('captured', 'map<string, double>')
-    .registerVariable('account', 'Account')
+    .registerVariable('counters', 'map<string, double>')
+    .registerVariable('customer', 'Customer')
     .registerVariable('orders', 'list<Order>')
-    .registerVariable('positions', 'list<Position>')
-    .registerVariable('facts', 'Facts')
+    .registerVariable('stocks', 'list<Stock>')
+    .registerVariable('stats', 'Stats')
 }
 
 function refuses(env, src, pattern) {
@@ -23,55 +23,55 @@ function refuses(env, src, pattern) {
 }
 
 describe('type checker — result types', () => {
-  const env = trading()
+  const env = shop()
   const cases = [
-    ['account.equity > 1.0', 'bool'],
-    ['account.equity * 2.0', 'double'],
-    ['account.leverage * 2', 'int'],
+    ['customer.credit > 1.0', 'bool'],
+    ['customer.credit * 2.0', 'double'],
+    ['customer.tier * 2', 'int'],
     ['size(orders)', 'int'],
     ['orders.size()', 'int'],
     ['clock - start', 'double'],
-    ['account', 'Account'],
+    ['customer', 'Customer'],
     ['orders[0]', 'Order'],
-    ['orders[0].legs', 'list<Order>'],
+    ['orders[0].lines', 'list<Order>'],
     ['orders.map(o, o.qty)', 'list<double>'],
     ['orders.map(o, o.qty > 1.0, o.id)', 'list<string>'],
     ['orders.filter(o, o.status == "NEW")', 'list<Order>'],
     ['orders.exists_one(o, o.qty > 1.0)', 'bool'],
-    ['facts.trades.map(t, t.realized).exists(r, r > 0.0)', 'bool'],
-    ['captured.qty', 'double'],
-    ['captured["qty"]', 'double'],
-    ['"qty" in captured', 'bool'],
-    ['cel.bind(e, account.equity, e * e)', 'double'],
-    ['size(positions) == 0 ? 0.0 : positions[0].qty', 'double'],
-    ['type(account.equity)', 'type'],
-    ['type(account.equity) == double', 'bool'],
-    ['has(account.equity)', 'bool'],
-    ['math.abs(account.equity)', 'double'],
+    ['stats.returns.map(t, t.refund).exists(r, r > 0.0)', 'bool'],
+    ['counters.qty', 'double'],
+    ['counters["qty"]', 'double'],
+    ['"qty" in counters', 'bool'],
+    ['cel.bind(e, customer.credit, e * e)', 'double'],
+    ['size(stocks) == 0 ? 0.0 : stocks[0].qty', 'double'],
+    ['type(customer.credit)', 'type'],
+    ['type(customer.credit) == double', 'bool'],
+    ['has(customer.credit)', 'bool'],
+    ['math.abs(customer.credit)', 'double'],
     ['math.max(1, 2)', 'int'],
-    ['math.greatest(1.0, account.equity)', 'double'],
-    ['math.greatest(1, account.equity)', 'dyn'],
+    ['math.greatest(1.0, customer.credit)', 'double'],
+    ['math.greatest(1, customer.credit)', 'dyn'],
     ['math.least([1.0, 2.0])', 'double'],
-    ['string(account.equity)', 'string'],
-    ['int(account.equity) * 2', 'int'],
-    ['double(facts.fills) * 1.5', 'double'],
-    ['optional.of(account.equity)', 'optional<double>'],
+    ['string(customer.credit)', 'string'],
+    ['int(customer.credit) * 2', 'int'],
+    ['double(stats.visits) * 1.5', 'double'],
+    ['optional.of(customer.credit)', 'optional<double>'],
     ['optional.of(1).value() + 1', 'int'],
-    ['account?.equity', 'optional<double>'],
-    ['account?.equity.orValue(0.0)', 'double'],
+    ['customer?.credit', 'optional<double>'],
+    ['customer?.credit.orValue(0.0)', 'double'],
     ['orders[?0]', 'optional<Order>'],
-    ['captured[?"qty"].hasValue()', 'bool'],
+    ['counters[?"qty"].hasValue()', 'bool'],
     ['[1, 2.0]', 'list<dyn>'],
     ['[1, 2]', 'list<int>'],
     ['[]', 'list<dyn>'],
     ['{"a": 1.0}', 'map<string, double>'],
-    ['[account, null]', 'list<Account>'],
-    ['account.id.startsWith("a")', 'bool'],
-    ['account.id.split(",")', 'list<string>'],
+    ['[customer, null]', 'list<Customer>'],
+    ['customer.id.startsWith("a")', 'bool'],
+    ['customer.id.split(",")', 'list<string>'],
     ['["a", "b"].join(",")', 'string'],
     ['timestamp("2026-01-01T00:00:00Z") + duration("1h")', 'timestamp'],
     ['duration("1h").getMinutes()', 'int'],
-    ['dyn(account) == 1', 'bool'],
+    ['dyn(customer) == 1', 'bool'],
   ]
   for (const [src, type] of cases) {
     it(`${src} is ${type}`, () => assert.equal(env.check(src), type))
@@ -79,55 +79,55 @@ describe('type checker — result types', () => {
 })
 
 describe('type checker — refusals', () => {
-  const env = trading()
+  const env = shop()
 
   it('a field an object type has not', () => {
-    refuses(env, 'account.equty > 1.0', /no field 'equty' on Account/)
+    refuses(env, 'customer.equty > 1.0', /no field 'equty' on Customer/)
   })
 
   it('a field behind short-circuiting the sample would never reach', () => {
-    refuses(env, 'false && account.nope > 1.0', /no field 'nope'/)
+    refuses(env, 'false && customer.nope > 1.0', /no field 'nope'/)
     refuses(env, 'orders.exists(o, o.status == "CANCELED" && o.nope > 1.0)', /no field 'nope' on Order/)
-    refuses(env, 'true || account.equity * 2 > 1.0', /no such overload: double \* int/)
+    refuses(env, 'true || customer.credit * 2 > 1.0', /no such overload: double \* int/)
   })
 
   it('arithmetic over int and double', () => {
-    refuses(env, 'account.equity * 2', /no such overload: double \* int/)
+    refuses(env, 'customer.credit * 2', /no such overload: double \* int/)
     refuses(env, '1 + 1.0', /no such overload: int \+ double/)
   })
 
   it('branches of different types', () => {
-    refuses(env, 'positions[0].side == "LONG" ? 1.0 : "x"', /branches must be of one type/)
+    refuses(env, 'stocks[0].bin == "LONG" ? 1.0 : "x"', /branches must be of one type/)
   })
 
   it('a condition that is no bool', () => {
-    refuses(env, 'account.equity ? 1 : 2', /condition must be bool/)
+    refuses(env, 'customer.credit ? 1 : 2', /condition must be bool/)
     refuses(env, 'orders.exists(o, o)', /condition of 'exists' must be bool, got Order/)
   })
 
   it('a comparison with null of a value that is never null', () => {
-    refuses(env, 'facts.winRate == null', /double == null_type/)
+    refuses(env, 'stats.ratio == null', /double == null_type/)
   })
 
   it('prototype properties', () => {
-    refuses(env, 'account.toString', /no field 'toString'/)
+    refuses(env, 'customer.toString', /no field 'toString'/)
     refuses(env, 'orders.length', /cannot select field 'length' from list<Order>/)
-    refuses(env, 'account.constructor', /not allowed/)
+    refuses(env, 'customer.constructor', /not allowed/)
   })
 
   it('a method of the wrong receiver', () => {
-    refuses(env, 'account.equity.contains("1")', /no matching overload for 'double.contains\(string\)'/)
+    refuses(env, 'customer.credit.contains("1")', /no matching overload for 'double.contains\(string\)'/)
     refuses(env, '[1, 2].join(",")', /no matching overload for 'list<int>.join\(string\)'/)
   })
 
   it('an unknown function or method', () => {
     refuses(env, 'nope(1)', /unknown function 'nope'/)
-    refuses(env, 'account.id.nope()', /unknown method 'nope'/)
+    refuses(env, 'customer.id.nope()', /unknown method 'nope'/)
   })
 
   it('iteration over what is no list or map', () => {
-    refuses(env, 'account.equity.all(x, true)', /cannot iterate over double/)
-    refuses(env, 'account.all(x, true)', /cannot iterate over Account/)
+    refuses(env, 'customer.credit.all(x, true)', /cannot iterate over double/)
+    refuses(env, 'customer.all(x, true)', /cannot iterate over Customer/)
   })
 
   it('macro shapes', () => {
@@ -136,8 +136,8 @@ describe('type checker — refusals', () => {
     refuses(env, 'orders.filter(o, i, true)', /takes 2 arguments, got 3/)
     refuses(env, 'orders.all(o, o, true)', /must differ/)
     refuses(env, 'orders.map(o, true, o.id, 1)', /takes 2 or 3 arguments, got 4/)
-    refuses(env, 'has(account)', /must be a field selection/)
-    refuses(env, 'has(account.nope)', /no field 'nope'/)
+    refuses(env, 'has(customer)', /must be a field selection/)
+    refuses(env, 'has(customer.nope)', /no field 'nope'/)
   })
 
   it('a map literal keyed by what may not key a map', () => {
@@ -150,41 +150,41 @@ describe('type checker — refusals', () => {
 
   it('a refusal carries where it is', () => {
     try {
-      env.check('account.equity > 0.0 && account.equty > 1.0')
+      env.check('customer.credit > 0.0 && customer.credt > 1.0')
       assert.fail('expected a CheckError')
     } catch (e) {
       assert.ok(e instanceof CheckError)
       assert.equal(e.line, 1)
-      assert.equal(e.col, 32)
-      assert.match(e.message, /at 1:32$/)
+      assert.equal(e.col, 34)
+      assert.match(e.message, /at 1:34$/)
     }
   })
 })
 
 describe('type checker — evaluation agrees', () => {
-  const env = trading()
+  const env = shop()
   const activation = {
     clock: 1751378460,
     start: 1751378400,
-    captured: new Map([['qty', 50]]),
-    account: { id: 'a', equity: 10100, cash: 5000, leverage: 2n },
+    counters: new Map([['qty', 50]]),
+    customer: { id: 'a', credit: 10100, spent: 5000, tier: 2n },
     orders: [
-      { id: 'o1', type: 'STOP', status: 'NEW', qty: 25, submittedAt: 1751378450, legs: [] },
-      { id: 'o2', type: 'MARKET', status: 'FILLED', qty: 50, submittedAt: 1751378390, legs: [] },
+      { id: 'o1', type: 'GIFT', status: 'NEW', qty: 25, placedAt: 1751378450, lines: [] },
+      { id: 'o2', type: 'STANDARD', status: 'SHIPPED', qty: 50, placedAt: 1751378390, lines: [] },
     ],
-    positions: [{ assetId: 'AAPL', side: 'LONG', qty: 25 }],
-    facts: { winRate: 0.5, fills: 3n, trades: [{ orderId: 'o2', realized: 10 }] },
+    stocks: [{ sku: 'SKU-1', bin: 'A1', qty: 25 }],
+    stats: { ratio: 0.5, visits: 3n, returns: [{ orderId: 'o2', refund: 10 }] },
   }
 
   it('reads declared objects as given', () => {
-    assert.equal(env.run('positions[0].qty <= captured.qty / 2.0', activation), true)
-    assert.equal(env.run('orders.filter(o, o.submittedAt >= start).map(o, o.id)', activation)[0], 'o1')
-    assert.equal(env.run('orders.exists(o, o.submittedAt >= start && o.type == "STOP" && o.status == "NEW")', activation), true)
+    assert.equal(env.run('stocks[0].qty <= counters.qty / 2.0', activation), true)
+    assert.equal(env.run('orders.filter(o, o.placedAt >= start).map(o, o.id)', activation)[0], 'o1')
+    assert.equal(env.run('orders.exists(o, o.placedAt >= start && o.type == "GIFT" && o.status == "NEW")', activation), true)
     assert.equal(env.run('clock - start', activation), 60)
   })
 
   it('a field missing at runtime is an evaluation error, not a check error', () => {
-    assert.throws(() => env.run('positions[1].qty > 1.0', activation), /index out of bounds/)
+    assert.throws(() => env.run('stocks[1].qty > 1.0', activation), /index out of bounds/)
   })
 })
 
@@ -246,15 +246,15 @@ describe('registerType', () => {
 
   it('takes fields of types registered later', () => {
     const env = new Environment()
-      .registerType('Order', { legs: 'list<Leg>' })
-      .registerType('Leg', { price: 'double' })
+      .registerType('Order', { lines: 'list<Line>' })
+      .registerType('Line', { price: 'double' })
       .registerVariable('o', 'Order')
-    assert.equal(env.check('o.legs[0].price'), 'double')
+    assert.equal(env.check('o.lines[0].price'), 'double')
   })
 
   it('refuses at compile time a type that is never registered', () => {
-    const env = new Environment().registerType('Order', { leg: 'Leg' }).registerVariable('o', 'Order')
-    assert.throws(() => env.check('o'), (e) => e instanceof EnvironmentError && /unknown type 'Leg'/.test(e.message))
+    const env = new Environment().registerType('Order', { line: 'Line' }).registerVariable('o', 'Order')
+    assert.throws(() => env.check('o'), (e) => e instanceof EnvironmentError && /unknown type 'Line'/.test(e.message))
   })
 
   it('takes a type that refers to itself', () => {
@@ -289,11 +289,11 @@ describe('registerFunction with a signature', () => {
   it('registers a method by its receiver', () => {
     const env = new Environment()
       .registerType('Order', { qty: 'double' })
-      .registerFunction('Order.notional(double): double', (o, price) => o.qty * price)
+      .registerFunction('Order.total(double): double', (o, price) => o.qty * price)
       .registerFunction('string.shout(): string', (s) => s.toUpperCase() + '!')
       .registerVariable('o', 'Order')
-    assert.equal(env.check('o.notional(2.0)'), 'double')
-    assert.equal(env.run('o.notional(2.0)', { o: { qty: 3 } }), 6)
+    assert.equal(env.check('o.total(2.0)'), 'double')
+    assert.equal(env.run('o.total(2.0)', { o: { qty: 3 } }), 6)
     assert.equal(env.run('"hi".shout()'), 'HI!')
     assert.throws(() => env.check('1.0.shout()'), CheckError)
   })
@@ -404,10 +404,10 @@ describe('qualified names', () => {
 
 describe('type checker — homogeneousAggregateLiterals', () => {
   const env = new Environment({ homogeneousAggregateLiterals: true })
-    .registerType('Position', { qty: 'double', asset: 'string' })
-    .registerVariable('position', 'Position')
+    .registerType('Stock', { qty: 'double', sku: 'string' })
+    .registerVariable('stock', 'Stock')
   it('refuses a literal of more than one type', () => {
-    assert.throws(() => env.check('[position.asset, position.qty]'), /elements of a list literal must be of one type, got string and double/)
+    assert.throws(() => env.check('[stock.sku, stock.qty]'), /elements of a list literal must be of one type, got string and double/)
     assert.throws(() => env.check('[1, 2.0]'), /got int and double/)
     assert.throws(() => env.check('{"a": 1, "b": "x"}'), /values of a map literal/)
     assert.throws(() => env.check('{1: "a", "b": "c"}'), /keys of a map literal/)
@@ -415,7 +415,7 @@ describe('type checker — homogeneousAggregateLiterals', () => {
   it('lets dyn and an empty literal fit any', () => {
     assert.equal(env.check('[[1], []]'), 'list<dyn>')
     assert.equal(env.check('[dyn(1), "a"]'), 'list<dyn>')
-    assert.equal(env.check('[position, null]'), 'list<Position>')
+    assert.equal(env.check('[stock, null]'), 'list<Stock>')
   })
   it('holds each part to the type of those before it, whatever their order', () => {
     assert.equal(env.check('[dyn(1), 1, "a"]'), 'list<dyn>')

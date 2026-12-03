@@ -67,9 +67,9 @@ const typed = new Environment({
 })
   .registerType('Order', { qty: 'double', status: 'string' })
   .registerVariable('orders', 'list<Order>')
-  .registerVariable('captured', 'map<string, double>')
+  .registerVariable('counters', 'map<string, double>')
   .registerFunction('clamp(double, double, double): double', (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi))
-  .registerFunction('Order.notional(double): double', (o: { qty: number }, price: number) => o.qty * price)
+  .registerFunction('Order.total(double): double', (o: { qty: number }, price: number) => o.qty * price)
   .registerMethod('string.shout(): string', (s: string) => s.toUpperCase())
 
 const resultType: string = typed.check('orders.exists(o, o.qty > 1.0)')
@@ -79,8 +79,8 @@ const narrowed = new Environment({ library: { include: ['size', 'exists'] } })
 // --- Decimals and values in the host's forms ---
 
 const money = new Environment({ homogeneousAggregateLiterals: true })
-  .registerType('Position', { qty: 'decimal', openedAt: 'timestamp' })
-  .registerVariable('position', 'Position')
-const notional: unknown = money.run('position.qty * 2', { position: { qty: '1.5', openedAt: '1751378410000000000' } })
+  .registerType('Stock', { qty: 'decimal', receivedAt: 'timestamp' })
+  .registerVariable('stock', 'Stock')
+const total: unknown = money.run('stock.qty * 2', { stock: { qty: '1.5', receivedAt: '1751378410000000000' } })
 const opened: CelTimestamp = { __celTimestamp: true, ms: 1751378410000, ns: 1 }
 const held: CelDuration = { __celDuration: true, ms: 1500 }
