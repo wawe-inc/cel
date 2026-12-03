@@ -28,6 +28,7 @@ Bytecode an earlier version wrote no longer decodes, as the format is now versio
 
 - Loops run a third faster under Bun and Node (`l.exists(v, v > 3)` 46% faster under Bun, `l.all(v, v >= 0)` over 100 elements 42% under Node): the element goes straight to the loop's variable, and one instruction ends a pass, storing its step and jumping back, so a pass runs half the instructions it did. As a pass costs the instructions of its body, it costs about half as much: `orders.all(o, o.qty > 0)` over 100 orders costs 606 where it cost 1,212, so a `maxCost` admits about twice the passes, and `estimateCost` is as much lower.
 - Under Bun, every instruction is dispatched through a jump table, where JavaScriptCore compared the opcode with the cases one by one: indexing, field access and list literals run a tenth faster.
+- An operator of literals folds to a constant however deep it is: `x * (60 * 60 * 24)` multiplies by one constant, where only the innermost operator folded.
 - The bytecode format is version 3, of the new loop instructions.
 - Compiling in an environment takes half the time: `env.program()`, `env.run()` and `env.check()` build the program the VM runs from the compiler's output, where they wrote bytecode only to read it back, and `compile()` writes the bytes when asked for them. `compile(src, { debugInfo: true })` outside an environment is cached apart from `compile(src)`.
 

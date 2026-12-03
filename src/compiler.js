@@ -336,27 +336,6 @@ export function compile(ast, options = {}) {
   const compScopeStack = []
   let localCount = 0
 
-  // Numeric result-type cache for specialized arithmetic opcode emission.
-  // Keyed by Binary AST node; populated after emission (or constant folding)
-  // so parent Binary nodes can chain type inference through nested
-  // expressions (e.g. `1 + 2 * 3` — inner '*' folds to an int constant and
-  // the outer '+' still sees the sub-expression as 'int').
-  // TODO: migrate to checker when type-inference pass lands
-  const resultKind = new Map()
-
-  function inferNumericType(node) {
-    if (node.type === 'IntLit')   return 'int'
-    if (node.type === 'UintLit')  return 'uint'
-    if (node.type === 'FloatLit') return 'double'
-    if (node.type === 'Binary')   return resultKind.get(node) || null
-    if (node.type === 'Unary' && node.op === '-') {
-      const inner = inferNumericType(node.operand)
-      // Uint negation is an error at runtime, so don't claim a typed result.
-      return inner === 'int' || inner === 'double' ? inner : null
-    }
-    return null  // Ident/Call/etc. — conservative fallback to generic opcode
-  }
-
   function lookupCompVar(name) {
     for (let i = compScopeStack.length - 1; i >= 0; i--) {
       const scope = compScopeStack[i]
@@ -467,31 +446,15 @@ export function compile(ast, options = {}) {
           emit(OP.CALL, node.overloadId, 1)
           break
         }
+        const folded = litValue(node)
+        if (folded !== null) {
+          emitFoldedConst(folded)
+          break
+        }
         if (op === '!') {
-          // Constant fold: !BoolLit
-          if (operand.type === 'BoolLit') {
-            const idx = addConst(TAG_BOOL, !operand.value)
-            emit(OP.PUSH_CONST, idx)
-            break
-          }
           compileNode(operand)
           emit(OP.NOT)
         } else if (op === '-') {
-          // Constant fold: unary minus on literal (skip if result overflows int64)
-          if (operand.type === 'IntLit') {
-            const neg = -operand.value
-            if (neg >= -(2n ** 63n) && neg <= 2n ** 63n - 1n) {
-              const idx = addConst(TAG_INT64, neg)
-              emit(OP.PUSH_CONST, idx)
-              break
-            }
-            // overflow — fall through to emit NEG opcode so VM can report the error
-          }
-          if (operand.type === 'FloatLit') {
-            const idx = addConst(TAG_DOUBLE, -operand.value)
-            emit(OP.PUSH_CONST, idx)
-            break
-          }
           compileNode(operand)
           emit(OP.NEG)
         } else {
@@ -667,15 +630,9 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // Constant folding for two numeric or bool literals
-    const folded = tryFoldBinary(op, left, right)
+    const folded = litValue(node)
     if (folded !== null) {
       emitFoldedConst(folded)
-      // Record result kind so parent Binary can propagate typed-opcode emission
-      // across folded sub-expressions (e.g. `1 + 2 * 3` where the inner mul folds).
-      if (folded.tag === TAG_INT64)       resultKind.set(node, 'int')
-      else if (folded.tag === TAG_UINT64) resultKind.set(node, 'uint')
-      else if (folded.tag === TAG_DOUBLE) resultKind.set(node, 'double')
       return
     }
 
@@ -687,21 +644,8 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // General binary: compile both operands then emit opcode.
-    // When both operand numeric types are statically known, emit a typed
-    // opcode that inlines the single relevant arithmetic branch in the VM,
-    // eliminating the typeof-chain in celAdd/celMul.
     compileNode(left)
     compileNode(right)
-
-    const lk = inferNumericType(left)
-    const rk = inferNumericType(right)
-    if (lk !== null && lk === rk) {
-      if (op === '+' && lk === 'double') { emit(OP.ADD_DOUBLE); resultKind.set(node, 'double'); return }
-      if (op === '*' && lk === 'double') { emit(OP.MUL_DOUBLE); resultKind.set(node, 'double'); return }
-      if (op === '+' && lk === 'int')    { emit(OP.ADD_INT);    resultKind.set(node, 'int');    return }
-    }
-
     emitBinaryOp(op)
   }
 
@@ -811,7 +755,9 @@ export function compile(ast, options = {}) {
     return null
   }
 
-  // Extract literal value from AST node (returns {tag, value} or null)
+  // The value of a literal, or of an operator of them that folds ({tag, value}), or null: `60 * 60 * 24` is one
+  // constant. An operator's is kept, as each operator above asks again.
+  const folds = new Map()
   function litValue(node) {
     switch (node.type) {
       case 'NullLit':   return { tag: TAG_NULL,   value: null }
@@ -820,6 +766,21 @@ export function compile(ast, options = {}) {
       case 'UintLit':   return { tag: TAG_UINT64, value: node.value }
       case 'FloatLit':  return { tag: TAG_DOUBLE, value: node.value }
       case 'StringLit': return { tag: TAG_STRING, value: node.value }
+      case 'Binary': {
+        if (!folds.has(node)) folds.set(node, node.overloadId === undefined ? tryFoldBinary(node.op, node.left, node.right) : null)
+        return folds.get(node)
+      }
+      case 'Unary': {
+        if (folds.has(node)) return folds.get(node)
+        const v = node.overloadId === undefined ? litValue(node.operand) : null
+        // the negation of the least int overflows, an error the VM reports
+        const folded = v === null ? null
+          : node.op === '!' ? (v.tag === TAG_BOOL ? { tag: TAG_BOOL, value: !v.value } : null)
+            : v.tag === TAG_INT64 ? (v.value === -(2n ** 63n) ? null : { tag: TAG_INT64, value: -v.value })
+              : v.tag === TAG_DOUBLE ? { tag: TAG_DOUBLE, value: -v.value } : null
+        folds.set(node, folded)
+        return folded
+      }
       default:          return null
     }
   }

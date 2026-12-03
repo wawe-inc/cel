@@ -2844,22 +2844,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
       // Emitted by the compiler when both operand numeric types are statically
       // known. Skips the typeof-chain dispatch in celAdd/celMul. Error
       // propagation still requires isError checks at the top of each case.
-      case 47 /* ADD_DOUBLE */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { uintFlags[sp] = 0; break }
-        if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
-        stack[sp] = a + b
-        uintFlags[sp] = 0
-        break
-      }
-      case 48 /* MUL_DOUBLE */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { uintFlags[sp] = 0; break }
-        if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
-        stack[sp] = a * b
-        uintFlags[sp] = 0
-        break
-      }
       case 52 /* ADD_UINT */: case 53 /* SUB_UINT */: case 54 /* MUL_UINT */: case 55 /* DIV_UINT */: case 56 /* MOD_UINT */: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
@@ -2878,14 +2862,6 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
         cost += spent
         { uintFlags[sp] = 0; break }
-      }
-      case 49 /* ADD_INT */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { uintFlags[sp] = 0; break }
-        if (isError(b)) { stack[sp] = b; uintFlags[sp] = 0; break }
-        stack[sp] = checkIntOverflow(a + b)
-        uintFlags[sp] = 0
-        break
       }
 
       // ── Comparison ────────────────────────────────────────────────────────
@@ -3293,20 +3269,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       }
 
       // ── Typed arithmetic (compile-time specialization) ────────────────────
-      case 47 /* ADD_DOUBLE */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { break }
-        if (isError(b)) { stack[sp] = b; break }
-        stack[sp] = a + b
-        break
-      }
-      case 48 /* MUL_DOUBLE */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { break }
-        if (isError(b)) { stack[sp] = b; break }
-        stack[sp] = a * b
-        break
-      }
       case 52 /* ADD_UINT */: case 53 /* SUB_UINT */: case 54 /* MUL_UINT */: case 55 /* DIV_UINT */: case 56 /* MOD_UINT */: {
         const b = stack[sp--]
         stack[sp] = celUintArith(op, stack[sp], b)
@@ -3320,13 +3282,6 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
       case 65 /* ADAPT */: {
         stack[sp] = adaptOp(operand, stack[sp], consts, maxCost - cost, maxCost)
         cost += spent
-        break
-      }
-      case 49 /* ADD_INT */: {
-        const b = stack[sp--]; const a = stack[sp]
-        if (isError(a)) { break }
-        if (isError(b)) { stack[sp] = b; break }
-        stack[sp] = checkIntOverflow(a + b)
         break
       }
 

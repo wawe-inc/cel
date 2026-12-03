@@ -32,7 +32,6 @@ export const OP = {
   ITER_INIT: 32, ITER_NEXT: 33, ITER_POP: 34, LOAD_LOCAL: 35, STORE_LOCAL: 36,
   OPT_SELECT: 37, OPT_NONE: 38, OPT_OF: 39, OPT_OR_VALUE: 40, OPT_CHAIN: 41,
   LOGICAL_AND: 42, LOGICAL_OR: 43, OPT_INDEX: 44, OPT_HAS_VALUE: 45, OPT_OF_NON_ZERO: 46,
-  ADD_DOUBLE: 47, MUL_DOUBLE: 48, ADD_INT: 49,
   LOAD_VAR_OR_TYPE: 50, OPT_ELEMENT: 51,
   ADD_UINT: 52, SUB_UINT: 53, MUL_UINT: 54, DIV_UINT: 55, MOD_UINT: 56, AS_UINT: 57,
   ACCUM_LIST: 58, ACCUM_DONE: 60,
@@ -47,7 +46,8 @@ export const OP = {
 };
 
 const MAX_OP = Math.max(...Object.values(OP));
-// an opcode no longer made (JUMP_IF_FALSE 5, JUMP_IF_TRUE 6, POW 14, XOR 23, APPEND 59) is no opcode at all
+// an opcode no longer made (JUMP_IF_FALSE 5, JUMP_IF_TRUE 6, POW 14, XOR 23, ADD_DOUBLE 47, MUL_DOUBLE 48, ADD_INT 49,
+// APPEND 59) is no opcode at all
 const KNOWN_OPS = new Set(Object.values(OP));
 
 // What each opcode pops and pushes; BUILD_LIST, BUILD_MAP and CALL pop as their operand says, and the
@@ -63,7 +63,6 @@ for (const [ops, pops, pushes] of [
     OP.ACCUM_DONE, OP.ADAPT], 1, 1],
   [[OP.ADD, OP.SUB, OP.MUL, OP.DIV, OP.MOD, OP.EQ, OP.NEQ, OP.LT, OP.LE, OP.GT, OP.GE,
     OP.INDEX, OP.IN, OP.OPT_OR_VALUE, OP.LOGICAL_AND, OP.LOGICAL_OR, OP.OPT_INDEX,
-    OP.ADD_DOUBLE, OP.MUL_DOUBLE, OP.ADD_INT,
     OP.ADD_UINT, OP.SUB_UINT, OP.MUL_UINT, OP.DIV_UINT, OP.MOD_UINT], 2, 1],
   [[OP.INSERT], 3, 1],
   [[OP.ITER_NEXT, OP.ITER_NEXT2], 1, 1],

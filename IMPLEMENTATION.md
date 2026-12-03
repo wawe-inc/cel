@@ -172,7 +172,7 @@ The compiler internally uses `{op, operands}` objects for ergonomic emit/patch, 
 
 **Variable pre-resolution.** Before compiling, the compiler walks the entire AST and collects all external variable names (excluding comprehension-bound names). It sorts them alphabetically and assigns each an integer index. At compile time every `LOAD_VAR` instruction carries that index. At runtime, variable access is `vars[i]` — a single array lookup with no string comparison.
 
-**Constant folding.** When both operands of an arithmetic or comparison node are literals, the compiler evaluates the result at compile time and emits a single `PUSH_CONST` instruction. `1 + 2` becomes `PUSH_CONST 3`. `!true` becomes `PUSH_CONST false`. Constants are deduplicated in the pool. Strings fold for `==` and `!=` only: their order is by code point, which the VM's comparison has and JavaScript's `<` has not.
+**Constant folding.** When both operands of an arithmetic or comparison node are literals, or fold to one, the compiler evaluates the result at compile time and emits a single `PUSH_CONST` instruction (`litValue`, which keeps what each node folded to, as each operator above it asks again). `1 + 2 * 3` becomes `PUSH_CONST 7`, `x * (60 * 60 * 24)` multiplies by `86400`, and `!true` becomes `PUSH_CONST false`. An operation that would fail (an overflow, `-9223372036854775808 % -1` among them, or a division by zero) is left to the evaluation, which reports it. Constants are deduplicated in the pool. Strings fold for `==` and `!=` only: their order is by code point, which the VM's comparison has and JavaScript's `<` has not. A test folds random trees of literals and holds each to the value the VM gives the same tree of `dyn()` literals, which do not fold. cel-vm folded one level, and emitted `ADD_INT`, `ADD_DOUBLE` and `MUL_DOUBLE`, which skip the checks of a value's kind, where both operands were literals or folded: as those now fold whole, the opcodes are gone.
 
 **Short-circuit jumps.** `a && b` compiles to: push `a`, `JUMP_IF_FALSE_K` (peek, do not pop) to the exit label, pop `a`, push `b`. If `a` is false the right side is never evaluated. `||` uses `JUMP_IF_TRUE_K` symmetrically.
 
@@ -216,7 +216,7 @@ A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` stor
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 
-**Opcode set** is 66 opcodes; the numbers of `POW` (14) and `XOR` (23), which cel-vm's `**` and `^` compiled to, of `JUMP_IF_FALSE` (5) and `JUMP_IF_TRUE` (6), which nothing compiled to, and of `APPEND` (59), which `LOOP_APPEND` replaced, are left unused, and decoding refuses them:
+**Opcode set** is 63 opcodes; the numbers of `POW` (14) and `XOR` (23), which cel-vm's `**` and `^` compiled to, of `JUMP_IF_FALSE` (5) and `JUMP_IF_TRUE` (6), which nothing compiled to, of `ADD_DOUBLE` (47), `MUL_DOUBLE` (48) and `ADD_INT` (49), which folding left nothing to, and of `APPEND` (59), which `LOOP_APPEND` replaced, are left unused, and decoding refuses them:
 
 | Category | Opcodes |
 |----------|---------|
@@ -231,7 +231,7 @@ The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) t
 | Iteration | `ITER_INIT`, `ITER_NEXT`, `ITER_INIT2`, `ITER_NEXT2`, `ITER_POP`, `LOAD_LOCAL`, `STORE_LOCAL`, `ACCUM_LIST`, `ACCUM_MAP`, `INSERT`, `ACCUM_DONE` |
 | End of a pass | `LOOP_AND`, `LOOP_OR`, `LOOP_IF`, `LOOP_STORE`, `LOOP_APPEND` |
 | Optionals | `OPT_NONE`, `OPT_OF`, `OPT_OR_VALUE`, `OPT_CHAIN`, `OPT_INDEX`, `OPT_HAS_VALUE`, `OPT_OF_NON_ZERO`, `OPT_ELEMENT` |
-| Typed arithmetic | `ADD_INT`, `ADD_DOUBLE`, `MUL_DOUBLE`, `ADD_UINT`, `SUB_UINT`, `MUL_UINT`, `DIV_UINT`, `MOD_UINT`, `AS_UINT` |
+| uint arithmetic | `ADD_UINT`, `SUB_UINT`, `MUL_UINT`, `DIV_UINT`, `MOD_UINT`, `AS_UINT` |
 | Values of the host | `ADAPT` |
 
 `LOGICAL_AND` and `LOGICAL_OR` implement CEL's commutative error semantics: `error && false = false`, `error || true = true`. A right side that is no bool becomes an error before they combine, so neither returns a value of another kind. They combine two values on the stack with proper error propagation, replacing the earlier `JUMP → POP` pattern that discarded left-side errors. `LOOP_AND` and `LOOP_OR` combine the accumulator with the step's value as they do.
@@ -371,7 +371,7 @@ A tree-walker looks up `activation['fieldName']` (a string hash lookup) every ti
 
 ### Constant folding
 
-Literal subexpressions are evaluated at compile time. The runtime never sees them — they become a single `PUSH_CONST` instruction.
+Literal subexpressions, however deep, are evaluated at compile time. The runtime never sees them — they become a single `PUSH_CONST` instruction.
 
 ### Short-circuit via jump instructions
 

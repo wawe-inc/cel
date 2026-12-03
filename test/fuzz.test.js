@@ -1,13 +1,13 @@
 // Random expressions of a typed environment, held to what the library promises of any expression: it checks or
 // is refused with an error of the library's own, it evaluates to a value or an EvaluationError and nothing else, its
 // time follows its cost, the estimate of its cost is no less than what it spends over data within the sizes given,
-// and analyze(), validate() and an environment made of toJSON() agree with check(). A run in CI tries ten thousand;
-// CEL_FUZZ_RUNS and CEL_FUZZ_SEED try more, or others.
+// and analyze(), validate() and an environment made of toJSON() agree with check(); and literals fold to what they
+// evaluate to. A run in CI tries ten thousand; CEL_FUZZ_RUNS and CEL_FUZZ_SEED try more, or others.
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  Environment, Budget, LexError, ParseError, CheckError, CompileError, EvaluationError,
+  Environment, Budget, LexError, ParseError, CheckError, CompileError, EvaluationError, run,
 } from '../src/index.js'
 
 const RUNS = Number(process.env.CEL_FUZZ_RUNS ?? 10000)
@@ -155,5 +155,49 @@ describe('fuzz: random expressions', () => {
       assert.ok(max >= budget.spent || budget.spent >= 200_000, `${at}: estimated ${max}, spent ${budget.spent}`)
     }
     assert.ok(checked > RUNS / 4, `only ${checked} of ${RUNS} checked`)
+  })
+
+  it(`fold operators of literals to what evaluating them gives (${RUNS / 5} runs)`, () => {
+    let seed = SEED >>> 0 || 1
+    const random = (n) => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n }
+    const LITERALS = {
+      int: ['0', '1', '-1', '3', '7', '9223372036854775807', '-9223372036854775808', '4611686018427387904'],
+      double: ['0.0', '-0.0', '1.5', '-2.5', '0.1', '1e308'],
+      bool: ['true', 'false'],
+      string: ['""', '"a"', '"b"'],
+    }
+    // a tree of literals, and the same tree of dyn() literals, which do not fold
+    const gen = (kind, depth) => {
+      if (depth === 0 || random(3) === 0) {
+        const v = LITERALS[kind][random(LITERALS[kind].length)]
+        return [v, `dyn(${v})`]
+      }
+      const pair = (k, op) => {
+        const [a, b] = [gen(k, depth - 1), gen(k, depth - 1)]
+        return [`(${a[0]} ${op} ${b[0]})`, `(${a[1]} ${op} ${b[1]})`]
+      }
+      if (kind === 'bool') {
+        if (random(4) === 0) return gen('bool', depth - 1).map(x => `!${x}`)
+        const k = ['int', 'double', 'string', 'bool'][random(4)]
+        const ops = k === 'int' || k === 'double' ? ['==', '!=', '<', '<=', '>', '>='] : ['==', '!=']
+        return pair(k, ops[random(ops.length)])
+      }
+      if (kind === 'string') return gen('string', 0)
+      if (random(5) === 0) return gen(kind, depth - 1).map(x => `-${x}`)
+      const ops = kind === 'int' ? ['+', '-', '*', '/', '%'] : ['+', '-', '*', '/']
+      return pair(kind, ops[random(ops.length)])
+    }
+    const outcome = (src) => {
+      try {
+        const v = run(src)
+        return Object.is(v, -0) ? '-0' : `${typeof v} ${v}`
+      } catch (e) {
+        return `${e.name} ${e.message}`
+      }
+    }
+    for (let i = 0; i < RUNS / 5; i++) {
+      const [folded, dynamic] = gen(['int', 'double', 'bool'][random(3)], 4)
+      assert.equal(outcome(folded), outcome(dynamic), folded)
+    }
   })
 })
