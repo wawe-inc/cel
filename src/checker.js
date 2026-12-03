@@ -486,6 +486,11 @@ export function check(ast, config = null) {
           }
         }
         const out = { ...node, left: left.node, right: right.node }
+        // an operand of dyn in arithmetic of another number: a decimal there is refused as evaluation goes
+        if (typed && table === LIBRARY.plainOperators && UINT_ARITHMETIC.has(node.op) && isNumeric(type)) {
+          if (left.type.kind === 'dyn') out.left = { ...out.left, notDecimal: true }
+          if (right.type.kind === 'dyn') out.right = { ...out.right, notDecimal: true }
+        }
         // arithmetic known to be of uints runs as such: evaluation alone cannot tell a uint from an int
         if (type.kind === 'uint' && UINT_ARITHMETIC.has(node.op)) out.uint = true
         return { node: out, type }

@@ -1817,6 +1817,13 @@ function callBuiltin(id, argc, stack, sp) {
     // type() of what the checker knows to be a type: a type is a string at runtime, whose type() is string
     case BUILTIN.TYPE_OF_TYPE: return 'type'
 
+    // a value of dyn where the checker chose an overload of no decimal, as `dyn(x) + 1` of int: a decimal there would
+    // take the extension's arithmetic and give what the checker did not type
+    case BUILTIN.NOT_DECIMAL: {
+      const v = stack[sp]
+      return v instanceof Decimal ? celError('no such overload: a decimal where the expression was checked to take a number of another type') : v
+    }
+
     case BUILTIN.IS_DECIMAL: {
       const v = stack[sp]
       if (!isStr(v)) return celError(`isDecimal() requires string, got ${celTypeName(v)}`)

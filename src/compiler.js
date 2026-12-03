@@ -354,6 +354,7 @@ export function compile(ast, options = {}) {
     }
     _compileNodeInner(node)
     if (node.adapt !== undefined) emitAdapt(node.adapt)
+    if (node.notDecimal) emit(OP.CALL, BUILTIN.NOT_DECIMAL, 1)
     if (emitDebug) {
       currentLine = prevLine
       currentCol = prevCol

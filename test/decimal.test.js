@@ -244,6 +244,16 @@ describe('decimal: safety', () => {
     for (let i = 0; i < 200000; i++) deep = [deep]
     assert.throws(() => env.run('cel.bind(d, decimal("1"), sink(x))', { x: deep }), EvaluationError)
   })
+  it('behind dyn, is refused where the checker typed the arithmetic of another number', () => {
+    const env = new Environment().registerVariable('x', 'dyn')
+    assert.equal(env.check('dyn(decimal("1.5")) + 1'), 'int')
+    assert.throws(() => env.run('dyn(decimal("1.5")) + 1'), /no such overload/)
+    assert.throws(() => env.run('x * 2.0', { x: 1n }), /no such overload/)
+    assert.equal(env.run('x + 1', { x: 1n }), 2n)
+    assert.equal(env.run('dyn(5u) + 1u'), 6n)
+    assert.equal(env.run('dyn(decimal("1.5")) + decimal("1")'), '2.5')
+    assert.equal(run('dyn(decimal("1.5")) + 1'), '2.5')
+  })
   it('is an error value where it fails, absorbed as errors are', () => {
     assertCel('decimal("x") == decimal("1") || true', true)
     assert.throws(() => run('decimal("1") / 0'), EvaluationError)
