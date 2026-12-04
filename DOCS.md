@@ -603,6 +603,7 @@ Pass variables as a plain object, the activation.
 - The different forms of `decimal`, `timestamp` and `duration` work only where the value is declared with that type, in an environment. Without a declaration, a string stays a string.
 - A plain object is read by its own properties. A `Map` is read by its own `has()` and `get()`. A class instance's getters are on its prototype, so they are not read: pass plain data.
 - A variable missing from the activation is an error where an expression reads it.
+- `undefined` is no value: a field or a map entry the host leaves `undefined` is unset, as if it were not there, and a list element or a custom function's result that is `undefined` is an error where it is read.
 - A declared `int` is not converted: pass a `BigInt`.
 
 **Missing and null fields.** In an environment, a field the host gives as `null` counts as unset for `has()` and `.?`: `has(stats.ratio)` is `false` and `stats.?ratio` is none, as for an unset protobuf field in cel-go. Reading such a field directly gives `null`, while reading a field the host left out is a `no_such_field` error. A map keeps `null` as a value: `has()` tells whether the key is there.

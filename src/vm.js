@@ -220,15 +220,19 @@ function structKeys(o) {
 // a key of another numeric type equal to one of the map's is found, as CEL's equality has them equal: an int or
 // a uint key is a BigInt, a double one a number, so each has one other spelling to try
 function mapGet(m, key) {
-  if (m.has(key)) return m.get(key)
+  // an entry the host left undefined is none, as a field is (see structGet)
+  const v = m.has(key) ? m.get(key) : undefined
+  if (v !== undefined) return v
   if (typeof key === 'number') {
     if (Number.isInteger(key)) {
       const k = BigInt(key)
-      if (m.has(k)) return m.get(k)
+      const w = m.has(k) ? m.get(k) : undefined
+      if (w !== undefined) return w
     }
   } else if (typeof key === 'bigint') {
     const k = Number(key)
-    if (BigInt(k) === key && m.has(k)) return m.get(k)
+    const w = BigInt(k) === key && m.has(k) ? m.get(k) : undefined
+    if (w !== undefined) return w
   }
   return MISSING
 }
@@ -955,7 +959,8 @@ function celSelect(obj, field) {
   }
   if (DANGEROUS_FIELDS.has(field)) return celError(`forbidden field: ${field}`)
   if (isMap(obj)) {
-    if (obj.has(field)) return obj.get(field)
+    const v = obj.has(field) ? obj.get(field) : undefined
+    if (v !== undefined) return v
     return celError(`no such key: '${field}'`)
   }
   if (isStruct(obj)) {
@@ -969,7 +974,7 @@ function celHasField(obj, field) {
   if (isError(obj)) return obj
   if (DANGEROUS_FIELDS.has(field)) return false
   if (isOpt(obj)) return obj.value !== undefined && celHasField(obj.value, field)
-  if (isMap(obj)) return obj.has(field)
+  if (isMap(obj)) return obj.has(field) && obj.get(field) !== undefined
   if (isStruct(obj)) return structGet(obj, field) !== MISSING
   return false
 }
@@ -997,7 +1002,7 @@ function celIndex(obj, idx) {
     const i = listIndex(idx)
     if (i === null) return celError(`invalid index type: ${celTypeName(idx)}`)
     if (i < 0 || i >= obj.length) return celError(`index out of bounds: ${i}`)
-    return obj[i]
+    return obj[i] !== undefined ? obj[i] : celError('no value: an element left undefined, or a local read before it is written')
   }
   if (isMap(obj) || isStruct(obj)) {
     const v = isMap(obj) ? mapGet(obj, idx) : structGet(obj, idx)
@@ -1012,7 +1017,10 @@ function celOptSelect(obj, field) {
   const target = isOpt(obj) ? obj.value : obj
   if (DANGEROUS_FIELDS.has(field)) return NONE
   let v = MISSING
-  if (isMap(target)) v = target.has(field) ? target.get(field) : MISSING
+  if (isMap(target)) {
+    const got = target.has(field) ? target.get(field) : undefined
+    if (got !== undefined) v = got
+  }
   else if (isStruct(target)) v = structGet(target, field)
   return v === MISSING ? NONE : new Optional(v)
 }
@@ -1027,7 +1035,7 @@ function celOptIndex(obj, key) {
   else if (isStruct(target)) v = structGet(target, key)
   else if (isList(target)) {
     const i = listIndex(key)
-    if (i !== null && i >= 0 && i < target.length) v = target[i]
+    if (i !== null && i >= 0 && i < target.length && target[i] !== undefined) v = target[i]
   } else return celError(`cannot index ${celTypeName(target)}`)
   return v === MISSING ? NONE : new Optional(v)
 }
@@ -1055,16 +1063,17 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
   // the host charges nothing, and what it evaluates within has a budget of its own
   budget = Infinity
 
+  let result
   try {
     // Fast paths for common arities (avoid Array allocation + spread)
     switch (argc) {
-      case 1: return fn(stack[sp])
-      case 2: return fn(stack[sp - 1], stack[sp])
-      case 3: return fn(stack[sp - 2], stack[sp - 1], stack[sp])
+      case 1: result = fn(stack[sp]); break
+      case 2: result = fn(stack[sp - 1], stack[sp]); break
+      case 3: result = fn(stack[sp - 2], stack[sp - 1], stack[sp]); break
       default: {
         const args = new Array(argc)
         for (let i = 0; i < argc; i++) args[i] = stack[sp - (argc - 1 - i)]
-        return fn(...args)
+        result = fn(...args)
       }
     }
   } catch (e) {
@@ -1074,6 +1083,8 @@ function callCustom(id, argc, stack, sp, functionTable, decimalsBefore, cost) {
   } finally {
     spent = converting
   }
+  // undefined is no value of CEL's, as an element or a field of the host left undefined is none
+  return result === undefined ? celError('no value: a custom function gave undefined') : result
 }
 
 // A list literal of an error is that error, and its `?x` elements unwrap (none drops out)
@@ -2918,7 +2929,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
         const idx = stack[sp--]; const obj = stack[sp]
         if (Array.isArray(obj) && typeof idx === 'bigint') {
           const i = Number(idx)
-          stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
+          stack[sp] = i >= 0 && i < obj.length && obj[i] !== undefined ? obj[i] : celIndex(obj, idx)
         } else {
           if ((cost += indexCost(obj, idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)
@@ -3331,7 +3342,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
         const idx = stack[sp--]; const obj = stack[sp]
         if (Array.isArray(obj) && typeof idx === 'bigint') {
           const i = Number(idx)
-          stack[sp] = i >= 0 && i < obj.length ? obj[i] : celError(`index out of bounds: ${i}`)
+          stack[sp] = i >= 0 && i < obj.length && obj[i] !== undefined ? obj[i] : celIndex(obj, idx)
         } else {
           if ((cost += indexCost(obj, idx)) > maxCost) throw costExceeded(maxCost, pc - 1)
           stack[sp] = celIndex(obj, idx)

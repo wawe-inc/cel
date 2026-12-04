@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - `o.orValue(d)` and `o.or(p)` evaluate `d` and `p` only where `o` has no value, as cel-go does: `optional.of(1).orValue(1/0)` is `1`, where it was a division by zero, and the alternative's work is not done or charged.
 - `s.format(list)` refuses a value no clause takes, as cel-go does: `"%s".format(["a", "b"])` dropped the `"b"`.
 - A time zone offset is read as cel-go reads one, its hours and minutes of any digits, signed or not (`"+5:30"`, `"5:30"`, `"-0:30"`), the hours to 23: only `±HH:MM` was.
+- `undefined` from the host is no value wherever it comes: a list element read by index came back as `undefined`, a map entry of it was set for `has()` and `in` but none for `.?`, and a custom function's `undefined` result passed on as a value.
 - `math.sum()` of an empty list of decimals reached the host as the library's internal decimal, not the string `"0"` every other decimal reaches it as: as the result, within a list or map of it, and as a custom function's argument.
 
 ## [2.6.0] - 2026-12-03

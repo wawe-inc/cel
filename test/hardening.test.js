@@ -602,6 +602,16 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.equal(run('duration("1.5s").getMilliseconds()'), 500n)
   })
 
+  it('undefined from the host is no value, as a list element, a map entry or a custom function result', () => {
+    assert.throws(() => run('l[0]', { l: [undefined] }), /no value/)
+    assert.equal(run('l[?0].hasValue()', { l: [undefined] }), false)
+    const m = new Map([['a', undefined], ['n', null]])
+    assert.deepEqual(['has(m.a)', 'm.?a.hasValue()', '"a" in m', 'has(m.n)', 'm.?n.hasValue()'].map(src => run(src, { m })), [false, false, false, true, true])
+    assert.throws(() => run('m["a"]', { m }), /no such key/)
+    const env = new Environment().registerFunction('nothing(): int', () => undefined)
+    assert.throws(() => env.run('nothing()'), (e) => e instanceof EvaluationError && /a custom function gave undefined/.test(e.message))
+  })
+
   it('format refuses an argument no clause takes, as cel-go does', () => {
     assert.throws(() => run('"%s".format(["a", "b"])'), (e) => e.code === 'invalid_argument' && /too many arguments \(expected 1, got 2\)/.test(e.message))
     assert.throws(() => run('"x".format([1])'), /too many arguments/)
