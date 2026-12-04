@@ -423,8 +423,8 @@ env.estimateCost('orders.all(o, o.lines.all(l, l.price > 0))', { sizes: { orders
 - `sizes` maps a path (written as `analyze()` writes it) to the most elements, entries or characters it holds.
 - A list or map with no size makes the estimate unbounded, and `unbounded` names it: by its path, or by where it is (`the result of items at 1:1`) where no path leads to it, which no size can bound.
 - A string with no size counts as `options.stringSize` characters, 32 by default, and a value of an enum as its longest value.
-- A value declared `dyn` counts as the size given for its path, and is unbounded without one.
-- The accumulator of `reduce` may grow with each pass: one read whole (`s + [x]`, `size(s)`, the result compared whole), or a string within it, makes the estimate unbounded, named in `unbounded`. One read only by its elements or fields (`s[0]`, `s.peak`), or a number, does not.
+- A value declared `dyn` counts as a list or map of the size given for its path, each element or entry as large as the size given for `path[]` (a string of `stringSize` where none is), and is unbounded without one.
+- The accumulator of `reduce` may grow with each pass: a read of it that does not come down to a number, a bool, a decimal, a timestamp or a duration (`s + [x]`, `size(s)`, `s.value()`, the result compared whole) makes the estimate unbounded, named in `unbounded`. One read only down to those (`s[0]`, `s.peak`, `s + 1`) does not.
 - A timestamp getter in a named time zone counts what building the zone's formatter costs.
 - The estimate assumes every loop runs to its end. For data within the given sizes, an evaluation never costs more than `max`.
 

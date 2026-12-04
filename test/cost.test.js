@@ -267,6 +267,31 @@ describe('estimateCost', () => {
     assert.equal(env.validate('xs.all(x, x > 0)', { sizes: { xs: 1e6 } }).type, 'bool')
   })
 
+  it('is no less than what an evaluation spends where a value is built, joined, formatted or passed on', () => {
+    const env = new Environment().registerVariable('xs', 'list<int>').registerVariable('s', 'string').registerVariable('ss', 'list<string>')
+      .registerVariable('m', 'map<string, list<int>>').registerVariable('d', 'dyn').registerVariable('n', 'map<string, int>')
+    const long = (n) => 'q'.repeat(n)
+    const cases = [
+      // reduce's accumulator read whole through an optional
+      ['xs.reduce(a, x, optional.of(s), optional.of(a.value() + a.value())).value().size()', { xs: 20, s: 4 }, { xs: Array(20).fill(1n), s: 'abcd' }],
+      ['ss.join(s)', { ss: 100, s: 1000 }, { ss: Array(100).fill('x'), s: long(1000) }],
+      // a loop over a map's keys reads no value
+      ['m.all(k, k.startsWith("k"))', { m: 100, 'm[]': 1 }, { m: new Map(Array.from({ length: 100 }, (_, i) => [long(30) + i, [1n]])) }],
+      ['ss.map(z, z + z + z + z).map(y, y.upperAscii())', { ss: 10 }, { ss: Array(10).fill(long(32)) }],
+      ['"%s".format([ss])', { ss: 20 }, { ss: Array(20).fill(long(32)) }],
+      ['d.reverse()', { d: 6 }, { d: Array(6).fill(long(32)) }],
+      ['ss.map(z, z + ss.join("ab")).sort().sort()[0].size()', { ss: 6 }, { ss: Array(6).fill(long(32)) }],
+      ['n[ss.map(z, z + ss.join("ab"))[0]] > 0', { ss: 6, n: 6 }, { ss: Array(6).fill(long(32)), n: { a: 1n } }],
+      ['[ss.join(s), ss[0]].map(z, z + "ab").reduce(a, z, 0, a + size(z))', { ss: 6, s: 32 }, { ss: Array(6).fill(long(32)), s: long(32) }],
+      ['n[d[0]] > 0', { d: 6, n: 6 }, { d: [long(32)], n: { a: 1n } }],
+    ]
+    for (const [src, sizes, activation] of cases) {
+      const budget = new Budget()
+      try { env.run(src, activation, { budget }) } catch (e) { if (!(e instanceof EvaluationError)) throw e }
+      assert.ok(env.estimateCost(src, { sizes }).max >= budget.spent, `${src}: estimated under the ${budget.spent} spent`)
+    }
+  })
+
   it('takes sizes of 0 or more, and throws what check() throws', () => {
     assert.throws(() => env.estimateCost('size(orders) > 0', { sizes: { orders: -1 } }), EnvironmentError)
     assert.throws(() => env.estimateCost('orders[0].qtty'), /no field/)

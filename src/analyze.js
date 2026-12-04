@@ -173,9 +173,12 @@ function children(node) {
  */
 export function estimate(ast, constants, objects, loopBodies, sizes, stringSize, limit = Infinity) {
   const unbounded = new Set()
+  // the sizes the walk finds of what no path leads to: the elements of a list a loop built
+  const derived = new Map()
   const hint = (path) => {
     if (path === null) return undefined
     if (Object.hasOwn(sizes, path)) return sizes[path]
+    if (derived.has(path)) return derived.get(path)
     const anyIndex = path.replace(/\[(\d+|"(?:[^"\\]|\\.)*")\]/g, '[]')
     return Object.hasOwn(sizes, anyIndex) ? sizes[anyIndex] : undefined
   }
@@ -212,6 +215,16 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
   const growing = new Set()
   const grows = (path) => path !== null && path !== undefined && [...growing].some(g => path === g || path.startsWith(`${g}.`) || path.startsWith(`${g}[`))
   const textOf = (type, path) => grows(path) ? unknown(path) : textSize(type)
+  // where no path leads to the elements of a list, one standing for them: those of a list a loop built as large as
+  // what its step appended, those of a literal as its largest
+  const elementOf = (list, node) => {
+    if (list.each !== undefined) return list.each
+    const sized = list.elem !== undefined ? [list.elem] : list.items
+    if (sized === undefined) return null
+    const path = `the element of the list at ${node.line ?? 1}:${node.col ?? 1}`
+    derived.set(path, Math.max(0, ...sized.map(e => deepOf(e, false))))
+    return path
+  }
   function deep(type, path, size, each, text, seen = new Set()) {
     switch (type?.kind) {
       case 'list':
@@ -228,7 +241,14 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
       case 'bytes': return (hint(path) ?? size ?? textOf(type, path)) + (text ? 2 : 0)
       case 'type': return typeName + (text ? 2 : 0)
       // a value of the host declared dyn is as large as its size says, and unbounded without one
-      case 'dyn': return path === null ? (size ?? 0) : hint(path) ?? unknown(path)
+      // and holds, for all it says, a list or map of elements and entries as large as the size given for its `[]`, and
+      // a string's length where none is
+      case 'dyn': {
+        if (path === null) return size ?? 0
+        const n = hint(path) ?? unknown(path)
+        const inner = hint(`${path}[]`) !== undefined ? deep(type, `${path}[]`, undefined, null, text, seen) : stringSize
+        return n * (1 + 2 * inner)
+      }
       case 'optional': return deep(type.of, path, size, each, text, seen) + (text ? 16 : 0)
       case 'object': {
         const fields = objects.get(type.name)
@@ -321,10 +341,11 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
         const step = node.index.type === 'StringLit' ? (IDENT_LIKE.test(node.index.value) ? `.${node.index.value}` : `[${JSON.stringify(node.index.value)}]`)
           : node.index.type === 'IntLit' || node.index.type === 'UintLit' ? `[${node.index.value}]` : '[]'
         // an index by a string key, or into a string, is charged the length of what it indexes and of the key
-        const keyed = node.object.ctype?.kind === 'string' || ['string', 'bytes'].includes(node.index.ctype?.kind)
+        const keyed = ['string', 'dyn'].includes(node.object.ctype?.kind) || ['string', 'bytes', 'dyn'].includes(node.index.ctype?.kind)
         const read = keyed ? top(object) : 0
         const key = keyed ? deepOf(index, false) : 0
-        return { path: object.path === null ? null : `${object.path}${step}`, cost: object.cost + index.cost + read + key, size: undefined }
+        const path = object.path === null ? elementOf(object, node) : `${object.path}${step}`
+        return { path, cost: object.cost + index.cost + read + key, size: undefined }
       }
       case 'List': {
         const items = node.elements.map(e => walk(e.type === 'OptElement' ? e.expr : e, scope))
@@ -350,8 +371,13 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
         const named = node.accuVar.startsWith('@') ? null : `the accumulator ${node.accuVar} of reduce at ${node.line ?? 1}:${node.col ?? 1}`
         if (named !== null) growing.add(named)
         inner.set(node.accuVar, named)
-        const element = range.each ?? (range.path === null ? null : `${range.path}[]`)
+        // one variable over a map takes its keys, which no path leads to; a list a loop built has elements as large as
+        // the value its step appended
+        const keys = node.iterVar2 === undefined && node.iterRange.ctype?.kind === 'map'
+        const element = keys ? null : range.path === null ? elementOf(range, node.iterRange) : `${range.path}[]`
         if (node.iterVar2 !== undefined) { inner.set(node.iterVar, null); inner.set(node.iterVar2, element) } else inner.set(node.iterVar, element)
+        // a read of reduce's accumulator that is not down to a value of a fixed size may grow with each pass
+        if (named !== null && readsWhole(node.loopStep, node.accuVar)) unknown(named)
         const condition = walk(node.loopCondition, inner)
         const step = walk(node.loopStep, inner)
         const result = walk(node.result, inner)
@@ -412,12 +438,13 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
           case 'base64.encode': case 'base64.encodeUrl': size = 4 * Math.ceil(a / 3); break
           case 'base64.decode': case 'base64.decodeUrl': size = a; break
           case 'strings.quote': size = 2 + 4 * a; break
-          case 'join': size = deepOf(parts[0], false); working = size; break
+          case 'join': size = deepOf(parts[0], false) + a * b; working = size; break
           case 'flatten': working = deepOf(parts[0], false); size = working; break
           case 'sets.contains': case 'sets.intersects': case 'hasAll': case 'hasAny': case 'hasOnly': working = a * b * (1 + element(parts[0])); break
           case 'sets.equivalent': case 'hasExactly': working = 2 * a * b * (1 + element(parts[0])); break
           case 'optional.unwrap': case 'unwrapOpt': size = a; break
-          case 'format': working = sum(parts.map(p => deepOf(p, true))); size = working; break
+          // each piece is charged as it is made, and the string of them again
+          case 'format': size = sum(parts.map(p => deepOf(p, true))); working = 2 * size; break
           // the search, and the string it builds, as long as an empty string sought between every code point makes it
           case 'replace': size = a + (a + 1) * c; working = sum(sized) * Math.max(1, b) + size; break
           // the call is charged the program, and each code point of the string the threads its step runs and the
@@ -441,8 +468,11 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
         const kind = node.ctype?.kind
         const result = kind === 'type' ? typeName
           : ['list', 'map', 'string', 'bytes'].includes(kind) ? (size ?? (['string', 'bytes'].includes(kind) ? stringSize : unknown(`the result of ${name} at ${node.line ?? 1}:${node.col ?? 1}`)))
-            : 0
-        return { path: null, cost: sum(parts.map(p => p.cost)) + sum(sized) + result + working, size, split }
+            : kind === 'dyn' ? size ?? 0 : 0
+        // a list made of the receiver's elements has elements as large as its
+        const same = ['sort', 'reverse', 'slice', 'distinct'].includes(name) && node.type === 'RCall'
+        const each = same ? parts[0].each ?? (parts[0].path === null ? undefined : `${parts[0].path}[]`) : undefined
+        return { path: null, cost: sum(parts.map(p => p.cost)) + sum(sized) + result + working, size, split, each, elem: same ? parts[0].elem : undefined, items: same ? parts[0].items : undefined }
       }
       case 'Binary': {
         const left = walk(node.left, scope)
@@ -498,6 +528,25 @@ export function estimate(ast, constants, objects, loopBodies, sizes, stringSize,
     max: unbounded.size > 0 ? Infinity : max, unbounded: [...unbounded].sort(),
     line: at?.line ?? 1, col: at?.col ?? 1, subject: unboundedFirst ?? [...unbounded][0],
   }
+}
+
+// the kinds of value whose size no pass can grow
+const FIXED = new Set(['int', 'uint', 'double', 'bool', 'null_type', 'decimal', 'timestamp', 'duration', 'type'])
+
+// whether `node` reads the variable `name` other than down to a value of a fixed size: a selection or index into it
+// is followed to where it ends (the first met, walking down), whose type decides
+function readsWhole(node, name) {
+  if (node.type === 'Ident') return node.name === name && !FIXED.has(node.ctype?.kind)
+  if (NAVIGATING.has(node.type)) {
+    let root = node
+    const indexes = []
+    while (NAVIGATING.has(root.type)) {
+      if (root.index !== undefined) indexes.push(root.index)
+      root = root.object
+    }
+    if (root.type === 'Ident' && root.name === name) return !FIXED.has(node.ctype?.kind) || indexes.some(i => readsWhole(i, name))
+  }
+  return partsOf(node).some(p => readsWhole(p, name))
 }
 
 // the nodes a node holds, however it holds them: as a field, in a list, or in a map literal's entries
