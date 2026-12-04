@@ -602,8 +602,17 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.equal(run('duration("1.5s").getMilliseconds()'), 500n)
   })
 
-  it('a time zone is an IANA name or ±HH:MM', () => {
-    for (const tz of ['+0530', '+05', 'Nowhere/Zone', 'Local']) {
+  it('format refuses an argument no clause takes, as cel-go does', () => {
+    assert.throws(() => run('"%s".format(["a", "b"])'), (e) => e.code === 'invalid_argument' && /too many arguments \(expected 1, got 2\)/.test(e.message))
+    assert.throws(() => run('"x".format([1])'), /too many arguments/)
+    assert.equal(run('"%s-%d".format(["a", 1])'), 'a-1')
+  })
+
+  it('a time zone is an IANA name or an offset of hours and minutes, as cel-go reads one', () => {
+    for (const [tz, hour] of [['+5:30', 5n], ['5:30', 5n], ['-0:30', 23n], ['+005:30', 5n]]) {
+      assert.equal(run('timestamp("2024-01-01T00:00:00Z").getHours(tz)', { tz }), hour, tz)
+    }
+    for (const tz of ['+0530', '+05', '+24:00', '+5:60', '+:30', 'Nowhere/Zone', 'Local']) {
       assert.throws(() => run('timestamp("2024-01-01T00:00:00Z").getHours(tz)', { tz }), /invalid timezone/, tz)
     }
     assert.throws(() => run('timestamp("2024-01-01T00:00:00Z").getMilliseconds("Nowhere/Zone")'), /invalid timezone/)

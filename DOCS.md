@@ -758,7 +758,7 @@ Selecting through an optional stays optional: `order.?lines[0].qty` is none if t
 | `s.reverse()` | the code points reversed |
 | `s.replace(old, new)`, `s.replace(old, new, n)` | every occurrence, or the first `n` |
 | `list.join()`, `list.join(sep)` | a list of strings joined |
-| `s.format(list)` | the list's values put into the clauses below |
+| `s.format(list)` | the list's values put into the clauses below, one each; a value no clause takes is an error, as in cel-go |
 | `strings.quote(s)` | `s` in double quotes, escaped so it prints as it reads |
 | `base64.encode(b)`, `base64.decode(s)` | standard base64 |
 | `base64.encodeUrl(b)`, `base64.decodeUrl(s)` | base64url, `-` and `_` for `+` and `/`, written padded and read either way |
@@ -827,7 +827,7 @@ These follow cel-go's lists and sets extensions.
 
 ### Timestamps
 
-Every getter takes an optional time zone: an IANA name (`"Europe/Berlin"`) or an offset (`"+05:30"`). Without one it uses UTC.
+Every getter takes an optional time zone: an IANA name (`"Europe/Berlin"`) or an offset of hours and minutes, signed or not (`"+05:30"`, `"5:30"`), the hours to 23, as cel-go reads one. Without one it uses UTC.
 
 ```js
 import { Environment } from '@wawe-inc/cel'

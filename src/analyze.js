@@ -13,7 +13,7 @@ import { compilePattern, MAX_PROGRAM, RegexError } from './regex.js'
 const NAVIGATING = new Set(['Select', 'OptSelect', 'Index', 'OptIndex'])
 const IDENT_LIKE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const TIME_ZONED = new Set(['getFullYear', 'getMonth', 'getDate', 'getDayOfMonth', 'getDayOfWeek', 'getDayOfYear', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds'])
-const FIXED_OFFSET = /^[+-]?\d{2}:\d{2}$/
+const FIXED_OFFSET = /^[+-]?\d+:\d+$/
 
 /**
  * @param {object} ast - a checked AST

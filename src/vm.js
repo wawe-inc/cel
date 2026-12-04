@@ -1460,6 +1460,8 @@ function callBuiltin(id, argc, stack, sp) {
         if (recv[i] !== 's') charge(piece.length)
         result += piece
       }
+      // an argument no clause takes is a mistake, as cel-go has it
+      if (argIdx < args.length) return celError(`format: too many arguments (expected ${argIdx}, got ${args.length})`)
       return result
     }
 
@@ -2129,11 +2131,9 @@ function utcDay(year, month, day) {
 }
 
 function getTimezoneComponents(ms, tz) {
-  // Normalize bare offsets: "02:00" → "+02:00"
-  if (/^\d{2}:\d{2}$/.test(tz)) tz = '+' + tz
-
-  // a fixed offset needs no formatter: the instant moved by it, read in UTC
-  const offset = /^([+-])(\d{2}):(\d{2})$/.exec(tz)
+  // a fixed offset needs no formatter: the instant moved by it, read in UTC. cel-go reads one of hours and minutes
+  // of any digits, signed or not ("+5:30", "05:30"), the hours to 23 and the minutes to 59
+  const offset = /^([+-]?)(\d+):(\d+)$/.exec(tz)
   if (offset !== null) {
     if (Number(offset[2]) > 23 || Number(offset[3]) > 59) throw new RangeError(`invalid offset ${tz}`)
     const minutes = (Number(offset[2]) * 60 + Number(offset[3])) * (offset[1] === '-' ? -1 : 1)
@@ -2144,7 +2144,7 @@ function getTimezoneComponents(ms, tz) {
     }
   }
 
-  // an offset is ±HH:MM only: Intl also reads +0530 and +05, which cel-go does not
+  // an offset has its colon: Intl also reads +0530 and +05, which cel-go does not
   if (/^[+\-\d]/.test(tz)) throw new RangeError(`invalid offset ${tz}`)
 
   // reading a date through a formatter takes about as long as hundreds of instructions
