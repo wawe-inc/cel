@@ -1354,7 +1354,7 @@ function callBuiltin(id, argc, stack, sp) {
       const list = stack[sp - 1]
       const kind = stack[sp]
       if (!isList(list)) return celError(`math.sum() requires a list, got ${celTypeName(list)}`)
-      if (list.length === 0) return kind === 2n ? 0 : kind === 3n ? D.fromBigInt(0n) : kind === 5n ? { __celDuration: true, ms: 0, ns: 0 } : 0n
+      if (list.length === 0) return kind === 2n ? 0 : kind === 3n ? toDecimal(0n) : kind === 5n ? { __celDuration: true, ms: 0, ns: 0 } : 0n
       let total = list[0]
       for (let i = 0; i < list.length; i++) {
         const v = list[i]

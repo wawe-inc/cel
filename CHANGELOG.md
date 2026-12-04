@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `math.sum()` of an empty list of decimals reached the host as the library's internal decimal, not the string `"0"` every other decimal reaches it as: as the result, within a list or map of it, and as a custom function's argument.
+
 ## [2.6.0] - 2026-12-03
 
 ### Added

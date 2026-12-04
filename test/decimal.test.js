@@ -170,6 +170,13 @@ describe('decimal: math', () => {
     assertCel('math.sum([decimal("1.10"), decimal("2.20")])', '3.3')
     assertCel('math.sum([decimal("0.1"), 2, 0.2])', '2.3')
   })
+  it('gives the host the zero an empty sum makes as its string: as the result, within it, and to a custom function', () => {
+    const env = new Environment().registerVariable('xs', 'list<decimal>').registerFunction('shown(decimal): string', (d) => typeof d)
+    assert.equal(env.run('math.sum(xs)', { xs: [] }), '0')
+    assert.deepEqual(env.run('[math.sum(xs)]', { xs: [] }), ['0'])
+    assert.deepEqual(env.run('{"total": math.sum(xs)}', { xs: [] }), new Map([['total', '0']]))
+    assert.equal(env.run('shown(math.sum(xs))', { xs: [] }), 'string')
+  })
   it('sorts, and sorts by', () => {
     assertCel('[decimal("2"), decimal("0.5"), decimal("1.25")].sort()', ['0.5', '1.25', '2'])
     assertCel('[decimal("2"), decimal("0.5")].sortBy(d, -d)', ['2', '0.5'])
