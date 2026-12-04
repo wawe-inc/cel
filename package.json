@@ -1,6 +1,6 @@
 {
   "name": "@wawe-inc/cel",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Common Expression Language (CEL) for JavaScript: a static type checker, a bytecode VM with a cost budget, and a library you can narrow to what your expressions may call",
   "type": "module",
   "sideEffects": false,
