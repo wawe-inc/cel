@@ -914,11 +914,17 @@ export function compile(ast, options = {}) {
       return
     }
 
-    // x.orValue(default) — optional unwrap
-    if (method === 'orValue' && args.length === 1) {
-      compileNode(receiver)
-      compileNode(args[0])
-      emit(OP.OPT_OR_VALUE)
+    // x.orValue(d) and x.or(y) evaluate their alternative only where x has no value, as cel-go's do: x is bound once,
+    // as cel.bind binds a name, and tested
+    if ((method === 'orValue' || method === 'or') && args.length === 1) {
+      const opt = { type: 'Ident', name: '@or' }
+      const has = { type: 'RCall', receiver: opt, method: 'hasValue', args: [] }
+      const kept = method === 'orValue' ? { type: 'RCall', receiver: opt, method: 'value', args: [] } : opt
+      compileComprehension({
+        type: 'Comprehension', iterVar: '@unused', iterRange: { type: 'List', elements: [] }, accuVar: '@or', accuInit: receiver,
+        loopCondition: { type: 'BoolLit', value: false }, loopStep: opt,
+        result: { type: 'Ternary', cond: has, then: kept, else: args[0] },
+      })
       return
     }
 

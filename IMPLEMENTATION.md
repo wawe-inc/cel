@@ -213,7 +213,7 @@ A two-variable comprehension starts with `ITER_INIT2`, and its `ITER_NEXT2` stor
 
 `sortBy(x, key)` binds its list once to `@sortBy` and calls the internal `@sortByKeys` with it and the list of its keys, which `map` makes; `@sortByKeys` orders the elements by their keys, keeping equal keys in order. A name that starts with `@` is no identifier, so no expression can call it.
 
-`optMap` and `optFlatMap` expand as cel-go's do, `t.hasValue() ? optional.of(cel.bind(x, t.value(), e)) : optional.none()`, but bind `t` once to `@optional` first: cel-go repeats `t`, which doubles a chain of them with each link.
+`o.orValue(d)` and `o.or(p)` compile as a binding of `o` and a conditional, `o.hasValue() ? o.value() : d` (`? o : p`), so the alternative is evaluated only where `o` has none, as cel-go's are; `OPT_OR_VALUE`, which evaluated both, is kept for bytecode written before. `optMap` and `optFlatMap` expand as cel-go's do, `t.hasValue() ? optional.of(cel.bind(x, t.value(), e)) : optional.none()`, but bind `t` once to `@optional` first: cel-go repeats `t`, which doubles a chain of them with each link.
 
 The compiler maps built-in method names (`startsWith`, `contains`, `int`, …) to integer BUILTIN IDs so the VM dispatches on a number, not a string.
 

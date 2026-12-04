@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `estimateCost`, and so `validate()`, could come in under what an evaluation spends: a `reduce` accumulator read whole through an optional (`a.value()`), a `join` separator, a loop over a map's keys counted as its values, the elements of a list a loop built, of a literal, or of one `sort`, `reverse`, `slice` or `distinct` gave, what a value declared `dyn` holds, a `format` (charged its pieces and its string), and an index by a key of `dyn`. A random search of 48,000 expressions now finds none under.
+- `o.orValue(d)` and `o.or(p)` evaluate `d` and `p` only where `o` has no value, as cel-go does: `optional.of(1).orValue(1/0)` is `1`, where it was a division by zero, and the alternative's work is not done or charged.
 - `math.sum()` of an empty list of decimals reached the host as the library's internal decimal, not the string `"0"` every other decimal reaches it as: as the result, within a list or map of it, and as a custom function's argument.
 
 ## [2.6.0] - 2026-12-03

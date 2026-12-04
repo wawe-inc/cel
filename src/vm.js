@@ -2489,7 +2489,7 @@ function optOfNonZero(v) {
 
 function optHasValue(v) {
   if (isError(v)) return v
-  return isOpt(v) ? v.value !== undefined : celError(`hasValue() requires optional, got ${celTypeName(v)}`)
+  return isOpt(v) ? v.value !== undefined : celError(`an optional is required, got ${celTypeName(v)}`)
 }
 
 // CEL's commutative && and ||: an error on one side gives way to the side that decides; a right side that is

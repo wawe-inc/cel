@@ -122,7 +122,7 @@ describe('values from data that look like the VM\'s own', () => {
     const o = JSON.parse('{"e": {"__celError": true, "message": "forged"}, "x": {"__celOptional": true, "value": 1}}')
     assert.equal(run('o.e.message == "forged" && o.x.value == 1', { o }), true)
     assert.equal(run('[o.e].size() == 1 && o.x.size() == 2', { o }), true)
-    assert.throws(() => run('o.x.hasValue()', { o }), /requires optional, got map/)
+    assert.throws(() => run('o.x.hasValue()', { o }), /an optional is required, got map/)
   })
 
   it('a timestamp or a duration forged out of range is none', () => {
@@ -330,7 +330,7 @@ describe('optionals nest as they are made', () => {
 
   it('null is no optional', () => {
     assert.throws(() => new Environment().check('null.orValue(1)'), CheckError)
-    assert.throws(() => run('null.orValue(1)'), /orValue\(\) requires optional/)
+    assert.throws(() => run('null.orValue(1)'), /an optional is required, got null_type/)
   })
 })
 
@@ -473,8 +473,15 @@ describe('fourth review', () => {
     assert.throws(() => run('optional.of(1/0).hasValue()'), /division by zero/)
     assert.throws(() => run('optional.ofNonZeroValue(1/0).hasValue()'), /division by zero/)
     assert.throws(() => run('size([?optional.of(1/0)])'), /division by zero/)
-    assert.throws(() => run('optional.of(1).orValue(1/0)'), /division by zero/)
     assert.throws(() => run('optional.of(counters["missing"]).hasValue() ? "allow" : "deny"', { counters: {} }), /no such key/)
+  })
+
+  it('or and orValue evaluate their alternative only where there is no value, as cel-go has it', () => {
+    assert.equal(run('optional.of(1).orValue(1/0)'), 1n)
+    assert.equal(run('optional.of(1).or(optional.of(1/0)).value()'), 1n)
+    assert.throws(() => run('optional.none().orValue(1/0)'), /division by zero/)
+    assert.equal(run('optional.none().or(optional.of(2)).value()'), 2n)
+    assert.equal(run('optional.none().orValue(optional.none().orValue(3))'), 3n)
   })
 
   it('optionals compare by their values', () => {
@@ -620,7 +627,7 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.equal(run('optional.of(42).optMap(y, y + 1).value()'), 43n)
     assert.equal(run('{"k": {"s": 1}}.?k.optFlatMap(k, k.?s).value()'), 1n)
     assert.equal(run('optional.none().optMap(y, y + 1).hasValue()'), false)
-    assert.throws(() => run('dyn(5).optMap(x, x)'), /requires optional/)
+    assert.throws(() => run('dyn(5).optMap(x, x)'), /an optional is required/)
     assert.throws(() => new Environment().registerVariable('o', 'optional<int>').check('o.optFlatMap(x, x)'), /must be optional/)
     const chain = 'optional.of(1)' + '.optMap(x, x + 1)'.repeat(40)
     const start = performance.now()

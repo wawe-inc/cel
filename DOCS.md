@@ -734,7 +734,7 @@ From the loosest to the tightest:
 | `optional.none()` | an empty optional |
 | `optional.ofNonZeroValue(x)` | `x`, or none if `x` is zero or empty |
 | `o.hasValue()`, `o.value()` | whether it holds a value; the value (an error for none) |
-| `o.orValue(v)`, `o.or(other)` | the value or `v`; the optional or `other` |
+| `o.orValue(v)`, `o.or(other)` | the value or `v`; the optional or `other`. `v` and `other` are evaluated only where `o` has no value, as in cel-go |
 | `x.?f`, `x[?k]` | the field or entry as an optional |
 | `[?x, …]`, `{?k: x, …}` | an element or entry included only if `x` holds a value |
 | `o.optMap(v, expr)`, `o.optFlatMap(v, expr)` | `expr` of the value, if there is one |
