@@ -958,9 +958,28 @@ describe('error codes', () => {
     const e = error('1 / 0 == 1')
     assert.equal(e.stack, 'EvaluationError: division by zero')
     assert.equal(e.line, undefined)
+    assert.deepEqual(Object.keys(e), ['name', 'code', 'instrIndex'])
     assert.deepEqual(JSON.parse(JSON.stringify(e)), { name: 'EvaluationError', code: 'division_by_zero', instrIndex: e.instrIndex })
     const debug = new Environment().registerVariable('a', 'int').enableDebug()
     assert.throws(() => debug.run('a / 0', { a: 1n }), (d) => d.stack === 'EvaluationError: division by zero at 1:3' && d.line === 1 && d.col === 3)
+  })
+
+  it('leaves Error.stackTraceLimit as it found it, however making an evaluation error ends', () => {
+    const limit = Error.stackTraceLimit
+    // as the stack running out inside the Error constructor ends it, which an expression can bring about
+    const unreadable = { toString() { throw new RangeError('Maximum call stack size exceeded') } }
+    assert.throws(() => new EvaluationError(unreadable), RangeError)
+    assert.equal(Error.stackTraceLimit, limit)
+  })
+
+  it('fails as an evaluation error where the host made Error.stackTraceLimit read-only after loading the library', () => {
+    const before = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')
+    Object.defineProperty(Error, 'stackTraceLimit', { ...before, writable: false })
+    try {
+      assert.throws(() => run('1 / 0'), (e) => e instanceof EvaluationError && e.code === 'division_by_zero')
+    } finally {
+      Object.defineProperty(Error, 'stackTraceLimit', before)
+    }
   })
 
   it('places an unknown function or method found without an environment, with its code', () => {

@@ -27,19 +27,22 @@ import { parseType, TypeParseError } from './types.js'
 // most of what a failing evaluation cost (2 µs of 2.4 under Node). Where Error.stackTraceLimit cannot be set (frozen
 // intrinsics) the stack is the engine's.
 const FRAMELESS = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')?.writable === true
+
+// an error made as an evaluation error is, without frames where it can be
+const PROBE = (() => {
+  const limit = Error.stackTraceLimit
+  if (FRAMELESS) Error.stackTraceLimit = 0
+  const e = new Error('m')
+  if (FRAMELESS) Error.stackTraceLimit = limit
+  e.name = 'N'
+  return e
+})()
 // V8 writes the stack of an error without frames as its name and message when it is first read; JavaScriptCore writes
 // none, so there the error is given one, which costs as much again under V8
-const NAMED_STACK = FRAMELESS && (() => {
-  const limit = Error.stackTraceLimit
-  Error.stackTraceLimit = 0
-  const e = new Error('m')
-  Error.stackTraceLimit = limit
-  e.name = 'N'
-  return e.stack === 'N: m'
-})()
-// JavaScriptCore gives an error a `line` of its own, where in the VM's source it was made, which enableDebug()'s line
-// stands for; elsewhere it is left unset, as a property more of an error's own costs
-const NATIVE_LINE = 'line' in new Error()
+const NAMED_STACK = FRAMELESS && PROBE.stack === 'N: m'
+// JavaScriptCore gives an error whose frames it captured a `line` of its own, where in the VM's source it was made,
+// which enableDebug()'s line stands for: set to undefined there, as a property more of an error's own costs
+const NATIVE_LINE = 'line' in PROBE
 
 // the stack an error without frames has, not enumerable, as the engine's own is not
 function frameless(e) {
@@ -48,14 +51,21 @@ function frameless(e) {
 
 export class EvaluationError extends Error {
   constructor(msg, instrIndex = -1) {
-    let limit
-    if (FRAMELESS) { limit = Error.stackTraceLimit; Error.stackTraceLimit = 0 }
-    super(msg)
-    if (FRAMELESS) { Error.stackTraceLimit = limit; if (!NAMED_STACK) frameless(this) }
+    // the limit is put back however super() ends, as the stack running out there would leave it 0 for the process; a
+    // host that froze Error after this module loaded makes setting it throw, and the stack the engine's
+    const limit = Error.stackTraceLimit
+    let set = false
+    if (FRAMELESS) try { Error.stackTraceLimit = 0; set = true } catch {}
+    try {
+      super(msg)
+    } finally {
+      if (set) Error.stackTraceLimit = limit
+    }
+    if (set && !NAMED_STACK) frameless(this)
     this.name = 'EvaluationError'
     this.code = codeOf(msg, EVALUATION_CODES, 'invalid_argument')
     this.instrIndex = instrIndex
-    if (NATIVE_LINE) this.line = undefined
+    if ((NATIVE_LINE || !set) && 'line' in this) this.line = undefined
   }
 }
 
