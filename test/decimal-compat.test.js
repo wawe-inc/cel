@@ -100,6 +100,25 @@ describe('decimal: amounts and ints read as decimal.js reads them', () => {
     }
     for (const s of ['', '-', '+', '.', '-.', '1.2.3', '1e', '١٢', ' 1', '1 ']) assert.equal(D.parseDecimal(s), null, JSON.stringify(s))
   })
+  it('works on amounts as decimal.js does, and on what they make, whether their big integers were made or not', () => {
+    for (let i = 0; i < 4000; i++) {
+      const a = plainDecimal(); const b = plainDecimal(); const places = Math.floor(random() * 8)
+      if (!/\d/.test(a) || !/\d/.test(b)) continue
+      for (const [name, [mine, reference]] of Object.entries(OPERATIONS)) {
+        const x = D.parseDecimal(a); const y = D.parseDecimal(b)
+        // a coefficient of 15 digits or fewer is a number until an operation reads it as a big integer
+        if (i % 2 === 1) { assert.equal(typeof x.coef, 'bigint'); assert.equal(typeof y.coef, 'bigint') }
+        const sum = D.add(x, y)
+        for (const [got, want, at] of [
+          [ours(() => mine(x, y, places)), theirs(() => reference(new Reference(a), new Reference(b), places)), `${name}(${a}, ${b})`],
+          [ours(() => mine(sum, y, places)), theirs(() => reference(new Reference(a).plus(b), new Reference(b), places)), `${name}(${a} + ${b}, ${b})`],
+        ]) {
+          if (name === 'mod' && got.startsWith('error: decimal remainder')) continue
+          assert.equal(got, want, at)
+        }
+      }
+    }
+  })
   it('makes an int a decimal as decimal.js does, about the edge of what a double holds', () => {
     for (let i = 0; i < 20000; i++) {
       const v = BigInt(Math.floor(random() * 2 ** 53)) * (random() < 0.5 ? -1n : 1n) * (random() < 0.3 ? 10n ** BigInt(Math.floor(random() * 6)) : 1n)

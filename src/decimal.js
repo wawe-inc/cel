@@ -7,12 +7,23 @@
 
 export class DecimalError extends Error {}
 
+// A coefficient of no more digits than this is worked on as a number, which holds it, and what two of them make by
+// adding, multiplying or dividing, exactly
+const SMALL = 15
+
 export class Decimal {
-  // `digits`, how many digits the coefficient has, which comparison and arithmetic read without writing it out
-  constructor(coef, exp, digits) {
-    this.coef = coef
+  // `digits`, how many digits the coefficient has, which comparison and arithmetic read without writing it out; `n`,
+  // the coefficient as a number, where it has SMALL digits or fewer (NaN or the number where more); `big`, the
+  // coefficient as a bigint, made only when `coef` is first read where `n` holds it
+  constructor(big, exp, digits, n) {
+    this.big = big
     this.exp = exp
     this.digits = digits
+    this.n = n
+  }
+
+  get coef() {
+    return this.big ??= BigInt(this.n)
   }
 }
 
@@ -20,7 +31,7 @@ const PRECISION = 34
 const MAX_DIGITS = 100
 const MAX_ADJUSTED = 6144
 const MIN_ADJUSTED = -6176
-const ZERO = new Decimal(0n, 0, 1)
+const ZERO = new Decimal(0n, 0, 1, 0)
 const POW10 = []
 
 function pow10(n) {
@@ -28,9 +39,6 @@ function pow10(n) {
   return 10n ** BigInt(n)
 }
 
-// A coefficient of no more digits than this is worked on as a number, which holds it, and what two of them make by
-// adding, multiplying or dividing, exactly
-const SMALL = 15
 const SAFE = 2n ** 53n
 const POWERS = Array.from({ length: 23 }, (_, i) => 10 ** i)
 
@@ -41,8 +49,7 @@ function smallDigits(n) {
   return d
 }
 
-// n × 10^exp as make() has it, n a whole number of 16 digits at most, not 0; `coef` is n as a bigint, where the
-// caller has it
+// n × 10^exp as make() has it, n a whole number under 2^53, not 0; `coef` is n as a bigint, where the caller has it
 function makeSmall(n, exp, coef) {
   const neg = n < 0
   let m = neg ? -n : n
@@ -54,7 +61,7 @@ function makeSmall(n, exp, coef) {
   const adjusted = exp + digits - 1
   if (adjusted > MAX_ADJUSTED) throw new DecimalError('decimal overflow')
   if (adjusted < MIN_ADJUSTED) return ZERO
-  return new Decimal(coef ?? BigInt(neg ? -m : m), exp, digits)
+  return new Decimal(coef, exp, digits, neg ? -m : m)
 }
 
 // counted, as /0+$/ would backtrack through every run of zeros a long string holds
@@ -85,7 +92,8 @@ function make(coef, exp, round) {
   if (adjusted > MAX_ADJUSTED) throw new DecimalError('decimal overflow')
   if (adjusted < MIN_ADJUSTED) return ZERO
   const c = BigInt(s)
-  return new Decimal(neg ? -c : c, exp, s.length)
+  const n = s.length <= SMALL ? Number(s) : NaN
+  return new Decimal(neg ? -c : c, exp, s.length, neg ? -n : n)
 }
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
@@ -143,8 +151,10 @@ function plain(s) {
     low /= POWERS[zeros]
     lows -= zeros
   }
-  const coef = lows === 0 ? BigInt(high) : BigInt(high) * pow10(lows) + BigInt(low)
-  return new Decimal(sign === 45 ? -coef : coef, (fraction > 0 ? -fraction : 0) + zeros, significant - zeros)
+  const exp = (fraction > 0 ? -fraction : 0) + zeros
+  if (lows === 0) return new Decimal(undefined, exp, significant - zeros, sign === 45 ? -high : high)
+  const coef = BigInt(high) * pow10(lows) + BigInt(low)
+  return new Decimal(sign === 45 ? -coef : coef, exp, significant - zeros, NaN)
 }
 
 function parseWritten(s) {
@@ -174,7 +184,7 @@ export function fromBigInt(v) {
     if (n === 0) return ZERO
     let exp = 0
     while (n % 10 === 0) { n /= 10; exp++ }
-    return new Decimal(exp === 0 ? v : BigInt(n), exp, smallDigits(n < 0 ? -n : n))
+    return new Decimal(exp === 0 ? v : undefined, exp, smallDigits(n < 0 ? -n : n), n)
   }
   return make(v, 0, false)
 }
@@ -186,7 +196,13 @@ export function fromDouble(x) {
 }
 
 export function isZero(d) {
-  return d.coef === 0n
+  return d.n === 0
+}
+
+// -1, 0 or 1
+function signOf(d) {
+  if (d.digits <= SMALL) return d.n > 0 ? 1 : d.n < 0 ? -1 : 0
+  return d.coef > 0n ? 1 : -1
 }
 
 /**
@@ -194,9 +210,9 @@ export function isZero(d) {
  * ('1e+21', '1.25e-31'), so no decimal of a 34-digit result writes out longer than about 50 characters.
  */
 export function toString(d) {
-  if (d.coef === 0n) return '0'
-  const neg = d.coef < 0n
-  const s = (neg ? -d.coef : d.coef).toString()
+  if (d.n === 0) return '0'
+  const neg = signOf(d) < 0
+  const s = d.digits <= SMALL ? String(neg ? -d.n : d.n) : (neg ? -d.coef : d.coef).toString()
   const adj = d.exp + s.length - 1
   let out
   if (adj <= -31 || adj >= 21) out = s[0] + (s.length > 1 ? '.' + s.slice(1) : '') + (adj < 0 ? 'e' : 'e+') + adj
@@ -208,7 +224,7 @@ export function toString(d) {
 
 /** The nearest double. */
 export function toDouble(d) {
-  return Number(`${d.coef}e${d.exp}`)
+  return Number(`${d.digits <= SMALL ? d.n : d.coef}e${d.exp}`)
 }
 
 /** Its whole part, toward zero, as a bigint of no more than `maxDigits` digits; null where it has more. */
@@ -222,7 +238,7 @@ export function truncToBigInt(d, maxDigits) {
 }
 
 export function neg(a) {
-  return a.coef === 0n ? a : new Decimal(-a.coef, a.exp, a.digits)
+  return a.n === 0 ? a : new Decimal(a.big === undefined ? undefined : -a.big, a.exp, a.digits, -a.n)
 }
 
 function adjusted(d) {
@@ -234,16 +250,16 @@ function adjusted(d) {
 function standIn(small, big) {
   const below = Math.min(big.exp, adjusted(big) - PRECISION) - 2
   if (adjusted(small) >= below) return small
-  return new Decimal(small.coef < 0n ? -1n : 1n, below, 1)
+  return new Decimal(undefined, below, 1, signOf(small))
 }
 
 export function add(a, b) {
-  if (a.coef === 0n) return make(b.coef, b.exp, true)
-  if (b.coef === 0n) return make(a.coef, a.exp, true)
+  if (a.n === 0) return make(b.coef, b.exp, true)
+  if (b.n === 0) return make(a.coef, a.exp, true)
   // lined up on the lower exponent, each of SMALL digits at most: no stand-in, and the sum as a number exactly
   const low = Math.min(a.exp, b.exp)
   if (a.digits + a.exp - low <= SMALL && b.digits + b.exp - low <= SMALL) {
-    const sum = Number(a.coef) * POWERS[a.exp - low] + Number(b.coef) * POWERS[b.exp - low]
+    const sum = a.n * POWERS[a.exp - low] + b.n * POWERS[b.exp - low]
     return sum === 0 ? ZERO : makeSmall(sum, low)
   }
   const x = adjusted(a) >= adjusted(b) ? a : standIn(a, b)
@@ -257,19 +273,16 @@ export function sub(a, b) {
 }
 
 export function mul(a, b) {
-  if (a.coef === 0n || b.coef === 0n) return ZERO
-  if (a.digits + b.digits <= SMALL) return makeSmall(Number(a.coef) * Number(b.coef), a.exp + b.exp)
+  if (a.n === 0 || b.n === 0) return ZERO
+  if (a.digits + b.digits <= SMALL) return makeSmall(a.n * b.n, a.exp + b.exp)
   return make(a.coef * b.coef, a.exp + b.exp, true)
 }
 
 export function div(a, b) {
-  if (b.coef === 0n) throw new DecimalError('division by zero')
-  if (a.coef === 0n) return ZERO
+  if (b.n === 0) throw new DecimalError('division by zero')
+  if (a.n === 0) return ZERO
   // a quotient that is whole, of numbers that hold the coefficients, is all of it: nothing is left to round
-  if (a.digits <= SMALL && b.digits <= SMALL) {
-    const x = Number(a.coef); const y = Number(b.coef)
-    if (x % y === 0) return makeSmall(x / y, a.exp - b.exp)
-  }
+  if (a.digits <= SMALL && b.digits <= SMALL && a.n % b.n === 0) return makeSmall(a.n / b.n, a.exp - b.exp)
   // two digits past the 34th: the first of them decides the rounding, half up
   const k = Math.max(0, PRECISION + 2 + b.digits - a.digits)
   return make(a.coef * pow10(k) / b.coef, a.exp - b.exp - k, true)
@@ -277,8 +290,8 @@ export function div(a, b) {
 
 /** The remainder of a truncated division, with the dividend's sign, as `%` of ints has it, rounded as a result is. */
 export function mod(a, b) {
-  if (b.coef === 0n) throw new DecimalError('modulus by zero')
-  if (a.coef === 0n) return ZERO
+  if (b.n === 0) throw new DecimalError('modulus by zero')
+  if (a.n === 0) return ZERO
   const ea = adjusted(a); const eb = adjusted(b)
   if (ea < eb) return make(a.coef, a.exp, true)
   // General Decimal Arithmetic's "division impossible": the whole quotient would need more than 34 digits, as it
@@ -295,8 +308,8 @@ export function mod(a, b) {
 }
 
 export function compare(a, b) {
-  const sa = a.coef > 0n ? 1 : a.coef < 0n ? -1 : 0
-  const sb = b.coef > 0n ? 1 : b.coef < 0n ? -1 : 0
+  const sa = signOf(a)
+  const sb = signOf(b)
   if (sa !== sb) return sa < sb ? -1 : 1
   if (sa === 0) return 0
   const ea = adjusted(a); const eb = adjusted(b)
@@ -304,8 +317,8 @@ export function compare(a, b) {
   // of one adjusted exponent, lined up they have as many digits as the longer: SMALL at most, numbers hold them
   if (a.digits <= SMALL && b.digits <= SMALL) {
     const d = a.digits - b.digits
-    const x = d < 0 ? Number(a.coef) * POWERS[-d] : Number(a.coef)
-    const y = d > 0 ? Number(b.coef) * POWERS[d] : Number(b.coef)
+    const x = d < 0 ? a.n * POWERS[-d] : a.n
+    const y = d > 0 ? b.n * POWERS[d] : b.n
     return x < y ? -1 : x > y ? 1 : 0
   }
   const e = Math.min(a.exp, b.exp)
@@ -314,15 +327,15 @@ export function compare(a, b) {
 }
 
 export function equals(a, b) {
-  return a.coef === b.coef && a.exp === b.exp
+  return a.exp === b.exp && a.digits === b.digits && (a.digits <= SMALL ? a.n === b.n : a.coef === b.coef)
 }
 
 export function abs(a) {
-  return a.coef < 0n ? neg(a) : a
+  return signOf(a) < 0 ? neg(a) : a
 }
 
 export function sign(a) {
-  return a.coef === 0n ? ZERO : new Decimal(a.coef > 0n ? 1n : -1n, 0, 1)
+  return a.n === 0 ? ZERO : new Decimal(undefined, 0, 1, signOf(a))
 }
 
 /** To a whole number, exactly: 'floor', 'ceil', 'trunc', or 'round', half away from zero as math.round has it. */
