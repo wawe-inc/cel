@@ -281,6 +281,7 @@ describe('analyze', () => {
 
   it('reads which elements size() and in read, any key a computed one reads, and a value passed on whole', () => {
     assert.deepEqual(paths('size(orders) > 0'), [[], ['orders']])
+    assert.deepEqual(paths('size(orders[0].id) > 2 && orders[1].id.size() > 2'), [['orders[0].id', 'orders[1].id'], []])
     assert.deepEqual(paths('prices[orders[0].id] > 0'), [['orders[0].id', 'prices[]'], []])
     assert.deepEqual(paths('"x" in prices'), [['prices[]'], ['prices']])
     assert.deepEqual(paths('orders.sortBy(o, o.qty)[0].id == "a"'), [['orders', 'orders[].qty'], ['orders']])

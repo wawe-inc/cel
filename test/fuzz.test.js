@@ -1,8 +1,8 @@
 // Random expressions of a typed environment, held to what the library promises of any expression: it checks or
 // is refused with an error of the library's own, it evaluates to a value or an EvaluationError and nothing else, its
 // time follows its cost, the estimate of its cost is no less than what it spends over data within the sizes given,
-// and analyze(), validate() and an environment made of toJSON() agree with check(); and literals fold to what they
-// evaluate to. A run in CI tries ten thousand; CEL_FUZZ_RUNS and CEL_FUZZ_SEED try more, or others.
+// changing what analyze() says it does not read leaves its outcome, and validate() and an environment made of
+// toJSON() agree with check(); and literals fold to what they evaluate to. A run in CI tries ten thousand; CEL_FUZZ_RUNS and CEL_FUZZ_SEED try more, or others.
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -40,6 +40,31 @@ function data(random) {
     name: word(),
     n: BigInt(random(40) - 5),
   }
+}
+
+// the data with every value no path of `reads` covers changed, and an element or a key added to each list or map
+// no path goes into and whose elements are not read: what the expression gives cannot change
+function unread(value, reads) {
+  const steps = (path) => path.match(/^\w+|\.\w+|\[[^\]]*\]/g).map(s => s.startsWith('.') ? s.slice(1) : s)
+  const paths = reads.paths.map(steps)
+  const elements = reads.elements.map(steps)
+  // a step of a path against a step into the data: a map's key is {k}
+  const meets = (s, c) => s === c || (c.startsWith('{') ? s === '[]' || s === c.slice(1, -1) : s === '[]' && c.startsWith('['))
+  const covers = (p, at) => p.length <= at.length && p.every((s, i) => meets(s, at[i]))
+  const into = (p, at) => p.length > at.length && at.every((c, i) => meets(p[i], c))
+  const change = (v, at) => {
+    if (paths.some(p => covers(p, at))) return v
+    const grow = !elements.some(p => p.length === at.length && covers(p, at)) && ![...paths, ...elements].some(p => into(p, at))
+    if (Array.isArray(v)) return [...v.map((x, i) => change(x, [...at, `[${i}]`])), ...(grow && v.length > 0 ? [v[v.length - 1]] : [])]
+    if (v instanceof Date) return new Date(v.getTime() + 123_456)
+    if (typeof v === 'bigint') return v + 3n
+    if (typeof v === 'number' || v === null) return (v ?? 0) + 1.25
+    if (typeof v === 'string') return at.at(-1) === 'status' ? (v === 'NEW' ? 'LOST' : 'NEW') : /^\d+\.\d+$/.test(v) ? `${v}7` : `${v}Q`
+    const map = at.length === 1 && at[0] === 'prices'
+    const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, change(x, [...at, map ? `{${k}}` : k])]))
+    return map && grow ? { ...out, kz: '3.5' } : out
+  }
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, change(v, [k])]))
 }
 
 // an expression of about the type asked, from the shop's vocabulary; now and then one of another type, which the
@@ -146,14 +171,22 @@ describe('fuzz: random expressions', () => {
       const { max } = env.estimateCost(src, { sizes: SIZES, stringSize: STRING_SIZE })
 
       const budget = new Budget()
+      const given = data(random)
       const start = performance.now()
+      let outcome
       try {
-        env.run(src, data(random), { budget })
+        outcome = env.run(src, given, { budget })
       } catch (e) {
         assert.ok(e instanceof EvaluationError, `${at} threw ${e}`)
         assert.ok(typeof e.code === 'string', at)
+        outcome = e
       }
       const elapsed = performance.now() - start
+      if (budget.spent < 200_000) {
+        let other
+        try { other = env.run(src, unread(given, reads)) } catch (e) { other = e }
+        assert.deepEqual(other, outcome, `${at}: changing what analyze() leaves out, ${JSON.stringify(reads.paths)}, changed its outcome`)
+      }
       // a unit of cost is some nanoseconds of work: what runs far longer than its cost ran uncharged
       assert.ok(elapsed < 250 + budget.spent * 0.02, `${at}: ${elapsed.toFixed(1)} ms for a cost of ${budget.spent}`)
       assert.ok(max >= budget.spent || budget.spent >= 200_000, `${at}: estimated ${max}, spent ${budget.spent}`)

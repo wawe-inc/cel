@@ -58,7 +58,7 @@ export function estimate(src, config, sizes, stringSize, limit) {
 /** What an expression reads, once it checks (see src/analyze.js). */
 export function analyze(src, config) {
   try {
-    return analyzeChecked(check(parseLimited(src, config), config).ast, config.constants ?? new Map())
+    return analyzeChecked(check(parseLimited(src, config), config, undefined, true).ast, config.constants ?? new Map())
   } catch (e) {
     if (e instanceof RangeError && /call stack/i.test(e.message)) throw new ParseError('expression is nested too deeply')
     throw e

@@ -468,12 +468,12 @@ export class Environment {
 
   /**
    * What an expression reads, so a host that knows what changed since it last ran can skip it where nothing it reads
-   * did: the variables it names, the paths into them it reads (`orders[].qty`; `[]` is any element, `orders[]` alone
-   * which elements there are), the functions it calls, and the string literals it compares with a path or looks one
-   * up by. The paths over-approximate. Throws what check() throws.
+   * did: the variables it names, the paths into them it reads whole (`orders[].qty`; `[]` is any element), the lists
+   * and maps of which it reads which elements there are, the functions it calls, and the string literals it compares
+   * with a path or looks one up by. The paths and elements over-approximate. Throws what check() throws.
    *
    * @param {string} src
-   * @returns {{ variables: string[], paths: string[], functions: string[],
+   * @returns {{ variables: string[], paths: string[], elements: string[], functions: string[],
    *   literals: Array<{ value: string, path: string, line?: number, col?: number }> }}
    */
   analyze(src) {

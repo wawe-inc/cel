@@ -171,6 +171,8 @@ reads.elements   // → ['orders']
 reads.literals   // → [{ value: 'NEW', path: 'orders[].status', line: 1, col: 43 }]
 ```
 
+A result can be reused for as long as nothing it reads changes: the same values at its `paths`, and the same elements in its `elements`, give the same value or the same error. CEL reads no clock and nothing random. Only a custom function can break this, as the library cannot know yours is pure: `functions` names every function an expression calls. A path through `[]` covers every element, so it changes when its list or map gains or loses one; a path through `[0]` or `["key"]` changes when that element comes, goes or changes. An exception is a `cost_exceeded` error from a shared [`Budget`](#budget) running out, which depends on what ran before: don't reuse it.
+
 See [`env.analyze()`](#envanalyzesrc) for what each list means.
 
 ---
@@ -398,11 +400,11 @@ Returns what the expression reads:
 
 - `variables`: the variables.
 - `paths`: each value the expression reads. A path covers everything under it: `prices` covers `prices.base`. A path is a variable followed by `.field` (or a map's key that is an identifier, `m["a"]` as `m.a`), `[0]`, `["key"]` (any other key) or `[]` (any element or value).
-- `elements`: lists and maps whose set of elements is read, by a loop, `size()` or `in`.
+- `elements`: lists and maps whose set of elements is read, by a loop, `size()` or `in`. `size()` of a string reads the string, in `paths`.
 - `functions`: the functions and methods called.
 - `literals`: the string literals a path is compared with (`==`, `!=`, `in`) or looked up by (`m["key"]`), with where they are.
 
-A path through a loop variable or a `cel.bind` name is written as the path of the value it stands for (`orders[].qty`, not `o.qty`). A list passed to a function counts as read in full. The lists can report more than is read, never less. It throws what `check()` throws.
+A path through a loop variable or a `cel.bind` name is written as the path of the value it stands for (`orders[].qty`, not `o.qty`). A list passed to a function counts as read in full. The lists can report more than is read, never less: [Re-running only what changed](#re-running-only-what-changed) says when a result may be reused. It throws what `check()` throws.
 
 #### `env.estimateCost(src, options?)`
 

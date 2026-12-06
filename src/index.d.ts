@@ -295,7 +295,8 @@ export class Environment {
    * What an expression reads, so a host that knows what changed since it last ran can skip it where nothing it reads
    * did. Paths are a variable and the steps into it (`orders[].qty`, `prices.base`, `orders[0].id`; `[]` is any
    * element or value), each read whole; `elements` are the lists and maps of which a loop, size() or `in` reads
-   * which elements or keys there are. Both over-approximate. Throws what `check()` throws.
+   * which elements or keys there are. Both over-approximate: the same values there give the same result, unless a
+   * custom function the expression calls (in `functions`) is not pure. Throws what `check()` throws.
    */
   analyze(src: string): {
     variables: string[];

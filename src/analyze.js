@@ -16,7 +16,7 @@ const TIME_ZONED = new Set(['getFullYear', 'getMonth', 'getDate', 'getDayOfMonth
 const FIXED_OFFSET = /^[+-]?\d+:\d+$/
 
 /**
- * @param {object} ast - a checked AST
+ * @param {object} ast - a checked AST whose nodes carry their types (`ctype`)
  * @param {Map<string, unknown>} constants - the environment's constants, which name no variable
  * @returns {{ variables: string[], paths: string[], elements: string[], functions: string[],
  *   literals: Array<{ value: string, path: string, line?: number, col?: number }> }}
@@ -89,10 +89,11 @@ export function analyze(ast, constants) {
         const name = node.type === 'Call' ? node.name : node.method
         if (!name.startsWith('@')) functions.add(name)
         const parts = node.type === 'RCall' ? [node.receiver, ...node.args] : node.args
-        // size() reads which elements there are, not what they hold
+        // size() of a list or a map reads which elements there are, not what they hold; of a string, the string
         if (name === 'size' && parts.length === 1) {
           const p = walk(parts[0], scope)
-          if (p !== null) elements.add(p)
+          if (p !== null && ['list', 'map'].includes(parts[0].ctype?.kind)) elements.add(p)
+          else read(p)
           return null
         }
         for (const part of parts) read(walk(part, scope))
