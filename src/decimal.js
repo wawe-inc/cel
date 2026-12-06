@@ -71,29 +71,54 @@ function trailingZeros(s) {
   return s.length - i
 }
 
+// the digits of a whole number of 16 or more, found among the powers of ten below 10^63 rather than written out
+function bigDigits(c) {
+  if (c >= pow10(63)) return c.toString().length
+  let lo = 16; let hi = 63
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (c < pow10(mid)) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
 // coef × 10^exp without trailing zeros, within range; `round` takes it to 34 significant digits, half up, as an
 // arithmetic result is: the first digit cut decides
 function make(coef, exp, round) {
   if (coef === 0n) return ZERO
   if (coef > -SAFE && coef < SAFE) return makeSmall(Number(coef), exp, coef)
   const neg = coef < 0n
-  let s = (neg ? -coef : coef).toString()
-  if (round && s.length > PRECISION) {
-    let q = BigInt(s.slice(0, PRECISION))
-    if (s.charCodeAt(PRECISION) >= 53) q += 1n
-    exp += s.length - PRECISION
-    s = q.toString()
-    if (s.length > PRECISION) { s = s.slice(0, PRECISION); exp += 1 }
+  let c = neg ? -coef : coef
+  let digits = bigDigits(c)
+  if (round && digits > PRECISION) {
+    const p = pow10(digits - PRECISION)
+    const cut = c % p
+    c /= p
+    exp += digits - PRECISION
+    digits = PRECISION
+    if (cut * 2n >= p) {
+      c += 1n
+      if (c === pow10(PRECISION)) { c = pow10(PRECISION - 1); exp += 1 }
+    }
   }
-  const zeros = trailingZeros(s)
-  if (zeros > 0) { s = s.slice(0, s.length - zeros); exp += zeros }
-  if (s.length > MAX_DIGITS) throw new DecimalError(`a decimal of more than ${MAX_DIGITS} significant digits`)
-  const adjusted = exp + s.length - 1
+  // without its trailing zeros: sixteen at a time, then the fewer left in halves
+  if (c % 10n === 0n) {
+    let zeros = 0
+    while (c % 10000000000000000n === 0n) { c /= 10000000000000000n; zeros += 16 }
+    if (c % 100000000n === 0n) { c /= 100000000n; zeros += 8 }
+    if (c % 10000n === 0n) { c /= 10000n; zeros += 4 }
+    if (c % 100n === 0n) { c /= 100n; zeros += 2 }
+    if (c % 10n === 0n) { c /= 10n; zeros += 1 }
+    digits -= zeros
+    exp += zeros
+  }
+  if (digits > MAX_DIGITS) throw new DecimalError(`a decimal of more than ${MAX_DIGITS} significant digits`)
+  const adjusted = exp + digits - 1
   if (adjusted > MAX_ADJUSTED) throw new DecimalError('decimal overflow')
   if (adjusted < MIN_ADJUSTED) return ZERO
-  const c = BigInt(s)
-  const n = s.length <= SMALL ? Number(s) : NaN
-  return new Decimal(neg ? -c : c, exp, s.length, neg ? -n : n)
+  const n = digits <= SMALL ? Number(c) : NaN
+  return new Decimal(neg ? -c : c, exp, digits, neg ? -n : n)
 }
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
