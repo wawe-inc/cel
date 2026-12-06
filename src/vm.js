@@ -672,25 +672,68 @@ function parseDouble(s) {
   return Number.isFinite(n) ? n : null
 }
 
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/
-
 // An RFC 3339 timestamp, whose offset it must name, to the nanosecond: a longer fraction is cut; null where it is
-// none or names no instant
+// none or names no instant. Read at its fixed places and its date by arithmetic, as a regular expression, the strings
+// it gives and a Date cost a timestamp read from the host 300 ns
 function parseTimestamp(s) {
-  const m = RFC3339.exec(s)
-  if (m === null) return null
-  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number)
-  const days = new Date(utcDay(year, month, 0)).getUTCDate()
-  if (month < 1 || month > 12 || day < 1 || day > days || hour > 23 || minute > 59 || second > 59) return null
-  let offset = 0
-  if (m[8] !== 'Z' && m[8] !== 'z') {
-    const oh = Number(m[10]); const om = Number(m[11])
-    if (oh > 23 || om > 59) return null
-    offset = (m[9] === '-' ? -1 : 1) * (oh * 60 + om)
+  const n = s.length
+  if (n < 20 || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45 || s.charCodeAt(10) !== 84 || s.charCodeAt(13) !== 58 || s.charCodeAt(16) !== 58) return null
+  const year = digitsAt(s, 0, 4); const month = digitsAt(s, 5, 2); const day = digitsAt(s, 8, 2)
+  const hour = digitsAt(s, 11, 2); const minute = digitsAt(s, 14, 2); const second = digitsAt(s, 17, 2)
+  if (year < 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null
+  // the fraction's first three digits are milliseconds, the next six nanoseconds, any past them dropped
+  let i = 19; let ms = 0; let ns = 0
+  if (s.charCodeAt(i) === 46) {
+    const start = ++i
+    for (; i < n; i++) {
+      const c = s.charCodeAt(i) - 48
+      if (c < 0 || c > 9) break
+      if (i - start < 3) ms = ms * 10 + c
+      else if (i - start < 9) ns = ns * 10 + c
+    }
+    const k = i - start
+    if (k === 0) return null
+    if (k < 3) ms *= k === 1 ? 100 : 10
+    if (k < 9) ns *= 10 ** (k <= 3 ? 6 : 9 - k)
   }
-  const fraction = m[7] ? (m[7].slice(1) + '000000000').slice(0, 9) : '000000000'
-  const ms = utcDay(year, month - 1, day) + ((hour * 60 + minute - offset) * 60 + second) * 1000 + Number(fraction.slice(0, 3))
-  return ms < MIN_TS_MS || ms > MAX_TS_MS ? null : { __celTimestamp: true, ms, ns: Number(fraction.slice(3)) }
+  let offset = 0
+  const sign = s.charCodeAt(i)
+  if (sign === 43 || sign === 45) {
+    const oh = i + 6 === n && s.charCodeAt(i + 3) === 58 ? digitsAt(s, i + 1, 2) : -1
+    const om = oh < 0 ? -1 : digitsAt(s, i + 4, 2)
+    if (oh < 0 || oh > 23 || om < 0 || om > 59) return null
+    offset = (sign === 45 ? -1 : 1) * (oh * 60 + om)
+  } else if (sign !== 90 || i + 1 !== n) {
+    return null
+  }
+  const t = daysFromCivil(year, month, day) * 86400000 + ((hour * 60 + minute - offset) * 60 + second) * 1000 + ms
+  return t < MIN_TS_MS || t > MAX_TS_MS ? null : { __celTimestamp: true, ms: t, ns }
+}
+
+// the number `width` ASCII digits at `at` write, -1 where one is not a digit
+function digitsAt(s, at, width) {
+  let v = 0
+  for (let i = at; i < at + width; i++) {
+    const c = s.charCodeAt(i) - 48
+    if (c < 0 || c > 9) return -1
+    v = v * 10 + c
+  }
+  return v
+}
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+function daysInMonth(year, month) {
+  return month === 2 && year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : MONTH_DAYS[month - 1]
+}
+
+// days from 1970-01-01 to a date of the proleptic Gregorian calendar, as Howard Hinnant's days_from_civil counts them
+function daysFromCivil(year, month, day) {
+  const y = month <= 2 ? year - 1 : year
+  const era = Math.floor(y / 400)
+  const yoe = y - era * 400
+  const doy = Math.floor((153 * (month > 2 ? month - 3 : month + 9) + 2) / 5) + day - 1
+  return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468
 }
 
 // A double as Go's strconv.FormatFloat(f, 'g', -1, 64) writes it, as cel-go's string() does

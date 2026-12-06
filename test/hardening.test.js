@@ -552,6 +552,26 @@ describe('fifth review: against cel-go and the cel-spec tests', () => {
     assert.equal(run('int(timestamp("1969-12-31T23:59:59.5Z"))'), -1n)
   })
 
+  it('reads an RFC 3339 timestamp at its fixed places, its date by the proleptic Gregorian calendar', () => {
+    const env = new Environment().registerVariable('at', 'timestamp')
+    const read = (s) => [run('string(timestamp(s))', { s }), env.run('string(at)', { at: s })]
+    for (const [s, want] of [
+      ['2000-02-29T00:00:00Z', '2000-02-29T00:00:00Z'],
+      ['0000-12-31T23:30:00-01:00', '0001-01-01T00:30:00Z'],
+      ['9999-12-31T23:59:59.999999999Z', '9999-12-31T23:59:59.999999999Z'],
+      ['2024-07-01T09:30:00.123456789123+02:00', '2024-07-01T07:30:00.123456789Z'],
+      ['2024-07-01T09:30:00.1-23:59', '2024-07-02T09:29:00.1Z'],
+      ['1969-12-31T23:59:59.0000001Z', '1969-12-31T23:59:59.0000001Z'],
+    ]) assert.deepEqual(read(s), [want, want], s)
+    for (const s of ['1900-02-29T00:00:00Z', '2023-02-29T00:00:00Z', '2024-04-31T00:00:00Z', '2024-13-01T00:00:00Z', '2024-00-01T00:00:00Z',
+      '2024-01-00T00:00:00Z', '2024-01-01T23:60:00Z', '2024-01-01T23:00:60Z', '0000-12-31T23:59:59Z', '9999-12-31T23:59:59-00:01',
+      '2024-01-01T00:00:00.Z', '2024-01-01T00:00:00+24:00', '2024-01-01T00:00:00+23:60', '2024-01-01T00:00:00+0100', '2024-01-01T00:00:00Z ',
+      '2024-01-01T00:00:00+01:00x', '2024-01-01T00:00:0٣Z', '2024-01-01 00:00:00Z', '2024-01-01T00:00:00z', '+2024-01-01T00:00:00Z']) {
+      assert.throws(() => run('timestamp(s)', { s }), /cannot parse/, s)
+      assert.throws(() => env.run('at', { at: s }), /not a timestamp/, s)
+    }
+  })
+
   it('string() writes a double and a timestamp as cel-go does', () => {
     assert.equal(run('string(1234567.0)'), '1.234567e+06')
     assert.equal(run('string(123456.0)'), '123456')
