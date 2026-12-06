@@ -27,6 +27,16 @@ import { parseType, TypeParseError } from './types.js'
 // most of what a failing evaluation cost (2 µs of 2.4 under Node). Where Error.stackTraceLimit cannot be set (frozen
 // intrinsics) the stack is the engine's.
 const FRAMELESS = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')?.writable === true
+// V8 writes the stack of an error without frames as its name and message when it is first read; JavaScriptCore writes
+// none, so there the error is given one, which costs as much again under V8
+const NAMED_STACK = FRAMELESS && (() => {
+  const limit = Error.stackTraceLimit
+  Error.stackTraceLimit = 0
+  const e = new Error('m')
+  Error.stackTraceLimit = limit
+  e.name = 'N'
+  return e.stack === 'N: m'
+})()
 // JavaScriptCore gives an error a `line` of its own, where in the VM's source it was made, which enableDebug()'s line
 // stands for; elsewhere it is left unset, as a property more of an error's own costs
 const NATIVE_LINE = 'line' in new Error()
@@ -41,7 +51,7 @@ export class EvaluationError extends Error {
     let limit
     if (FRAMELESS) { limit = Error.stackTraceLimit; Error.stackTraceLimit = 0 }
     super(msg)
-    if (FRAMELESS) { Error.stackTraceLimit = limit; frameless(this) }
+    if (FRAMELESS) { Error.stackTraceLimit = limit; if (!NAMED_STACK) frameless(this) }
     this.name = 'EvaluationError'
     this.code = codeOf(msg, EVALUATION_CODES, 'invalid_argument')
     this.instrIndex = instrIndex
@@ -3682,7 +3692,7 @@ export function evaluateDebug(program, activation, customFunctionTable, maxCost 
       if (entry && (entry.line > 0 || entry.col > 0)) {
         locate(e, entry.line, entry.col)
         e.message = `${e.message} at ${entry.line}:${entry.col}`
-        if (FRAMELESS) frameless(e)
+        if (FRAMELESS && !NAMED_STACK) frameless(e)
       }
     }
     throw e

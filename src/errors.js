@@ -11,7 +11,7 @@ export function locate(error, line, col) {
 
 /** The code of the first pattern the message matches, or `fallback`; what it quotes, which data or the source wrote, is not read. */
 export function codeOf(message, table, fallback) {
-  const own = message.replace(/'[^']*'/g, "''")
+  const own = message.includes("'") ? message.replace(/'[^']*'/g, "''") : message
   for (const [pattern, code] of table) {
     if (pattern.test(own)) return code
   }
