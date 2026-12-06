@@ -95,7 +95,10 @@ function isStruct(v) {
 
 // What a value counts for in the cost of an evaluation: the length of a string, a list or bytes, the size of a map.
 function sizeOf(v) {
-  if (typeof v === 'string' || Array.isArray(v) || v instanceof Uint8Array) return v.length
+  if (typeof v === 'string') return v.length
+  // a decimal, compared or added, is the operand most often here
+  if (v instanceof Decimal) return 0
+  if (Array.isArray(v) || v instanceof Uint8Array) return v.length
   if (v instanceof Map) return v.size
   if (isStruct(v)) return Object.keys(v).length
   return 0
@@ -381,8 +384,8 @@ function celMod(a, b) {
 // double it is the double's
 function decimalArith(op, a, b) {
   try {
-    const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? D.fromDouble(a) : null
-    const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? D.fromDouble(b) : null
+    const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? decimalOfDouble(a) : null
+    const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? decimalOfDouble(b) : null
     if (x === null || y === null) return celError(`no such overload: ${celTypeName(a)} ${op} ${celTypeName(b)}`)
     switch (op) {
       case '+': return D.add(x, y)
@@ -406,9 +409,25 @@ function decimalCompare(a, b) {
     if (a === Infinity || b === -Infinity) return 1
     if (a === -Infinity || b === Infinity) return -1
   }
-  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? D.fromDouble(a) : null
-  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? D.fromDouble(b) : null
+  const x = a instanceof Decimal ? a : isInt(a) ? D.fromBigInt(a) : isNum(a) ? decimalOfDouble(a) : null
+  const y = b instanceof Decimal ? b : isInt(b) ? D.fromBigInt(b) : isNum(b) ? decimalOfDouble(b) : null
   return x === null || y === null ? null : D.compare(x, y)
+}
+
+// A double as a decimal: of one the expression writes, worked out once for the program it is in and kept as long as
+// the program is, as a decimal is never changed; of one it computes, on each call
+function decimalOfDouble(x) {
+  const program = evaluating
+  if (program === null) return D.fromDouble(x)
+  let literals = program.doubles
+  if (literals === null) {
+    literals = program.doubles = new Map()
+    for (const c of program.consts) if (typeof c === 'number') literals.set(c, null)
+  }
+  let d = literals.get(x)
+  if (d === undefined) return D.fromDouble(x)
+  if (d === null) literals.set(x, d = D.fromDouble(x))
+  return d
 }
 
 // Arithmetic the checker found to be of uints: both operands are, whether or not evaluation has them marked
@@ -457,6 +476,8 @@ function celEq(a, b) {
   }
   if (isInt(a) && isInt(b)) return a === b
   if (isNum(a) && isNum(b)) return a === b
+  // equal decimals are of one coefficient and exponent
+  if (a instanceof Decimal && b instanceof Decimal) return D.equals(a, b)
   if (isStr(a) && isStr(b)) {
     // equal lengths are compared character by character
     if (a.length === b.length) charge(a.length)
@@ -514,6 +535,7 @@ function celLt(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a < b
   if (isNum(a) && isNum(b)) return a < b
+  if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) < 0
   if (isStr(a) && isStr(b)) return compareStrings(a, b) < 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) < (b ? 1 : 0)
   if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
@@ -541,6 +563,7 @@ function celLe(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a <= b
   if (isNum(a) && isNum(b)) return a <= b
+  if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) <= 0
   if (isStr(a) && isStr(b)) return compareStrings(a, b) <= 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) <= (b ? 1 : 0)
   if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
@@ -1119,8 +1142,15 @@ function buildList(list) {
  */
 export function literalError(name, s) {
   const id = name === 'timestamp' ? BUILTIN.TIMESTAMP : name === 'duration' ? BUILTIN.DURATION : BUILTIN.TO_DECIMAL
-  const v = callBuiltin(id, 1, [s], 0)
-  return isError(v) ? v.message : null
+  // read outside any program, whose literals it would keep
+  const outer = evaluating
+  evaluating = null
+  try {
+    const v = callBuiltin(id, 1, [s], 0)
+    return isError(v) ? v.message : null
+  } finally {
+    evaluating = outer
+  }
 }
 
 // The program evaluating, whose patterns matches() keeps
@@ -1139,6 +1169,27 @@ function patternOf(program, pattern, captures = false) {
   if (progs === null) literals.set(pattern, progs = [null, null])
   const k = captures ? 1 : 0
   return progs[k] ??= compilePattern(pattern, captures)
+}
+
+// timestamp() (kind 0) or duration() (1) of a string: of one the expression writes, read once for the program it is in,
+// as cel-go folds a call of constants as it plans the program, and kept as long as the program is, each call given a
+// copy of its own; of one it computes, read on each call
+function timeOf(program, s, kind) {
+  if (program === null) return kind === 0 ? parseTimestamp(s) ?? celError(`timestamp() cannot parse: '${show(s)}'`) : parseDuration(s)
+  let literals = program.times
+  if (literals === null) {
+    literals = program.times = new Map()
+    for (const c of program.consts) if (typeof c === 'string') literals.set(c, null)
+  }
+  let read = literals.get(s)
+  if (read === undefined || read === null || read[kind] === null) {
+    const v = kind === 0 ? parseTimestamp(s) ?? celError(`timestamp() cannot parse: '${show(s)}'`) : parseDuration(s)
+    if (read === undefined || isError(v)) return v
+    if (read === null) literals.set(s, read = [null, null])
+    read[kind] = v
+  }
+  const { ms, ns } = read[kind]
+  return kind === 0 ? { __celTimestamp: true, ms, ns } : { __celDuration: true, ms, ns }
 }
 
 // cel-go's regex extension, its patterns compiled with their groups
@@ -1595,7 +1646,7 @@ function callBuiltin(id, argc, stack, sp) {
       }
       if (!isStr(v)) return celError('timestamp() requires string')
       if (v.length > 64) return celError('timestamp() cannot parse a string that long')
-      return parseTimestamp(v) ?? celError(`timestamp() cannot parse: '${show(v)}'`)
+      return timeOf(evaluating, v, 0)
     }
     case BUILTIN.DURATION: {
       const v = stack[sp]
@@ -1603,7 +1654,7 @@ function callBuiltin(id, argc, stack, sp) {
       if (!isStr(v)) return celError('duration() requires string')
       // no duration in range needs more; a longer string would only feed the pattern's backtracking
       if (v.length > 64) return celError('duration() cannot parse a string that long')
-      return parseDuration(v)
+      return timeOf(evaluating, v, 1)
     }
     case BUILTIN.GET_FULL_YEAR: {
       if (argc === 2) {
@@ -1991,6 +2042,18 @@ const NANOSECONDS = /^-?\d{1,25}$/
 // A value of the host declared a timestamp: a Date, an RFC 3339 string, or nanoseconds since the Unix epoch as a
 // bigint or a string of digits
 function adaptTimestamp(v) {
+  // nanoseconds in 21 digits at most, of which numbers hold the milliseconds and the nanoseconds past them exactly
+  if (typeof v === 'string' && v.length > 0 && v.length <= 21) {
+    const cut = v.length - 6
+    let ms = 0, ns = 0, i = 0
+    for (; i < v.length; i++) {
+      const c = v.charCodeAt(i) - 48
+      if (c < 0 || c > 9) break
+      if (i < cut) ms = ms * 10 + c
+      else ns = ns * 10 + c
+    }
+    if (i === v.length) return ms > MAX_TS_MS ? celError('timestamp overflow') : { __celTimestamp: true, ms, ns }
+  }
   if (isTimestamp(v) || isError(v)) return v
   let ms, ns = 0
   if (v instanceof Date) {
@@ -2030,6 +2093,11 @@ function adaptKind(kind, v) {
 // OP.ADAPT's work, within what is left of the cost limit: a string it reads is charged as a call's argument is, and
 // a list as it is converted. Its operand is the kind, or 3 + the constant naming a type that holds them.
 function adaptOp(operand, v, consts, left, max) {
+  // a string declared a decimal or a timestamp, within what is left: charged its length, as charge() would
+  if (operand < 2 && typeof v === 'string' && v.length <= left) {
+    spent = v.length
+    return operand === 0 ? toDecimal(v, 'not a decimal') : adaptTimestamp(v)
+  }
   budget = left; spent = 0; budgetMax = max
   try {
     if (isStr(v)) charge(v.length)
@@ -2639,11 +2707,16 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
   const outerPc = errAt.pc
   const decimalsBefore = decimalsMade
 
+  // an error the loop ends with is thrown once the state is put back: a throw costs more than the rest of a short
+  // evaluation, and one caught here only to be thrown again twice that
+  let result
   try {
-    const result = useFastPath
+    result = useFastPath
       ? evaluateDispatchNoUint(program, customFunctionTable, stack, vars, locals, maxCost, decimalsBefore)
       : evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, locals, maxCost, decimalsBefore)
-    return decimalsMade !== decimalsBefore && typeof result === 'object' && result !== null ? toHost(result) : result
+    if (!(result instanceof ErrorValue)) return decimalsMade !== decimalsBefore && typeof result === 'object' && result !== null ? toHost(result) : result
+    // where it arose, or else the instruction that returned it, which errAt holds until the state is put back
+    if (result._instrIndex < 0) result = new ErrorValue(result.message, errAt.pc)
   } catch (e) {
     if (e === hostThrown || e === null || typeof e !== 'object') throw e
     // a value of the activation nested deeper than the call stack, compared, formatted or flattened; and a program
@@ -2673,6 +2746,7 @@ export function evaluate(program, activation, customFunctionTable, maxCost = Inf
       pooledInUse = false
     }
   }
+  throw new EvaluationError(result.message, result._instrIndex)
 }
 
 // Every instruction that leaves a value of its own clears its slot's uint flag as it breaks, or the flag of what
@@ -2735,9 +2809,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
       case 3 /* RETURN */: {
         program.cost = cost
-        const result = stack[sp]
-        if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
-        return result
+        return stack[sp]
       }
 
       // ── Jumps ─────────────────────────────────────────────────────────────
@@ -3127,9 +3199,7 @@ function evaluateDispatch(program, customFunctionTable, stack, uintFlags, vars, 
 
   // Should not reach here if bytecode ends with RETURN
   program.cost = cost
-  const result = stack[sp]
-  if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
-  return result
+  return stack[sp]
 }
 
 // evaluateDispatchNoUint: specialised dispatch for programs whose const pool
@@ -3193,9 +3263,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
 
       case 3 /* RETURN */: {
         program.cost = cost
-        const result = stack[sp]
-        if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
-        return result
+        return stack[sp]
       }
 
       // ── Jumps ─────────────────────────────────────────────────────────────
@@ -3532,9 +3600,7 @@ function evaluateDispatchNoUint(program, customFunctionTable, stack, vars, local
   }
 
   program.cost = cost
-  const result = stack[sp]
-  if (isError(result)) throw new EvaluationError(result.message, result._instrIndex >= 0 ? result._instrIndex : pc - 1)
-  return result
+  return stack[sp]
 }
 
 /**

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Decimals and timestamps evaluate faster, the more so where the host gives them as strings: a decimal field against a number literal in 0.55 of the time under Bun and 0.77 under Node, two decimal fields 0.46 and 0.74, a clock against a `timestamp("…")` literal 0.58 and 0.57, and an evaluation that fails 0.85 and 0.73. A decimal keeps its digit count and works on numbers where its coefficients are small; a `timestamp()` or `duration()` of a string literal, and a number literal a decimal meets, are read once for their program; an error is thrown once. Results, errors and the cost charged are as they were. `bun run bench` has cases of them.
+
 ## [2.6.1] - 2026-12-04
 
 ### Fixed

@@ -707,7 +707,7 @@ function assemble(consts, constUintFlags, hasUintConsts, varTable, opcodes, inst
   }
   const maxStack = verifyStack(opcodes, instrOperands);
 
-  return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo, cost: 0, patterns: null };
+  return { consts, constUintFlags, hasUintConsts, varTable, localCount, maxStack, opcodes, operands: instrOperands, debugInfo, cost: 0, patterns: null, times: null, doubles: null };
 }
 
 // ---------------------------------------------------------------------------

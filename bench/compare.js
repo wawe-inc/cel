@@ -14,7 +14,7 @@
 //   - 5 independent runs per case; report median ops/s and IQR
 //   - marcbachmann/cel-js timed the same way
 
-import { compile, evaluate } from '../src/index.js'
+import { compile, evaluate, Environment } from '../src/index.js'
 
 // ---------------------------------------------------------------------------
 // Benchmark infrastructure
@@ -140,6 +140,29 @@ if (celJsAvailable) {
 } else {
   console.log('\nmarcbachmann/cel-js not installed — skipping comparison.')
   console.log('Install it with: bun install')
+}
+
+// ---------------------------------------------------------------------------
+// A typed environment: decimals and timestamps the host gives as strings, and a read that fails. After the cases
+// above, so their numbers do not move with these.
+// ---------------------------------------------------------------------------
+
+console.log('\n--- Typed environment: decimals and timestamps from strings ---')
+const typed = new Environment()
+  .registerType('Quote', { bid: 'decimal', ask: 'decimal', at: 'timestamp' })
+  .registerVariable('q', 'Quote').registerVariable('qs', 'list<Quote>').registerVariable('now', 'timestamp')
+const quote = () => ({ q: { bid: '101.25', ask: '101.30', at: '1751362200123456789' }, qs: [], now: '2025-07-01T09:31:00Z' })
+const typedCases = [
+  { name: 'decimal field vs literal: q.bid > 100.5', expr: 'q.bid > 100.5' },
+  { name: 'two decimal fields: q.ask - q.bid < 0.1', expr: 'q.ask - q.bid < 0.1' },
+  { name: 'decimal ratio: q.bid / q.ask > 0.99', expr: 'q.bid / q.ask > 0.99' },
+  { name: 'clock vs literal: now > timestamp(...)', expr: 'now > timestamp("2025-07-01T09:30:00Z")' },
+  { name: 'timestamp field: q.at < now', expr: 'q.at < now' },
+  { name: 'failing read: qs[0].bid > 1', expr: 'qs[0].bid > 1' },
+]
+for (const { name, expr } of typedCases) {
+  const program = typed.program(expr)
+  bench(name, () => { try { return program(quote()) } catch (e) { return e } })
 }
 
 // ---------------------------------------------------------------------------
