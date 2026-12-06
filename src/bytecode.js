@@ -460,7 +460,7 @@ export function encode(program) {
  * Every operand is checked against what it refers to, so a program that decodes cannot read past its pools or jump out of itself.
  *
  * @param {Uint8Array} bytes
- * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, maxStack: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null, cost: number }}
+ * @returns {{ consts: Array, constUintFlags: Uint8Array, hasUintConsts: boolean, varTable: string[], localCount: number, maxStack: number, opcodes: Uint8Array, operands: Int32Array, debugInfo: Array|null, cost: number, patterns: null, times: null, doubles: null }}
  */
 export function decode(bytes) {
   try {

@@ -160,10 +160,15 @@ The compiler converts the checked AST to a program structure:
 {
   consts:         [value, value, ...], // constant pool (tagless: raw values)
   constUintFlags: Uint8Array,          // 1 = slot i holds a uint64 value, 0 otherwise
+  hasUintConsts:  boolean,             // whether any slot of constUintFlags is 1
   varTable:       ['age', 'name', ...],// external variable names (same)
+  localCount:     number,              // comprehension slots the instructions use
+  maxStack:       number,              // the deepest the stack goes, found by verifyStack
   opcodes:        Uint8Array,          // flat opcode array
   operands:       Int32Array,          // flat operand array (1 slot per instruction)
-  debugInfo:      [...]                // optional line/col per instruction
+  debugInfo:      [...],               // optional line/col per instruction
+  cost:           number,              // what its last evaluation spent, for a Budget
+  patterns, times, doubles: null       // what it reads once from its constants, made on first use
 }
 ```
 
@@ -296,13 +301,13 @@ What every instruction does weighs most. A check after each, which read `__celEr
 | bytes | `Uint8Array` |
 | list | `Array` |
 | map | `Map`, or any other object of the activation (a struct) |
-| decimal | `Decimal` (`src/decimal.js`): `coef × 10^exp`, a coefficient without trailing zeros, and `digits`, how many it has; the coefficient is `n`, a number, where it has 15 digits or fewer, its `BigInt` (`coef`) made when first asked for, and a `BigInt` where it has more |
+| decimal | `Decimal` (`src/decimal.js`): `coef × 10^exp`, a coefficient without trailing zeros, and `digits`, how many it has; the coefficient is `n`, a number, where it has 15 digits or fewer (or is under 2^53 as `make` keeps it), its `BigInt` (`coef`) made when first asked for, and a `BigInt` where it is larger |
 | timestamp | `{ __celTimestamp: true, ms, ns }`: whole milliseconds since the epoch, and the nanoseconds past them |
 | duration | `{ __celDuration: true, ms, ns }`: whole milliseconds, floored, and the nanoseconds past them |
 | optional | `Optional` (`value`, and `__celOptional: true`, the shape the host is given): a class of the VM's own, so data shaped as one is a map |
 | error | `ErrorValue` (`message`): a class of the VM's own, so data shaped as one is a map |
 
-**Error propagation** is value-based, not exception-based. Operations that receive an error value propagate it as their result. Only `RETURN` throws if the final value is an error. This keeps the hot path free of `try/catch` overhead. An unbound variable (`undefined` in the activation) loads as an error value, so `x || true` is still `true`.
+**Error propagation** is value-based, not exception-based. Operations that receive an error value propagate it as their result. Only `evaluate()` throws, once the loop has returned a final value that is an error. This keeps the hot path free of `try/catch` overhead. An unbound variable (`undefined` in the activation) loads as an error value, so `x || true` is still `true`.
 
 **Structs.** An object of the activation that is no list, `Map`, bytes, decimal, timestamp, duration, optional or error is a struct: a map keyed by its own properties. `SELECT`, `HAS_FIELD`, `INDEX`, `IN`, `SIZE`, iteration and equality read it through `Object.hasOwn`, so nothing of its prototype is reachable. A `Map` is read through its own `has` and `get` (a key of another numeric type equal to one of its keys is found by that other spelling, see Map keys), so a subclass may give keys it does not hold a value.
 
