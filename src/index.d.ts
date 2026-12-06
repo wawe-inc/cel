@@ -486,6 +486,8 @@ export class EvaluationError extends Error {
   line?: number;
   /** Source column (only present when debug mode is enabled). */
   col?: number;
+  /** Its name and message, `"EvaluationError: division by zero"`: no frames, which would be the VM's own. */
+  stack?: string;
   constructor(msg: string);
 }
 

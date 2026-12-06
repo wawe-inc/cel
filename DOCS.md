@@ -685,6 +685,7 @@ error(() => env.run('orders[5].qty', { orders: [] })).code  // → 'index_out_of
 ```
 
 - `LexError`, `ParseError`, `CheckError` and `CompileError` have `line` and `col`, but for a `CompileError` about the size of the whole program. An `EvaluationError` has them in debug mode.
+- An `EvaluationError`'s `stack` is its name and message, `"EvaluationError: division by zero"`: the frames would be the VM's own, which say nothing of the expression, and capturing them was most of what a failing evaluation cost.
 - An unknown name sets `subject` and suggests a near declared name: `no field 'qtty' on Order (did you mean 'qty'?)`.
 - A function call no overload fits sets `subject`, the function, and `args`, the argument types; a method or operator call sets neither.
 

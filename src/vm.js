@@ -23,14 +23,29 @@ import { parseType, TypeParseError } from './types.js'
 // EvaluationError
 // ---------------------------------------------------------------------------
 
+// An evaluation error has no frames: the VM's own would tell a host nothing of its expression, and capturing them was
+// most of what a failing evaluation cost (2 µs of 2.4 under Node). Where Error.stackTraceLimit cannot be set (frozen
+// intrinsics) the stack is the engine's.
+const FRAMELESS = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')?.writable === true
+// JavaScriptCore gives an error a `line` of its own, where in the VM's source it was made, which enableDebug()'s line
+// stands for; elsewhere it is left unset, as a property more of an error's own costs
+const NATIVE_LINE = 'line' in new Error()
+
+// the stack an error without frames has, not enumerable, as the engine's own is not
+function frameless(e) {
+  Object.defineProperty(e, 'stack', { value: `EvaluationError: ${e.message}`, writable: true, configurable: true, enumerable: false })
+}
+
 export class EvaluationError extends Error {
   constructor(msg, instrIndex = -1) {
+    let limit
+    if (FRAMELESS) { limit = Error.stackTraceLimit; Error.stackTraceLimit = 0 }
     super(msg)
+    if (FRAMELESS) { Error.stackTraceLimit = limit; frameless(this) }
     this.name = 'EvaluationError'
     this.code = codeOf(msg, EVALUATION_CODES, 'invalid_argument')
     this.instrIndex = instrIndex
-    // where in the expression, which enableDebug() gives
-    locate(this, undefined, undefined)
+    if (NATIVE_LINE) this.line = undefined
   }
 }
 
@@ -3625,6 +3640,7 @@ export function evaluateDebug(program, activation, customFunctionTable, maxCost 
       if (entry && (entry.line > 0 || entry.col > 0)) {
         locate(e, entry.line, entry.col)
         e.message = `${e.message} at ${entry.line}:${entry.col}`
+        if (FRAMELESS) frameless(e)
       }
     }
     throw e

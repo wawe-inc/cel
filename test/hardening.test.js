@@ -934,6 +934,15 @@ describe('error codes', () => {
     }
   })
 
+  it('gives an evaluation error a stack of its name and message, without the VM\'s frames, and no line unless in debug mode', () => {
+    const e = error('1 / 0 == 1')
+    assert.equal(e.stack, 'EvaluationError: division by zero')
+    assert.equal(e.line, undefined)
+    assert.deepEqual(JSON.parse(JSON.stringify(e)), { name: 'EvaluationError', code: 'division_by_zero', instrIndex: e.instrIndex })
+    const debug = new Environment().registerVariable('a', 'int').enableDebug()
+    assert.throws(() => debug.run('a / 0', { a: 1n }), (d) => d.stack === 'EvaluationError: division by zero at 1:3' && d.line === 1 && d.col === 3)
+  })
+
   it('places an unknown function or method found without an environment, with its code', () => {
     for (const [src, col] of [['foo(1)', 1], ['"a".nope()', 5]]) {
       assert.throws(() => compile(src, { cache: false }), (e) => e.name === 'CompileError' && e.code === 'unknown_function' && e.line === 1 && e.col === col, src)
