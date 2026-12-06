@@ -491,8 +491,10 @@ function celEq(a, b) {
   }
   if (isInt(a) && isInt(b)) return a === b
   if (isNum(a) && isNum(b)) return a === b
-  // equal decimals are of one coefficient and exponent
-  if (a instanceof Decimal && b instanceof Decimal) return D.equals(a, b)
+  // equal decimals are of one coefficient and exponent; a decimal and a number compare by value, and nothing else
+  // equals a decimal
+  if (a instanceof Decimal) return b instanceof Decimal ? D.equals(a, b) : decimalCompare(a, b) === 0
+  if (b instanceof Decimal) return decimalCompare(a, b) === 0
   if (isStr(a) && isStr(b)) {
     // equal lengths are compared character by character
     if (a.length === b.length) charge(a.length)
@@ -523,7 +525,6 @@ function celEq(a, b) {
     return true
   }
   if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) return a.ms === b.ms && nsOf(a) === nsOf(b)
-  if (a instanceof Decimal || b instanceof Decimal) return decimalCompare(a, b) === 0
   // Cross-type numeric: int == double
   // as cel-spec has them: the int is read as a double, rounding past 2^53
   if (isInt(a) && isNum(b)) return Number(a) === b
@@ -550,15 +551,14 @@ function celLt(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a < b
   if (isNum(a) && isNum(b)) return a < b
-  if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) < 0
+  if (a instanceof Decimal || b instanceof Decimal) {
+    const c = a instanceof Decimal && b instanceof Decimal ? D.compare(a, b) : decimalCompare(a, b)
+    if (c !== null) return c < 0
+  }
   if (isStr(a) && isStr(b)) return compareStrings(a, b) < 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) < (b ? 1 : 0)
   if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
     return a.ms < b.ms || (a.ms === b.ms && nsOf(a) < nsOf(b))
-  }
-  if (a instanceof Decimal || b instanceof Decimal) {
-    const c = decimalCompare(a, b)
-    if (c !== null) return c < 0
   }
   if (isBytes(a) && isBytes(b)) {
     const len = Math.min(a.length, b.length)
@@ -578,15 +578,14 @@ function celLe(a, b) {
   if (isError(b)) return b
   if (isInt(a) && isInt(b)) return a <= b
   if (isNum(a) && isNum(b)) return a <= b
-  if (a instanceof Decimal && b instanceof Decimal) return D.compare(a, b) <= 0
+  if (a instanceof Decimal || b instanceof Decimal) {
+    const c = a instanceof Decimal && b instanceof Decimal ? D.compare(a, b) : decimalCompare(a, b)
+    if (c !== null) return c <= 0
+  }
   if (isStr(a) && isStr(b)) return compareStrings(a, b) <= 0
   if (isBool(a) && isBool(b)) return (a ? 1 : 0) <= (b ? 1 : 0)
   if ((isTimestamp(a) && isTimestamp(b)) || (isDuration(a) && isDuration(b))) {
     return a.ms < b.ms || (a.ms === b.ms && nsOf(a) <= nsOf(b))
-  }
-  if (a instanceof Decimal || b instanceof Decimal) {
-    const c = decimalCompare(a, b)
-    if (c !== null) return c <= 0
   }
   if (isBytes(a) && isBytes(b)) {
     const len = Math.min(a.length, b.length)
