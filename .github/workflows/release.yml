@@ -36,3 +36,24 @@ jobs:
           npm --version
           npx --yes semver@7.7.2 --range '>=11.5.1' "$(npm --version)"
       - run: npm publish --provenance --access public
+
+  # the same package for those who take the whole scope from GitHub
+  github:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          package-manager-cache: false
+      - run: npm publish --provenance=false
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}

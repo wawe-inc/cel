@@ -31,4 +31,4 @@ bun run bench            # benchmark against cel-js
 ## Releases
 
 A maintainer bumps the version, moves Unreleased in CHANGELOG.md under it, and pushes a `v*` tag; the release
-workflow tests it and publishes it to npm with provenance.
+workflow tests it and publishes it to npm with provenance, and the same package to GitHub Packages.
